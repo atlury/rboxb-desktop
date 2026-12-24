@@ -2,6 +2,7 @@
 #include "rbd_client.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <linux/memfd.h>
 #include <string.h>
 #include <sys/eventfd.h>
@@ -67,7 +68,7 @@ int rbd_win_create(RbdClientWin *w, int sock, uint32_t win_id, uint32_t width, u
     if (fds[0] < 0) return -1;
     fds[1] = make_sealed_memfd(sz, &maps[1]);
     if (fds[1] < 0) { munmap(maps[0], sz); close(fds[0]); return -1; }
-    fds[2] = eventfd(0, EFD_CLOEXEC);
+    fds[2] = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     if (fds[2] < 0) {
         munmap(maps[0], sz); close(fds[0]);
         munmap(maps[1], sz); close(fds[1]);
@@ -115,24 +116,39 @@ int rbd_win_publish_tree(RbdClientWin *w, const RbdNode *nodes, uint32_t count) 
 }
 
 int rbd_win_commit(RbdClientWin *w) {
-    if (!w) return -1;
-    uint32_t slot = w->back & 1U;
+    if (!w || !w->size || w->pending || w->epoch == UINT32_MAX) return -1;
+    RbdWireHdr hdr = { RBD_PROTO_MAGIC, RBD_OP_COMMIT, w->win_id, w->epoch + 1, w->back };
+    ssize_t n;
+    do { n = send(w->sock, &hdr, sizeof(hdr), MSG_NOSIGNAL | MSG_DONTWAIT); } while (n < 0 && errno == EINTR);
+    if (n != sizeof(hdr)) {
+        if (n > 0) shutdown(w->sock, SHUT_RDWR); // Partial header invalidates this stream.
+        return -1;
+    }
+    w->pending = 1;
     w->epoch++;
-    RbdWireHdr hdr = { RBD_PROTO_MAGIC, RBD_OP_COMMIT, w->win_id, w->epoch, slot };
-    w->back ^= 1U; // flip ping-pong back buffer so compositor scans committed slot untouched!
-    return rbd_send_all(w->sock, &hdr, sizeof(hdr));
+    w->back ^= 1U;
+    return 0;
 }
 
-int rbd_win_wait_release(RbdClientWin *w) {
-    if (!w || w->release_evfd < 0) return -1;
-    uint64_t val = 0;
-    ssize_t r;
-    do { r = read(w->release_evfd, &val, sizeof(val)); } while (r < 0 && errno == EINTR);
-    return (r == 8 && val > 0) ? 0 : -1;
+// Low word must be exactly one, so a batch of releases cannot free a new slot.
+static uint64_t release_value(uint32_t epoch) { return ((uint64_t)epoch << 32) | 1; }
+
+int rbd_win_wait_release(RbdClientWin *w, int timeout_ms) {
+    if (!w || !w->pending || timeout_ms < 0) { errno = EINVAL; return -1; }
+    struct pollfd fds[] = {{ w->release_evfd, POLLIN, 0 }, { w->sock, POLLRDHUP, 0 }};
+    int n = poll(fds, 2, timeout_ms);
+    if (n < 0) return -1; // EINTR leaves the commit outstanding.
+    if (!n) { errno = ETIMEDOUT; return -1; }
+    if (!(fds[0].revents & POLLIN)) { errno = EPIPE; return -1; }
+    uint64_t val;
+    if (read(w->release_evfd, &val, sizeof(val)) != sizeof(val)) return -1;
+    if (val != release_value(w->epoch)) { errno = EPROTO; return -1; }
+    w->pending = 0;
+    return 0;
 }
 
-int rbd_server_release(int release_evfd) {
-    uint64_t one = 1;
+int rbd_server_release(int release_evfd, uint32_t epoch) {
+    uint64_t one = release_value(epoch);
     ssize_t r;
     do { r = write(release_evfd, &one, sizeof(one)); } while (r < 0 && errno == EINTR);
     return (r == 8) ? 0 : -1;
@@ -157,9 +173,15 @@ int rbd_recv_attach_dbl(int sock, RbdWireHdr *hdr, int out_fds[3]) {
     struct msghdr msg = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = u.buf, .msg_controllen = sizeof(u.buf) };
     ssize_t r;
     do { r = recvmsg(sock, &msg, MSG_CMSG_CLOEXEC); } while (r < 0 && errno == EINTR);
-    if (r != (ssize_t)sizeof(*hdr) || (msg.msg_flags & MSG_CTRUNC) || hdr->magic != RBD_PROTO_MAGIC) return -1;
+    if (r < 0) return -1;
     struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
-    if (!cmsg || cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS || cmsg->cmsg_len != CMSG_LEN(sizeof(int) * 3)) return -1;
+    if (!cmsg || cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS) return -1;
+    if (r != sizeof(*hdr) || (msg.msg_flags & MSG_CTRUNC) || hdr->magic != RBD_PROTO_MAGIC
+        || hdr->op != RBD_OP_ATTACH || cmsg->cmsg_len != CMSG_LEN(sizeof(int) * 3)) {
+        size_t count = (cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+        for (size_t i = 0; i < count; ++i) close(((int *)CMSG_DATA(cmsg))[i]);
+        return -1;
+    }
     memcpy(out_fds, CMSG_DATA(cmsg), sizeof(int) * 3);
     return 0;
 }

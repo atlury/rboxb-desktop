@@ -34,6 +34,17 @@ int main(void) {
     int sv[2];
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) return 1;
 
+    // A stalled peer cannot free a frame. A late, matching release permits progress.
+    RbdClientWin t;
+    int fd[3];
+    RbdWireHdr h;
+    if (rbd_win_create(&t, sv[1], 8, 16, 16) || rbd_recv_attach_dbl(sv[0], &h, fd)) return 21;
+    if (rbd_win_commit(&t) || rbd_recv_hdr(sv[0], &h)) return 22;
+    if (rbd_win_wait_release(&t, 5) != -1 || errno != ETIMEDOUT || !rbd_win_commit(&t)) return 23;
+    if (rbd_server_release(fd[2], h.epoch - 1) || !rbd_win_wait_release(&t, 100) || errno != EPROTO) return 24;
+    if (rbd_server_release(fd[2], h.epoch) || rbd_win_wait_release(&t, 100) || !rbd_win_wait_release(&t, 0)) return 25;
+    for (int i = 0; i < 3; ++i) close(fd[i]);
+    rbd_win_destroy(&t);
     pid_t pid = fork();
     if (pid < 0) return 2;
     if (pid == 0) {
@@ -52,7 +63,7 @@ int main(void) {
         if (rbd_win_publish_tree(&w, tree, 2) != 0) _exit(11);
         if (rbd_win_commit(&w) != 0) _exit(12); // commits slot 0, flips back to slot 1!
         // Wait for explicit release fence + semantic CLICK by widget name ("Save")!
-        if (rbd_win_wait_release(&w) != 0) _exit(16);
+        if (rbd_win_wait_release(&w, 2000) != 0) _exit(16);
         RbdWireHdr hdr;
         if (rbd_recv_hdr(sv[1], &hdr) != 0 || hdr.op != RBD_OP_CLICK || hdr.len != 32) _exit(13);
         char cname[32] = {0};
@@ -85,7 +96,7 @@ int main(void) {
     if (smap[0][0] != 0x11) return 9;
 
     // Release explicit fence + dispatch semantic click by name ("Save") — zero pointer guessing!
-    if (rbd_server_release(fds[2]) != 0) return 14;
+    if (rbd_server_release(fds[2], chdr.epoch) != 0) return 14;
     if (rbd_send_click(sv[0], ahdr.win_id, nodes[1].name) != 0) return 10;
     if (rbd_recv_hdr(sv[0], &chdr) != 0 || chdr.op != RBD_OP_COMMIT || chdr.epoch != 3 || chdr.len != 1) return 11;
     // Slot 1 updated AND slot 0 stayed completely untouched (tear-free double buffering!)
@@ -96,6 +107,6 @@ int main(void) {
     int st = 0; while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
     if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) return 13;
 
-    printf("RBD CLIENT ABI OK: dblbuf_scm=ok seal_seal=ok future_write=%s release_evfd=ok named_click=Save tear_free=ok wayland=none x11=none\n", fw_status);
+    printf("RBD CLIENT ABI OK: dblbuf_scm=ok seal_seal=ok future_write=%s release_epoch=ok stale=blocked timeout=ok named_click=Save slots=distinct wayland=none x11=none\n", fw_status);
     return 0;
 }
