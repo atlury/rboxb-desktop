@@ -55,6 +55,12 @@ Preserve durable administrative concepts. A user, group, device, service, resour
 | Device management | Apply per-device and per-interface policy through a privileged broker. Use [USB authorization](https://docs.kernel.org/usb/authorization.html) and retain a recovery input path. Test composite devices, hotplug, revoked access and real hardware separately from fixtures. |
 | Audit and recovery | Record actor, scope, decision, policy version and outcome without typed text or private content. Bound retention. Restore workspaces after a crash without repeating external actions. Verify access to recovery controls when central services are unavailable. |
 
+**Authority.** A local session authority resolves groups and intersects the request with the current policy, delegated scope and local consent. An explicit denial wins. Missing or expired authority denies the managed operation. Keep the actor distinct from the delegating administrator. Each audit record carries stable identities, policy revision, decision reason and an operation ID across retries. View-only support cannot transfer files, elevate itself or read a password field.
+
+**Lifecycle test.** Enroll two devices, add a person to a team, share a project and schedule an application on its agent screen. Disconnect one device, remove the person and transfer the files to a successor. Connected sessions lose access as soon as they apply the change. The disconnected device retains only previously issued offline rights until their fixed expiry. A restart or clock rollback cannot extend them. Reconnect, reconcile both file versions, revoke queued jobs, explain each denial and confirm unrelated local work survived. Repeat with a revoked device, failed policy update and unavailable directory.
+
+The first slice is the [in-memory schedule table](src/enterprise_rt.blood). One table belongs to one delegated session. Check subject, device, screen, application set, revision, grant identity, expiry and revocation at dispatch. Clear the table on a scope change. Coalesce missed work by default. Explicit catch-up counts at most eight occurrences per job per wake and preserves the original phase. The caller supplies trusted policy and time. Durable storage, issuance, clock rollback protection and actual process launches remain open.
+
 Require reviewed pure post-quantum authentication and exchange for future remote services. Keep network services disabled until transport policy and independent review allow them. The SSH session cipher exception is scoped to SSH.
 
 ### D8. Release evidence and size control
@@ -62,6 +68,21 @@ Require reviewed pure post-quantum authentication and exchange for future remote
 Use one implementation of each state transition. Prefer replacing duplicate behavior to adding a parallel service. Preserve small standalone builds. Report changes in production source, executables, resident memory and frame cost independently. Keep fixtures outside shipped programs. No new theme, toolkit, service or daemon solely to demonstrate a concept.
 
 For each change, identify the production function, finite domain and negative control where applicable. Check user-visible effects on the real event path. Distinguish deterministic frame comparison, OS integration, measured performance, model proofs and unverified assumptions. Restore the prior snapshot on failed publication. Record platform, toolchain, commands, outcomes and remaining gaps. Do not claim universal progress or zero latency from finite tests.
+
+## Integration status
+
+| Goal | Evidence in this tree | Remaining acceptance test |
+|---|---|---|
+| D1 | [Frame tests](tests/desk_test.py) check two interactive windows, typing, stacking, visibility, palette capture and frame reuse. | Connect Tracker, Terminal and file saves to the same session. Match the showcase layout, scale and accessibility. |
+| D2 | [KMS input](platform/kms_init.c) runs on a dedicated thread. The [clock fixture](platform/beos_rt_live.c) measures progress during a simulated stall. | Freeze a real client of the shared compositor. Measure device audio and video timestamps and input latency. |
+| D3 | The [pipe test](tests/kms_io.c) covers partial responses and ordered input. The [request table](src/sandbox_rt.blood) checks deadlines and duplicates. | Revoke a connected process, recover a stalled renderer and reject late completions after slot reuse. |
+| D4 | [Agent tests](tests/olo_test.py) separate the private socket from the console. The [broker](src/olo_live.blood) checks generations, screen binding and control flags. | Make the live desktop publish that tree and handle human takeover across real clients. |
+| D5 | The [VM test](platform/build-qemu-kms.sh) compares the desktop on different output sizes. KMS compares full frames in RAM and writes changed pixels only. | Rasterize damaged regions only. Retire buffers on real page flips, test GPU reset and qualify hardware. |
+| D6 | The [native client](platform/client-abi/rbd_client_live.c) exercises two shared buffers, named clicks, stale releases and bounded waits. | Run real toolkit and game clients. Validate text input, rendering and lifecycle transitions. |
+| D7 | [Scheduler checks](src/enterprise_rt.blood) exercise delegated access, revocation, expiry and missed runs. | Run the enrollment, transfer, offline and recovery scenario above with durable services. |
+| D8 | [Verification](build.py) fingerprints source, platform adapters, proofs and reference frames. The build compares saved images. | Make publication atomic across the full set and test recovery. |
+
+The next milestone is one scene with two independently running clients and a private control tree. Reuse the existing queue, names, deadlines and release protocol. Stop one client, keep the other usable and let an operator revoke an agent interaction before the paused client resumes.
 
 ## Original design
 
