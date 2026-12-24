@@ -1,12 +1,35 @@
 """End-to-end verification for olo-screen (B2 Agent Screens, named controls, Take Control, PNG)."""
 from pathlib import Path
-import hashlib, subprocess as sp, sys
+import hashlib, select, socket, subprocess as sp, sys, tempfile
 from golden import decode_and_verify_png
 
 ROOT = Path(__file__).resolve().parents[1]
 
+def socket_session(olo):
+    with tempfile.TemporaryDirectory(dir="/tmp") as d:
+        path = str(Path(d) / "agent")
+        cmd = [sys.executable, "-B", ROOT / "platform" / "olo_daemon.py"]
+        server = sp.Popen([*cmd, "serve", olo, path], stdout=sp.PIPE)
+        def send(*words):
+            return sp.check_output([*cmd, "send", path, *words], timeout=10)
+        try:
+            assert select.select([server.stdout], [], [], 10)[0] and b"listening" in server.stdout.readline()
+            with socket.socket(socket.AF_UNIX) as slow:
+                slow.connect(path)
+                slow.sendall(b"tree")
+                assert b"display=12" in send("set", "1", "7+5=")
+                assert b"denied:agent-scope" in send("look", "0")
+                assert b"denied:agent-scope" in send("give", "1")
+                decode_and_verify_png(send("look", "1"), 640, 400)
+            assert b"display=12" in send("windows")
+        finally:
+            server.terminate()
+            assert server.wait(timeout=10) == 0 and not Path(path).exists()
+    print("Private agent socket OK (partial client, isolation, persistent state, shutdown)")
+
 def main():
     olo = Path(sys.argv[1]).resolve()
+    socket_session(olo)
     out = sp.check_output([str(olo)], text=True, timeout=15)
     lines = out.strip().splitlines()
     assert lines[0] == "start screen=1 controller=agent size=640x400", lines[0]
@@ -25,6 +48,13 @@ def main():
     assert "give screen=1 controller=agent" in lines
     assert "name=C status=ok display=0 screen0_clicks=0" in clicks[5], clicks[5]
     assert lines[-1].startswith("review screen=1 result=ok ewma_budget_us="), lines[-1]
+
+    commands = b"windows\ntree 0\nlook 0\ntake 1\ngive 1\nxy 10 10\nclick 2 9\nset 1 7+5=\nset 1 C4?\nwindows\n"
+    reply = sp.check_output([olo, "--agent-repl"], input=commands, timeout=10)
+    assert reply.count(b"err denied:agent-scope") == 6 and b"win screen=0" not in reply
+    assert b"status=ok display=12" in reply and b"status=denied display=12" in reply
+    assert b"display=12 clicks=4" in reply
+    print("Agent REPL OK (screen 1 only, console commands denied, invalid batch rolled back)")
 
     # Live Agent Screen PNG snapshot (--look): must be deterministic and valid RGBA8 PNG.
     p1 = sp.run([str(olo), "--look"], capture_output=True, check=True, timeout=30)

@@ -55,6 +55,7 @@ docker run --rm --network=none \
     (cd "$tmp/pkg-rbd-mldsa" && blood test)
     echo "=== Runtime Suites ==="
     python3 -B /work/tests/desk_test.py "$tmp/bin/rbd-desk"
+    python3 -B /work/tests/olo_test.py "$tmp/bin/olo-screen"
     "$tmp/bin/rbd-core"
     "$tmp/bin/rbd-auth"
     "$tmp/bin/rbd-share"

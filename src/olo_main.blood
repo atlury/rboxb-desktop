@@ -115,6 +115,16 @@ fn split_tok(line: [u8], idx: u64) -> [u8] {
     line[0..0]
 }
 
+fn pointer_axis(v: [u8], limit: i32) -> i32 {
+    if v.len == 0 || v.len > 6 { return -1 }
+    let n = 0i32
+    for i: u64 in 0..v.len {
+        if v[i] < 48 || v[i] > 57 { return -1 }
+        n = n * 10 + (v[i] - 48).to_i32()
+    }
+    if n < limit { n } else { -1 }
+}
+
 fn human_click_xy(mut srv: DisplayServer, x: i32, y: i32) -> u8 {
     let arena = build_screen_arena()
     let hit = hit_test_pruned(arena, x, y)
@@ -133,9 +143,19 @@ fn human_click_xy(mut srv: DisplayServer, x: i32, y: i32) -> u8 {
     OLO_OK
 }
 
-fn handle_repl_cmd(mut srv: DisplayServer, line: [u8]) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+fn handle_repl_cmd(mut srv: DisplayServer, line: [u8], agent: bool) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
     let cmd = split_tok(line, 0)
     if cmd.len == 0 { return true }
+    if agent {
+        // The socket adapter owns one private agent screen and no console commands.
+        let named = equal(cmd, b"tree") || equal(cmd, b"click") || equal(cmd, b"set")
+            || equal(cmd, b"invoke") || equal(cmd, b"review") || equal(cmd, b"look")
+        if !equal(cmd, b"windows") && (!named || parse_screen(split_tok(line, 1)) != 1) {
+            emit_line("err denied:agent-scope")?
+            emit_line("END")?
+            return true
+        }
+    }
     if equal(cmd, b"quit") { emit_line("bye")?; return false }
     if equal(cmd, b"start") {
         let s = parse_screen(split_tok(line, 1))
@@ -156,7 +176,7 @@ fn handle_repl_cmd(mut srv: DisplayServer, line: [u8]) -> bool needs { std.sys.S
         emit_line("END")?
     } else if equal(cmd, b"windows") {
         for s: u64 in 0..MAX_SCREENS {
-            if srv.screens[s].active {
+            if srv.screens[s].active && (!agent || s == 1) {
                 let b = std.bytes.Bytes.new()
                 b.push_str("win screen="); b.push_u64(s)
                 b.push_str(" controller="); b.push_str(if srv.screens[s].credit.controller == CTRL_HUMAN { "human" } else { "agent" })
@@ -179,29 +199,13 @@ fn handle_repl_cmd(mut srv: DisplayServer, line: [u8]) -> bool needs { std.sys.S
         let name_id = if arg.len == 1 { btn_name_from_byte(arg[0]) } else { 0 }
         if s >= MAX_SCREENS || !srv.screens[s].active { emit_line("err bad-screen")? }
         else if name_id == 0 { emit_line("err unknown-control")? }
-        else if s == 0 {
-            // Route Screen 0 strictly through olo_click (agent-scoped; denied under CTRL_HUMAN!).
-            emit_click(mut srv, 0, ROLE_BUTTON, name_id)?
-        } else {
-            emit_click(mut srv, s, ROLE_BUTTON, name_id)?
-        }
+        else { emit_click(mut srv, s, ROLE_BUTTON, name_id)? }
         emit_line("END")?
     } else if equal(cmd, b"xy") {
         // Human pointer click (Screen 0) by pixel coordinates (used by interactive macOS adapter).
-        let xs = split_tok(line, 1)
-        let ys = split_tok(line, 2)
-        let x64 = 0i64
-        let y64 = 0i64
-        let ok_xy = xs.len > 0 && ys.len > 0 && xs.len <= 6 && ys.len <= 6
-        for i: u64 in 0..xs.len {
-            if xs[i] >= 48 && xs[i] <= 57 { x64 = x64 * 10 + (xs[i] - 48).to_i64() } else { ok_xy = false }
-        }
-        for i: u64 in 0..ys.len {
-            if ys[i] >= 48 && ys[i] <= 57 { y64 = y64 * 10 + (ys[i] - 48).to_i64() } else { ok_xy = false }
-        }
-        let st = if ok_xy && x64 >= 0 && x64 < SCREEN_W.to_i64() && y64 >= 0 && y64 < SCREEN_H.to_i64() {
-            human_click_xy(mut srv, x64.to_i32(), y64.to_i32())
-        } else { OLO_ERR_NOT_FOUND }
+        let x = pointer_axis(split_tok(line, 1), SCREEN_W)
+        let y = pointer_axis(split_tok(line, 2), SCREEN_H)
+        let st = if x < 0 || y < 0 { OLO_ERR_NOT_FOUND } else { human_click_xy(mut srv, x, y) }
         let b = std.bytes.Bytes.new()
         b.push_str("xy status="); b.push_str(if st == OLO_OK { "ok" } else { "miss" })
         b.push_str(" display="); b.push_bytes(calc_display_text(srv.screens[0].calc).view_of())
@@ -216,14 +220,12 @@ fn handle_repl_cmd(mut srv: DisplayServer, line: [u8]) -> bool needs { std.sys.S
             emit_line("END")?
             return true
         }
-        let st = OLO_OK
+        let st = if expr.len == 0 { OLO_ERR_NOT_FOUND } else { OLO_OK }
         let saved = srv.screens[s]
         for i: u64 in 0..expr.len {
             let nid = btn_name_from_byte(expr[i])
-            if nid != 0 {
-                let rc = olo_click(mut srv, s, ROLE_BUTTON, nid, MAX_SCENE_NODES)
-                if rc != OLO_OK { st = rc; srv.screens[s] = saved; break }
-            }
+            st = if nid == 0 { OLO_ERR_NOT_FOUND } else { olo_click(mut srv, s, ROLE_BUTTON, nid, MAX_SCENE_NODES) }
+            if st != OLO_OK { srv.screens[s] = saved; break }
         }
         let b = std.bytes.Bytes.new()
         b.push_str("set screen="); b.push_u64(s)
@@ -299,7 +301,7 @@ fn handle_repl_cmd(mut srv: DisplayServer, line: [u8]) -> bool needs { std.sys.S
     true
 }
 
-fn run_repl() needs { std.sys.Stdio } fails { std.sys.IoError } {
+fn run_repl(agent: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let srv = server_new()
     let _ = screen_start(mut srv, 1, 0)
     let pending = std.bytes.Bytes.new()
@@ -314,7 +316,7 @@ fn run_repl() needs { std.sys.Stdio } fails { std.sys.IoError } {
                 emit_line("err line-too-long")?
                 emit_line("END")?
             } else if pending.len() > 0 {
-                let _ = handle_repl_cmd(mut srv, pending.view_of())?
+                let _ = handle_repl_cmd(mut srv, pending.view_of(), agent)?
             }
             break
         }
@@ -327,7 +329,7 @@ fn run_repl() needs { std.sys.Stdio } fails { std.sys.IoError } {
                     emit_line("END")?
                     drop_line = false
                 } else {
-                    running = handle_repl_cmd(mut srv, pending.view_of())?
+                    running = handle_repl_cmd(mut srv, pending.view_of(), agent)?
                 }
                 pending.clear()
                 if !running { break }
@@ -382,9 +384,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
         + WIRE_OK.to_u8() + DISPLAY_OK.to_u8()
     let args = std.os.args_bytes()
     let look = args.len() >= 1 && equal(args[0].view_of(), b"--look")
+    let agent = args.len() >= 1 && equal(args[0].view_of(), b"--agent-repl")
     let repl = args.len() >= 1 && equal(args[0].view_of(), b"--repl")
     try {
-        if repl { run_repl()? } else { run_demo_session(look)? }
+        if agent || repl { run_repl(agent)? } else { run_demo_session(look)? }
         gate
     } catch { std.sys.IoError { .. } => 1 }
 }
