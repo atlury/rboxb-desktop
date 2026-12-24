@@ -30,25 +30,21 @@ docker run --rm --network=none \
     python3 -B /work/tests/linux_seccomp_live.py
     echo "=== Build & Verify All 9 Pure Blood Linux x86_64 ELFs ==="
     mkdir -p "$tmp/bin"
-    build_one() {
-      name=$1; caps=$2; shift 2
-      d="$tmp/pkg-$name"
-      mkdir -p "$d"
-      for m in "$@"; do cp "/work/src/$m.blood" "$d/$m.blood"; done
-      printf "Package { name: \"rbd\", entry: \"rbd.main\", caps: [%s] }\n" "$caps" > "$d/package.blood"
-      (cd "$d" && blood check >/dev/null && blood build --release --opt z -o "$tmp/bin/$name" >/dev/null)
-      echo "BUILT $name ($(stat -c%s "$tmp/bin/$name")B)"
-    }
+    # Keep the rootfs recipe in sync with the canonical package list.
     CORE="check theme region layout scene font raster vector wire display deskcalc vt500 query desk auth share pqc linux_abi pma kit tile atlas hvif extras live audio compositor apps2 bfs_wal codec_ext live24 deep kit_ext query_ext gfx_ext font_gpos deflate_dyn daemon_core aa_font ui_theme_icons ui_desktop beos_rt sandbox_rt olo_live enterprise_rt perf_rt"
-    build_one rbd-core   ".Stdio"       $CORE main
-    build_one rbd-render ".Stdio, .Env" $CORE render_main
-    build_one olo-screen ".Stdio, .Env" $CORE olo_main
-    build_one rbd-desk   ".Stdio, .Env" $CORE desk_main
-    build_one rbd-auth   ".Stdio"       check auth auth_main
-    build_one rbd-share  ".Stdio"       check auth share share_main
-    build_one rbd-pqc      ".Stdio"       check auth pqc pqc_main
-    build_one rbd-pqc-wire ".Stdio"       check auth share pqc pqc_wire pqc_wire_main
-    build_one rbd-mldsa    ".Stdio"       check auth pqc mldsa mldsa_main
+    PYTHONPATH=/work python3 -B - "$tmp" "$CORE" <<BUILD
+from pathlib import Path
+import build, sys
+tmp = Path(sys.argv[1])
+assert sys.argv[2].split() == build.CORE_MODULES
+for name in build.TARGETS:
+    pkg, binary = tmp / ("pkg-" + name), tmp / "bin" / name
+    pkg.mkdir()
+    build.package(pkg, name)
+    build.blood(pkg, "check")
+    build.blood(pkg, "build", "--release", "--opt", "z", "-o", str(binary))
+    print(f"BUILT {name} ({binary.stat().st_size}B)", flush=True)
+BUILD
     echo "=== Blood Test Suite on Linux x86_64 ==="
     (cd "$tmp/pkg-rbd-core" && blood test)
     (cd "$tmp/pkg-rbd-pqc-wire" && blood test)
