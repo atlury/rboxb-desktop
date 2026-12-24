@@ -1,37 +1,94 @@
+Source SHA-256 13f2af06e4f85c4a3232da977ef35dd88100caa2d9ce036c756c8a862b37a7fc
+Linux x86_64 combined file size for nine Blood executables = 1,010,952 bytes
+
 === Linux Kernel ===
-Linux c27009358d77 6.8.0-117-generic #117-Ubuntu SMP PREEMPT_DYNAMIC Tue May  5 19:26:24 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+Linux 6.8.0-117-generic #117-Ubuntu SMP PREEMPT_DYNAMIC Tue May  5 19:26:24 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
 blood 0.0.20 (#46d1449e, store vintage #c0ae8ad1)
 Ubuntu clang version 18.1.3 (1ubuntu1)
 === Real Linux Header ABI Checks ===
-Linux x86_64 headers match 24 constants from src/linux_abi.blood
+Linux x86_64 headers match 29 constants from src/linux_abi.blood
 === Real Linux Kernel seccomp BPF Enforcement ===
 Linux kernel seccomp BPF verified: allow=OK(exit 0), forbidden getpid=SIGSYS(31)
-=== Build & Verify All 7 Pure Blood Linux x86_64 ELFs ===
-BUILT rbd-core (55480B)
-BUILT rbd-render (100064B)
-BUILT olo-screen (120376B)
-BUILT rbd-desk (118392B)
-BUILT rbd-auth (74656B)
-BUILT rbd-share (80352B)
+=== Build & Verify All 9 Pure Blood Linux x86_64 ELFs ===
+BUILT rbd-core (55608B)
+BUILT rbd-render (105800B)
+BUILT olo-screen (150984B)
+BUILT rbd-desk (286984B)
+BUILT rbd-auth (75104B)
+BUILT rbd-share (81440B)
 BUILT rbd-pqc (55416B)
-BUILT rbd-pqc-wire (91104B)
+BUILT rbd-pqc-wire (98336B)
+BUILT rbd-mldsa (101280B)
 === Blood Test Suite on Linux x86_64 ===
-ok listed=0 picked=17 executed=17 passed=17 failed=0 skipped=0 refused=0
+ok listed=0 picked=45 executed=45 passed=45 failed=0 skipped=0 refused=0
 ok listed=0 picked=4 executed=4 passed=4 failed=0 skipped=0 refused=0
+ok listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0
 === Runtime Suites ===
-rboxb-desktop FULL verified: theme region layout scene font raster vector wire display deskcalc vt500 query desk auth share pqc linux
+Live frames OK (focus, modal, hidden and rolled windows, recovery, overlapping paint and hit order)
+rbd-desk suite OK (6 apps, Tracker .MD=3, DeskCalc 1/3+1/6=1/2, VT500 green, WCAG ok, Take Control ok)
+PNG desk-suite         640x400    19943B sha256:aa6856625da6a009 deterministic+valid
+Private agent socket OK (partial client, isolation, persistent state, shutdown)
+Agent REPL OK (screen 1 only, console commands denied, invalid batch rolled back)
+olo-screen transcript OK (20 nodes, 7+5=12, human Take Control enforced, screen0 untouched)
+PNG agent-screen-1     640x400    18055B sha256:bf922e66afa5adcf deterministic+valid
+rboxb-desktop passed 45 finite gates for theme region layout scene font raster vector wire display deskcalc vt500 query desk auth share pqc linux pma kit tile atlas hvif extras live audio comp apps2 bfs codec live24 deep kitx qryx gfxx gpos ddyn dmn aafn uiic uids brtk sbox olol entp perf
 rbd-auth sha3_256=fips202_ok attenuate=ok read=allow write=deny screen0=deny expired=deny
 rbd-share read=ok sync_fail_phase=distinct remove=deny escape=deny audit_count=4
 rbd-pqc fips203_mlkem768=ntt_roundtrip+mul_comm+cbd2_ok fips204_mldsa65=ntt_roundtrip+p2r_ok
 rbd-pqc-wire mlkem768_keygen_encaps_decaps=ok fo_implicit_reject=ok rbpq_aead_seal_open=ok replay_reject=ok tamper_reject=ok
+rbd-mldsa fips204_mldsa65_keygen_sign_verify=ok sso_token_bound=ok tamper_reject=ok hint_reject=ok wrong_pk_reject=ok
+=== Two-Process AF_UNIX PQC Wire Exchange (ML-KEM-768 + ML-DSA-65 + RBPQ) ===
+AF_UNIX 2-PROC IPC OK: rbd-wire-server mlkem768=ok rbp2_v2=ok mldsa65_verified=2 replay_rejected=ok tamper_rejected=ok perm_denied=ok | rbd-wire-client roundtrip=4/4 rbp2_v2=ok mlkem768=ok mldsa65=ok
 === Live Blood Linux Kernel Syscall Harness (memfd seal + epoll/eventfd + AF_UNIX share) ===
 rbd-linux-live memfd_seal=ok epoll_eventfd=ok af_unix_share=ok
+=== Live Linux Kernel SCM_RIGHTS + timerfd + signalfd Harness ===
+LINUX SCM+TIMER+SIGNAL+SECCOMP OK: scm_rights_memfd=ok timerfd=ok signalfd=ok seccomp_sigsys=31
+=== Live Blood Multi-Client Daemon (epoll + AF_UNIX + sealed memfd + reincarnation) ===
+rbd-daemon-live clients=2 epoll_mux=ok memfd_sealed=ok hijack_denied=ok waiter_woken=ok reincarnate_trip=ok
+=== Three-Process Pure Blood Desktop IPC (epoll + sealed memfd + RBP2 v2 + ML-DSA-65 + named click) ===
+MP 3-PROC DESKTOP OK: rbd-mp-daemon procs=3 epoll_mux=ok peercred=ok fb_crc=ok memfd_sealed=ok mfd_eperm=ok reorder_diff=ok taint_json=ok mlkem768=ok rbp2_v2=ok mldsa65=ok checks=6/6 half_open=ok named_click=Save frame_epoch=2 | rbd-mp-client fb=32x16 sealed=ok eperm=ok reorder=ok clicked=Save committed=2 | rbd-mp-agent rbp2_v2=ok taint_json=ok mlkem768=ok mldsa65=ok checks=6/6
+=== Dynamic SCM_RIGHTS Double-Buffer Bridge into Pure Blood 3-Proc Desktop ===
+rbd-mp-client fb=32x16 sealed=ok eperm=ok reorder=ok clicked=Save committed=2
+rbd-mp-daemon procs=3 epoll_mux=ok peercred=ok fb_crc=ok memfd_sealed=ok mfd_eperm=ok reorder_diff=ok taint_json=ok mlkem768=ok rbp2_v2=ok mldsa65=ok checks=6/6 half_open=ok named_click=Save frame_epoch=2
+rbd-mp-agent rbp2_v2=ok taint_json=ok mlkem768=ok mldsa65=ok checks=6/6
+MP SCM_RIGHTS BRIDGE OK: dyn_3fd=ok dblbuf_tear_free=ok evfd_release=ok blood_3proc=ok
+=== WM + REPL + RBP2 v2 Adversarial Fuzzing (Linux x86_64) ===
+WM + REPL FUZZ OK: ptr_routing=ok adv=11/11 prop_steps=400/400 anchor_inv=ok olo_sync=ok rbp2_wire_fuzz=4/4
+=== Live Blood Tracker OS Backend (flock + fsetxattr + BFS WAL compaction) ===
+rbd-tracker-live flock=ok xattr=audio/wav wal_torn_detected=ok wal_compacted=ok aries_rollback=ok crc32c=ok
 === Cross-Arch Bit-Identical Golden PNG Check (macOS arm64 vs Linux x86_64) ===
-BIT-IDENTICAL classic-light       20238B sha256:03368c9f484fc872 (macOS arm64 == Linux x86_64)
-BIT-IDENTICAL classic-dark        18361B sha256:4384c61206da2b02 (macOS arm64 == Linux x86_64)
-BIT-IDENTICAL beos-light          19570B sha256:abe0c952143cbbcd (macOS arm64 == Linux x86_64)
-BIT-IDENTICAL beos-dark           18068B sha256:f2bb57e17bee090f (macOS arm64 == Linux x86_64)
-BIT-IDENTICAL classic-light-2x    55817B sha256:75acfa2f1d6b048a (macOS arm64 == Linux x86_64)
-BIT-IDENTICAL agent-screen-1      17976B sha256:5e19556fe6861d8b (macOS arm64 == Linux x86_64)
-BIT-IDENTICAL desk-suite          19820B sha256:629a904041410a6a (macOS arm64 == Linux x86_64)
+BIT-IDENTICAL classic-light       20351B sha256:ab141ba29aaab02d (macOS arm64 == Linux x86_64)
+BIT-IDENTICAL classic-dark        18456B sha256:f5eb2bdb411d4e03 (macOS arm64 == Linux x86_64)
+BIT-IDENTICAL beos-light          19680B sha256:c65260bc6d394024 (macOS arm64 == Linux x86_64)
+BIT-IDENTICAL beos-dark           18180B sha256:3c5de7e179becebd (macOS arm64 == Linux x86_64)
+BIT-IDENTICAL classic-light-2x    56164B sha256:8b2402bb030a6858 (macOS arm64 == Linux x86_64)
+BIT-IDENTICAL agent-screen-1      18055B sha256:bf922e66afa5adcf (macOS arm64 == Linux x86_64)
+BIT-IDENTICAL desk-suite          19943B sha256:aa6856625da6a009 (macOS arm64 == Linux x86_64)
+=== Four-thread clock and input fixture (timerfd and simulated window stall) ===
+KMS transport OK (32 ordered keys, partial frame timeout, lost device events cancel input)
+BEOS_RT LIVE OK: during_stall commits=26 timer_reads=15 inputs=25 total_periods=16 late=0 received=32/32 policy=0
+=== Pillar 2: Live Sandbox Enforcement (RO seccomp + RLIMIT + timerfd deadline + SO_PEERCRED) ===
+SANDBOX LIVE OK: ro_openat_allow=ok wr_openat_sigsys=31 rlimit=ok timerfd_deadline=pidfd openat2=beneath_blocked landlock_abi=4 landlock_enforced=eacces_ok peercred_uid=0
+=== Native C ABI fixture (sealed memfd + SCM_RIGHTS + named click, zero Wayland/X11) ===
+RBD CLIENT ABI OK: dblbuf_scm=ok seal_seal=ok future_write=eperm_ok release_epoch=ok stale=blocked timeout=ok named_click=Save slots=distinct wayland=none x11=none
+=== Pillar 5: Live USB Sysfs Deny-by-Default Policy Probe ===
+USB POLICY PROBE OK: approved_kbd=allow mass_storage=deny bad_hid=deny
+=== Pillar 6: Live SIMD Throughput Benchmark (Scalar vs SWAR64 vs AVX2) ===
+PERF SIMD OK: scalar=438Mpx/s swar64=436Mpx/s(exact) avx2=546Mpx/s(exact) avx2_nt=550Mpx/s(exact)
 === ALL LINUX VM CHECKS PASSED ===
+
+=== Separate QEMU check with platform/build-qemu-kms.sh ===
+Two mirrored displays, Ctrl+P, F12, input after disconnect, Alt+Tab and ignored typing.
+[RBD-KMS] PID 1 starting (rboxb-desktop)
+[RBD-EVDEV-OPEN] count=3
+[RBD-KMS-HEAD] head=0 crtc=33 conn=34 fb=47 mode=1280x800
+[RBD-KMS-HEAD] head=1 crtc=38 conn=39 fb=48 mode=5120x2160
+[RBD-KMS-SCANOUT-READY] heads=2 evdev=3 atomic=1 input=fifo
+LIVE EVDEV->BLOOD->KMS CRTC PIXEL DELTA: 631804 subpixels updated!
+[RBD-KMS-REDRAW] count=1 pixels=423904 heads=2
+[RBD-KMS-HOTUNPLUG] head=1 off active_heads=1
+[RBD-KMS-REDRAW] count=2 pixels=22964 heads=1
+[RBD-KMS-REDRAW] count=3 pixels=211824 heads=1
+[RBD-KMS-REDRAW] count=4 pixels=79488 heads=1
+[RBD-KMS-REDRAW] count=5 pixels=79488 heads=1
+[RBD-KMS-REDRAW] count=6 pixels=296 heads=1
