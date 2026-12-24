@@ -19,6 +19,7 @@ def check_invariants(send, max_w=480, max_h=396, step=""):
     st, x, y, w, h, rolled, focus = parse_state(send("wmstate"))
     assert 0 <= st <= 5, f"{step}: bad state {st}"
     assert focus in (1, 2), f"{step}: bad focus {focus}"
+    if st in (2, 5): assert focus == 2, f"{step}: hidden editor owns focus"
     assert w >= 80 and h >= 48, f"{step}: undersize {w}x{h}"
     assert x >= 0 and y >= 22, f"{step}: neg origin ({x},{y})"
     exp_h = 22 if rolled else h
@@ -51,7 +52,7 @@ def fuzz_repl(desk_bin):
         assert send("pointer 100 10 400") == "zone=2 focus=1" # single titlebar click
         assert send("pointer 100 10 600") == "zone=2 focus=1" # 2nd click (200ms <= 400ms) un-maximizes!
         assert parse_state(send("wmstate"))[0] == 0
-        assert send("pointer 210 10 900") == "zone=5 focus=1" # HIT_MINIMIZE
+        assert send("pointer 210 10 900") == "zone=5 focus=2" # HIT_MINIMIZE hands focus to the remaining window
         assert parse_state(send("wmstate"))[0] == 2
         assert send("pointer 500 380 950") == "zone=2 focus=1" # Deskbar pill restores!
         assert parse_state(send("wmstate"))[0] == 0
