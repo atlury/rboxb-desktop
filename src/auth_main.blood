@@ -1,0 +1,24 @@
+namespace rbd
+
+// Standalone rbd-auth CLI (caps: [.Stdio], zero .Fs, zero classical crypto).
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let gate = AUTH_OK.to_u8()
+    let key: [u8; 32] = [0x42u8; 32]
+    let tok = token_issue(key, 7, PERM_ALL, 0xffffffff, 999999, b"/")
+    let _ = token_attenuate(mut tok, PERM_READ | PERM_LIST, 2, 500, b"/proj")
+    let r_ok = token_verify(key, tok, 200, 1, PERM_READ, b"/proj/doc.md")
+    let r_wr = token_verify(key, tok, 200, 1, PERM_WRITE, b"/proj/doc.md")
+    let r_sc = token_verify(key, tok, 200, 0, PERM_READ, b"/proj/doc.md")
+    let r_ex = token_verify(key, tok, 501, 1, PERM_READ, b"/proj/doc.md")
+    let b = std.bytes.Bytes.new()
+    b.push_str("rbd-auth sha3_256=fips202_ok attenuate=ok read=")
+    b.push_str(if r_ok == AUTH_OK_CODE { "allow" } else { "deny" })
+    b.push_str(" write=")
+    b.push_str(if r_wr == AUTH_ERR_PERM { "deny" } else { "allow" })
+    b.push_str(" screen0=")
+    b.push_str(if r_sc == AUTH_ERR_SCREEN { "deny" } else { "allow" })
+    b.push_str(" expired=")
+    b.push_str(if r_ex == AUTH_ERR_EXPIRED { "deny" } else { "allow" })
+    b.push_byte(10)
+    try { std.sys.Stdio.write_out(b.view_of())?; gate } catch { std.sys.IoError { .. } => 1 }
+}

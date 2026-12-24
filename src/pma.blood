@@ -1,0 +1,318 @@
+namespace rbd
+
+// Query & Command Palette engine upgrades (patterns D14, D17):
+// 1. Cache-contiguous 16-byte POD Packed Memory Array (Bender-Demaine-Farach-Colton FOCS 2000)
+// 2. Crochemore-Perrin Two-Way O(n) exact substring match (JACM 1991, zero quadratic blowup)
+// 3. Gotoh affine-gap fuzzy Command Palette scorer (JMB 1982, exact integer DP)
+
+const PMA_CAP: u64 = 64
+const PMA_LEAF: u64 = 8
+const PMA_EMPTY: u32 = 0xffffffff
+
+// Exact 16-byte POD slot (4 slots per 64-byte cache line).
+@repr(C)
+@derive(Copy)
+struct PmaSlot {
+    attr_prefix: u32 = 0,
+    arena_off: u32 = PMA_EMPTY,
+    val_prefix: u64 = 0,
+}
+
+@derive(Copy)
+struct PackedArray {
+    slots: [PmaSlot; 64] = [PmaSlot {}; 64],
+    len: u64 = 0,
+}
+
+fn pma_key_lt(a: PmaSlot, b: PmaSlot) -> bool {
+    if a.attr_prefix != b.attr_prefix { a.attr_prefix < b.attr_prefix }
+    else { a.val_prefix < b.val_prefix }
+}
+
+fn pma_key_eq(a: PmaSlot, b: PmaSlot) -> bool {
+    a.attr_prefix == b.attr_prefix && a.val_prefix == b.val_prefix
+}
+
+// Evenly redistribute occupied slots inside [lo, hi) maintaining sorted order (FOCS 2000).
+fn pma_rebalance(mut p: PackedArray, lo: u64, hi: u64) {
+    let tmp: [PmaSlot; 64] = [PmaSlot {}; 64]
+    let cnt = 0u64
+    for i: u64 in lo..hi {
+        if p.slots[i].arena_off != PMA_EMPTY {
+            tmp[cnt] = p.slots[i]
+            cnt += 1
+        }
+        p.slots[i] = PmaSlot {}
+    }
+    if cnt == 0 { return }
+    let span = hi - lo
+    for k: u64 in 0..cnt {
+        let idx = lo + (k * span) / cnt
+        p.slots[idx] = tmp[k]
+    }
+}
+
+// Insert sorted slot into PMA using binary-search slot location + local/global rebalance.
+fn pma_insert(mut p: PackedArray, slot: PmaSlot) -> bool {
+    if p.len >= PMA_CAP || slot.arena_off == PMA_EMPTY { return false }
+    // Collect live slots + new slot in sorted order and evenly spread (exact invariant).
+    let tmp: [PmaSlot; 64] = [PmaSlot {}; 64]
+    let cnt = 0u64
+    let placed = false
+    for i: u64 in 0..PMA_CAP {
+        let cur = p.slots[i]
+        if cur.arena_off != PMA_EMPTY {
+            if !placed && pma_key_lt(slot, cur) {
+                tmp[cnt] = slot
+                cnt += 1
+                placed = true
+            }
+            tmp[cnt] = cur
+            cnt += 1
+        }
+    }
+    if !placed { tmp[cnt] = slot; cnt += 1 }
+    for i: u64 in 0..PMA_CAP { p.slots[i] = PmaSlot {} }
+    for k: u64 in 0..cnt {
+        let idx = (k * PMA_CAP) / cnt
+        p.slots[idx] = tmp[k]
+    }
+    p.len = cnt
+    true
+}
+
+// O(log N) binary search over non-empty PMA slots (returns arena_off or PMA_EMPTY).
+fn pma_find(p: PackedArray, attr: u32, val: u64) -> u32 {
+    let target = PmaSlot { attr_prefix: attr, arena_off: 0, val_prefix: val }
+    let lo = 0u64
+    let hi = PMA_CAP
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        // Probe left/right to nearest occupied slot inside [lo, hi).
+        let probe = mid
+        while probe < hi && p.slots[probe].arena_off == PMA_EMPTY { probe += 1 }
+        if probe == hi {
+            hi = mid
+            continue
+        }
+        let s = p.slots[probe]
+        if pma_key_eq(s, target) { return s.arena_off }
+        if pma_key_lt(s, target) { lo = probe + 1 } else { hi = probe }
+    }
+    PMA_EMPTY
+}
+
+fn pma_is_sorted(p: PackedArray) -> bool {
+    let has_prev = false
+    let prev = PmaSlot {}
+    for i: u64 in 0..PMA_CAP {
+        let s = p.slots[i]
+        if s.arena_off != PMA_EMPTY {
+            if has_prev && pma_key_lt(s, prev) { return false }
+            prev = s
+            has_prev = true
+        }
+    }
+    true
+}
+
+// ---------- Crochemore-Perrin (JACM 1991) Two-Way O(n) Exact Substring Search ----------
+
+@derive(Copy)
+struct MaxSuf { idx: i64 = -1, period: u64 = 1 }
+
+fn two_way_max_suffix(needle: [u8], rev: bool) -> MaxSuf {
+    let ms = -1i64
+    let j = 0i64
+    let k = 1u64
+    let p = 1u64
+    let n = needle.len.to_i64()
+    while j + k.to_i64() < n {
+        let a = needle[(j + k.to_i64()).to_u64()]
+        let b = needle[(ms + k.to_i64()).to_u64()]
+        let lt = if rev { a > b } else { a < b }
+        let gt = if rev { a < b } else { a > b }
+        if lt {
+            j += k.to_i64()
+            k = 1
+            p = (j - ms).to_u64()
+        } else if !gt {
+            if k != p { k += 1 }
+            else {
+                j += p.to_i64()
+                k = 1
+            }
+        } else {
+            ms = j
+            j = ms + 1
+            k = 1
+            p = 1
+        }
+    }
+    MaxSuf { idx: ms, period: p }
+}
+
+// Exact O(n + m) time, O(1) space substring search (returns index or -1).
+fn two_way_find(hay: [u8], needle: [u8]) -> i64 {
+    let m = needle.len
+    if m == 0 { return 0 }
+    if m > hay.len { return -1 }
+    let ms1 = two_way_max_suffix(needle, false)
+    let ms2 = two_way_max_suffix(needle, true)
+    let ell = if ms1.idx > ms2.idx { ms1.idx } else { ms2.idx }
+    let p = if ms1.idx > ms2.idx { ms1.period } else { ms2.period }
+    let ell_u = (ell + 1).to_u64()
+    // Check if prefix needle[..ell_u] is a period match at offset p.
+    let periodic = ell_u + p <= m
+    if periodic {
+        for i: u64 in 0..ell_u {
+            if needle[i] != needle[i + p] { periodic = false; break }
+        }
+    }
+    let j = 0u64
+    let n = hay.len
+    if periodic {
+        let mem = 0u64
+        while j + m <= n {
+            let i = if ell_u > mem { ell_u } else { mem }
+            while i < m && needle[i] == hay[j + i] { i += 1 }
+            if i >= m {
+                let k = ell_u
+                while k > mem && needle[k - 1] == hay[j + k - 1] { k -= 1 }
+                if k <= mem { return j.to_i64() }
+                j += p
+                mem = m - p
+            } else {
+                j += (i - ell_u) + 1
+                mem = 0
+            }
+        }
+    } else {
+        let q = if ell_u > m - ell_u { ell_u } else { m - ell_u }
+        q += 1
+        while j + m <= n {
+            let i = ell_u
+            while i < m && needle[i] == hay[j + i] { i += 1 }
+            if i >= m {
+                let k = ell_u
+                while k > 0 && needle[k - 1] == hay[j + k - 1] { k -= 1 }
+                if k == 0 { return j.to_i64() }
+                j += q
+            } else {
+                j += (i - ell_u) + 1
+            }
+        }
+    }
+    -1
+}
+
+// ---------- Gotoh (JMB 1982) Affine-Gap Fuzzy Command Palette Scorer ----------
+
+fn to_lower_ascii(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+fn is_word_boundary(cand: [u8], pos: u64) -> bool {
+    if pos == 0 { return true }
+    let prev = cand[pos - 1]
+    let cur = cand[pos]
+    if prev == 32 || prev == 45 || prev == 95 || prev == 47 { return true }
+    (prev >= 97 && prev <= 122) && (cur >= 65 && cur <= 90) // camelCase boundary
+}
+
+// Exact integer Gotoh affine-gap local alignment (subsequence fuzzy match score; -10000 if no match).
+fn gotoh_fuzzy_score(query: [u8], cand: [u8]) -> i32 {
+    if query.len == 0 { return 0 }
+    if query.len > cand.len || query.len > 32 || cand.len > 64 { return -10000 }
+    let neg_inf = -10000i32
+    let m_prev: [i32; 65] = [neg_inf; 65] // match state ending at (i, j)
+    let g_prev: [i32; 65] = [neg_inf; 65] // gap-in-query state
+    for j: u64 in 0..(cand.len + 1) { g_prev[j] = 0; m_prev[j] = 0 }
+    for i: u64 in 1..(query.len + 1) {
+        let m_cur: [i32; 65] = [neg_inf; 65]
+        let g_cur: [i32; 65] = [neg_inf; 65]
+        let qc = to_lower_ascii(query[i - 1])
+        for j: u64 in i..(cand.len + 1) {
+            let cc = to_lower_ascii(cand[j - 1])
+            // Gap transition: extend or open gap in candidate.
+            let g_open = m_cur[j - 1] - 3
+            let g_ext = g_cur[j - 1] - 1
+            g_cur[j] = if g_open > g_ext { g_open } else { g_ext }
+            if qc == cc {
+                let best_prev = if i == 1 { 0 } else if m_prev[j - 1] > g_prev[j - 1] { m_prev[j - 1] } else { g_prev[j - 1] }
+                if best_prev > neg_inf / 2 {
+                    let bonus = 10i32
+                    if i > 1 && m_prev[j - 1] >= g_prev[j - 1] { bonus += 4 } // consecutive run
+                    if is_word_boundary(cand, j - 1) { bonus += 6 }
+                    if j == 1 { bonus += 8 } // start-of-string prefix bonus
+                    if query[i - 1] == cand[j - 1] { bonus += 2 }
+                    m_cur[j] = best_prev + bonus
+                }
+            }
+        }
+        m_prev = m_cur
+        g_prev = g_cur
+    }
+    let best = neg_inf
+    for j: u64 in query.len..(cand.len + 1) {
+        if m_prev[j] > best { best = m_prev[j] }
+    }
+    best
+}
+
+fn naive_find(hay: [u8], needle: [u8]) -> i64 {
+    if needle.len == 0 { return 0 }
+    if needle.len > hay.len { return -1 }
+    for i: u64 in 0..(hay.len - needle.len + 1) {
+        let ok = true
+        for j: u64 in 0..needle.len {
+            if hay[i + j] != needle[j] { ok = false; break }
+        }
+        if ok { return i.to_i64() }
+    }
+    -1
+}
+
+fn pma_counterexample() -> u64 {
+    // 1..20: PMA sortedness + O(log N) binary search lookup across 24 out-of-order inserts.
+    let p = PackedArray {}
+    for i: u64 in 0..24 {
+        let key = (i * 17 + 5) % 29
+        let slot = PmaSlot { attr_prefix: (i % 3).to_u32(), arena_off: (100 + i).to_u32(), val_prefix: key }
+        if !pma_insert(mut p, slot) { return 1 + i }
+    }
+    if p.len != 24 || !pma_is_sorted(p) { return 30 }
+    for i: u64 in 0..24 {
+        let key = (i * 17 + 5) % 29
+        let got = pma_find(p, (i % 3).to_u32(), key)
+        if got != (100 + i).to_u32() { return 40 + i }
+    }
+    if pma_find(p, 9, 999) != PMA_EMPTY { return 70 }
+
+    // 100..150: Two-Way matches naive oracle on periodic & adversarial needles!
+    let hays: [[u8; 16]; 2] = [b"abacababaababaca", b"aaaaaaabaabaaaba"]
+    if two_way_find(hays[0], b"abab") != naive_find(hays[0], b"abab") { return 100 }
+    if two_way_find(hays[0], b"abaca") != naive_find(hays[0], b"abaca") { return 101 }
+    if two_way_find(hays[0], b"abaab") != naive_find(hays[0], b"abaab") { return 102 }
+    if two_way_find(hays[0], b"zzzz") != -1 { return 103 }
+    if two_way_find(hays[1], b"aaab") != naive_find(hays[1], b"aaab") { return 104 }
+    if two_way_find(hays[1], b"aabaaaba") != naive_find(hays[1], b"aabaaaba") { return 105 }
+    if two_way_find(hays[1], b"") != 0 { return 106 }
+
+    // 200..210: Gotoh fuzzy Command Palette ranks exact boundary match highest & rejects non-match!
+    let s_exact = gotoh_fuzzy_score(b"dc", b"DeskCalc")
+    let s_far = gotoh_fuzzy_score(b"dc", b"MediaCodec")
+    let s_miss = gotoh_fuzzy_score(b"dc", b"Terminal")
+    if s_exact <= s_far { return 200 }
+    if s_miss > -1000 { return 201 }
+    let s_pref = gotoh_fuzzy_score(b"term", b"Terminal")
+    let s_gap = gotoh_fuzzy_score(b"term", b"Tracker Menu")
+    if s_pref <= s_gap { return 202 }
+    0
+}
+
+const PMA_OK: Verified = Verified(pma_counterexample())
+
+test "pma packed array two-way match and gotoh fuzzy scorer" {
+    assert pma_counterexample() == 0
+}

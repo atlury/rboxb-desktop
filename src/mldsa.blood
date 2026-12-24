@@ -1,0 +1,669 @@
+namespace rbd
+
+// Full executable NIST FIPS 204 ML-DSA-65 (KeyGen -> Sign -> Verify) in pure Blood:
+// - q = 8380417, n = 256, k = 6, l = 5, d = 13, tau = 49, eta = 4
+// - gamma1 = 2^19 (524288), gamma2 = 261888, beta = 196, omega = 55
+// - Exact wire sizes: pk = 1952B, sk = 4032B, sig = 3309B
+// - Directly ported from rustbox-50k/specs/lean/exec/ExecMlDsaFull.lean
+// - Bound to rbd-auth SsoToken signing & verification (zero classical crypto).
+
+const DSA_K: u64 = 6
+const DSA_L: u64 = 5
+const DSA_ETA: u64 = 4
+const DSA_TAU: u64 = 49
+const DSA_GAMMA1: u64 = 524288
+const DSA_GAMMA2: u64 = 261888
+const DSA_BETA: u64 = 196
+const DSA_OMEGA: u64 = 55
+
+@derive(Copy)
+struct Decomp { r1: u64 = 0, r0: u64 = 0 }
+
+@derive(Copy)
+struct DsaKeyPair {
+    pk: [u8; 1952] = [0u8; 1952],
+    sk: [u8; 4032] = [0u8; 4032],
+}
+
+fn dsa_inv_zetas(zetas: [u64; 256]) -> [u64; 256] {
+    let inv: [u64; 256] = [0u64; 256]
+    for i: u64 in 0..256 { inv[i] = pow_mod(zetas[i], DSA_Q - 2, DSA_Q) }
+    inv
+}
+
+// Division-free, branchless pseudo-Mersenne reduction mod DSA_Q = 2^23 - 2^13 + 1 (8380417).
+// Since 2^23 == 8191 (mod DSA_Q), 3 folds reduce ANY x < DSA_Q^2 < 2^46 to [0, 2*DSA_Q),
+// followed by a single branchless conditional subtract (no `%`, no `/`, no secret branch!).
+fn dsa_ct_sub_q(x: u64) -> u64 {
+    let d = x.to_i64() - DSA_Q.to_i64()
+    let mask = d >> 63 // all 1s if x < DSA_Q, else 0
+    (d + (DSA_Q.to_i64() & mask)).to_u64()
+}
+
+fn dsa_ct_add_q(x: i64) -> u64 {
+    let mask = x >> 63 // all 1s if x < 0, else 0
+    (x + (DSA_Q.to_i64() & mask)).to_u64()
+}
+
+fn dsa_mod_q(x: u64) -> u64 {
+    let r = (x & 0x7fffff) + (x >> 23) * 8191
+    r = (r & 0x7fffff) + (r >> 23) * 8191
+    r = (r & 0x7fffff) + (r >> 23) * 8191
+    dsa_ct_sub_q(r)
+}
+
+fn dsa_ct_abs_mod_q(r: u64) -> u64 {
+    let half = (DSA_Q / 2).to_i64()
+    let ri = r.to_i64()
+    let alt = DSA_Q.to_i64() - ri
+    let mask = (half - ri) >> 63 // all 1s if r > half, else 0
+    (ri ^ ((ri ^ alt) & mask)).to_u64()
+}
+
+fn dsa_intt_fast(mut a: [u64; 256], inv_zetas: [u64; 256]) {
+    let len = 1u64
+    while len <= 128 {
+        let kk = 128 / len
+        let start = 0u64
+        while start < 256 {
+            let z_inv = inv_zetas[kk]
+            kk += 1
+            for off: u64 in 0..len {
+                let j = start + off
+                let t = a[j]
+                let ajl = a[j + len]
+                a[j] = dsa_ct_sub_q(t + ajl)
+                a[j + len] = dsa_mod_q(z_inv * dsa_ct_add_q(t.to_i64() - ajl.to_i64()))
+            }
+            start += 2 * len
+        }
+        len = len * 2
+    }
+    for i: u64 in 0..256 { a[i] = dsa_mod_q(a[i] * DSA_INV_256) }
+}
+
+fn dsa_poly_add(a: [u64; 256], b: [u64; 256]) -> [u64; 256] {
+    let out: [u64; 256] = [0u64; 256]
+    for i: u64 in 0..256 { out[i] = dsa_ct_sub_q(a[i] + b[i]) }
+    out
+}
+
+fn dsa_poly_sub(a: [u64; 256], b: [u64; 256]) -> [u64; 256] {
+    let out: [u64; 256] = [0u64; 256]
+    for i: u64 in 0..256 { out[i] = dsa_ct_add_q(a[i].to_i64() - b[i].to_i64()) }
+    out
+}
+
+fn dsa_poly_mul_pt(a: [u64; 256], b: [u64; 256]) -> [u64; 256] {
+    let out: [u64; 256] = [0u64; 256]
+    for i: u64 in 0..256 { out[i] = dsa_mod_q(a[i] * b[i]) }
+    out
+}
+
+// Constant-time centered infinity norm ||p||_inf in [0, (q - 1) / 2] (no secret branches!).
+fn dsa_poly_norm_inf(p: [u64; 256]) -> u64 {
+    let m = 0i64
+    for i: u64 in 0..256 {
+        let r = dsa_mod_q(p[i])
+        let c = dsa_ct_abs_mod_q(r).to_i64()
+        let gt = (m - c) >> 63 // all 1s if c > m, else 0
+        m = m ^ ((m ^ c) & gt)
+    }
+    m.to_u64()
+}
+
+// FIPS 204 Algorithm 36 Decompose.
+fn dsa_decompose(r_in: u64) -> Decomp {
+    let r = r_in % DSA_Q
+    let two_g2 = 2 * DSA_GAMMA2
+    let r0c = r % two_g2
+    let r0_i = if r0c > DSA_GAMMA2 { r0c.to_i64() - two_g2.to_i64() } else { r0c.to_i64() }
+    let diff = r.to_i64() - r0_i
+    if diff == (DSA_Q - 1).to_i64() {
+        let r0m = ((r0_i - 1 + DSA_Q.to_i64()) % DSA_Q.to_i64()).to_u64()
+        Decomp { r1: 0, r0: r0m }
+    } else {
+        let r1 = (diff / two_g2.to_i64()).to_u64()
+        let r0m = ((r0_i + DSA_Q.to_i64()) % DSA_Q.to_i64()).to_u64()
+        Decomp { r1, r0: r0m }
+    }
+}
+
+// FIPS 204 Algorithm 40 UseHint.
+fn dsa_use_hint(h: u8, r: u64) -> u64 {
+    let d = dsa_decompose(r)
+    if h == 0 { return d.r1 }
+    if d.r0 > 0 && d.r0 <= DSA_GAMMA2 { (d.r1 + 1) % 16 } else { (d.r1 + 15) % 16 }
+}
+
+// Exact bit-stream packer/unpacker for 256-coeff polynomials.
+fn dsa_pack_bits(vals: [u64; 256], width: u64, mut out: [u8], off: u64) {
+    let total_bytes = (256 * width) / 8
+    for b: u64 in 0..total_bytes { out[off + b] = 0 }
+    let bit_pos = 0u64
+    for i: u64 in 0..256 {
+        let v = vals[i]
+        for k: u64 in 0..width {
+            if ((v >> k.to_u32()) & 1) != 0 {
+                let bi = off + bit_pos / 8
+                out[bi] = out[bi] | (1u8 << (bit_pos & 7).to_u8())
+            }
+            bit_pos += 1
+        }
+    }
+}
+
+fn dsa_unpack_bits(bs: [u8], off: u64, width: u64, mut vals: [u64; 256]) {
+    let bit_pos = 0u64
+    for i: u64 in 0..256 {
+        let v = 0u64
+        for k: u64 in 0..width {
+            let bi = off + bit_pos / 8
+            if ((bs[bi] >> (bit_pos & 7).to_u8()) & 1) != 0 {
+                v = v | (1u64 << k.to_u32())
+            }
+            bit_pos += 1
+        }
+        vals[i] = v
+    }
+}
+
+fn dsa_pack_t1(p: [u64; 256], mut out: [u8], off: u64) { dsa_pack_bits(p, 10, mut out, off) }
+fn dsa_unpack_t1(bs: [u8], off: u64) -> [u64; 256] {
+    let p: [u64; 256] = [0u64; 256]
+    dsa_unpack_bits(bs, off, 10, mut p)
+    p
+}
+
+fn dsa_pack_t0(p: [u64; 256], mut out: [u8], off: u64) {
+    let tmp: [u64; 256] = [0u64; 256]
+    for i: u64 in 0..256 { tmp[i] = (DSA_Q + 4096 - p[i]) % DSA_Q }
+    dsa_pack_bits(tmp, 13, mut out, off)
+}
+
+fn dsa_unpack_t0(bs: [u8], off: u64) -> [u64; 256] {
+    let p: [u64; 256] = [0u64; 256]
+    dsa_unpack_bits(bs, off, 13, mut p)
+    for i: u64 in 0..256 { p[i] = (DSA_Q + 4096 - p[i]) % DSA_Q }
+    p
+}
+
+fn dsa_pack_s(p: [u64; 256], mut out: [u8], off: u64) {
+    let tmp: [u64; 256] = [0u64; 256]
+    for i: u64 in 0..256 { tmp[i] = (DSA_Q + DSA_ETA - p[i]) % DSA_Q }
+    dsa_pack_bits(tmp, 4, mut out, off)
+}
+
+fn dsa_unpack_s(bs: [u8], off: u64) -> [u64; 256] {
+    let p: [u64; 256] = [0u64; 256]
+    dsa_unpack_bits(bs, off, 4, mut p)
+    for i: u64 in 0..256 { p[i] = (DSA_Q + DSA_ETA - p[i]) % DSA_Q }
+    p
+}
+
+fn dsa_pack_z(p: [u64; 256], mut out: [u8], off: u64) {
+    let tmp: [u64; 256] = [0u64; 256]
+    for i: u64 in 0..256 { tmp[i] = (DSA_Q + DSA_GAMMA1 - p[i]) % DSA_Q }
+    dsa_pack_bits(tmp, 20, mut out, off)
+}
+
+fn dsa_unpack_z(bs: [u8], off: u64) -> [u64; 256] {
+    let p: [u64; 256] = [0u64; 256]
+    dsa_unpack_bits(bs, off, 20, mut p)
+    for i: u64 in 0..256 { p[i] = (DSA_Q + DSA_GAMMA1 - p[i]) % DSA_Q }
+    p
+}
+
+fn dsa_pack_w1(p: [u64; 256], mut out: [u8], off: u64) { dsa_pack_bits(p, 4, mut out, off) }
+
+// FIPS 204 Algorithm 20 HintBitPack (omega + k = 61 bytes).
+fn dsa_hint_pack(h_vec: [[u8; 256]; 6], mut out: [u8], off: u64) {
+    for b: u64 in 0..(DSA_OMEGA + DSA_K) { out[off + b] = 0 }
+    let idx = 0u64
+    for i: u64 in 0..DSA_K {
+        for j: u64 in 0..256 {
+            if h_vec[i][j] != 0 {
+                out[off + idx] = j.to_u8()
+                idx += 1
+            }
+        }
+        out[off + DSA_OMEGA + i] = idx.to_u8()
+    }
+}
+
+// FIPS 204 Algorithm 21 HintBitUnpack (strict monotonicity, zero padding, weight <= omega).
+fn dsa_hint_unpack(bs: [u8], off: u64, mut h_vec: [[u8; 256]; 6]) -> bool {
+    let prev = 0u64
+    for i: u64 in 0..DSA_K {
+        let end_idx = bs[off + DSA_OMEGA + i].to_u64()
+        if end_idx < prev || end_idx > DSA_OMEGA { return false }
+        for j: u64 in 0..256 { h_vec[i][j] = 0 }
+        let last_pos = 0u64
+        for p: u64 in prev..end_idx {
+            let col = bs[off + p].to_u64()
+            if p > prev && col <= last_pos { return false }
+            h_vec[i][col] = 1
+            last_pos = col
+        }
+        prev = end_idx
+    }
+    for p: u64 in prev..DSA_OMEGA {
+        if bs[off + p] != 0 { return false }
+    }
+    true
+}
+
+// FIPS 204 Algorithm 29 SampleInBall (tau = 49 nonzero +/-1 entries via SHAKE-256).
+fn dsa_sample_in_ball(c_tilde: [u8; 48]) -> [u64; 256] {
+    let buf: [u8; 512] = [0u8; 512]
+    shake256_into(c_tilde, mut buf)
+    let sign_bits = 0u64
+    for i: u64 in 0..8 { sign_bits = sign_bits | (buf[i].to_u64() << (i * 8).to_u32()) }
+    let c: [u64; 256] = [0u64; 256]
+    let pos = 8u64
+    let s_idx = 0u64
+    let i = 256u64 - DSA_TAU
+    while i < 256 && pos < 512 {
+        let j = buf[pos].to_u64()
+        pos += 1
+        if j <= i {
+            let sgn = if ((sign_bits >> s_idx.to_u32()) & 1) == 1 { DSA_Q - 1 } else { 1 }
+            c[i] = c[j]
+            c[j] = sgn
+            i += 1
+            s_idx += 1
+        }
+    }
+    c
+}
+
+// ExpandA entry via SHAKE-128 rejection sampling (Algorithm 30 RejNTTPoly).
+fn dsa_sample_a(rho: [u8; 32], i: u64, j: u64) -> [u64; 256] {
+    let seed: [u8; 34] = [0u8; 34]
+    for b: u64 in 0..32 { seed[b] = rho[b] }
+    seed[32] = j.to_u8()
+    seed[33] = i.to_u8()
+    let raw: [u8; 1008] = [0u8; 1008]
+    shake128_into(seed, mut raw)
+    let out: [u64; 256] = [0u64; 256]
+    let cnt = 0u64
+    let pos = 0u64
+    while cnt < 256 && pos + 2 < 1008 {
+        let v = raw[pos].to_u64() | (raw[pos + 1].to_u64() << 8) | ((raw[pos + 2].to_u64() & 0x7f) << 16)
+        pos += 3
+        if v < DSA_Q {
+            out[cnt] = v
+            cnt += 1
+        }
+    }
+    out
+}
+
+// ExpandS entry via SHAKE-256 rejection sampling (eta = 4, RejBoundedPoly).
+fn dsa_sample_eta4(rho_prime: [u8; 64], nonce: u64) -> [u64; 256] {
+    let seed: [u8; 66] = [0u8; 66]
+    for b: u64 in 0..64 { seed[b] = rho_prime[b] }
+    seed[64] = (nonce & 255).to_u8()
+    seed[65] = ((nonce >> 8) & 255).to_u8()
+    let raw: [u8; 512] = [0u8; 512]
+    shake256_into(seed, mut raw)
+    let out: [u64; 256] = [0u64; 256]
+    let cnt = 0u64
+    for pos: u64 in 0..512 {
+        if cnt >= 256 { break }
+        let lo = raw[pos].to_u64() & 15
+        if lo < 9 { out[cnt] = (DSA_Q + DSA_ETA - lo) % DSA_Q; cnt += 1 }
+        if cnt >= 256 { break }
+        let hi = raw[pos].to_u64() >> 4
+        if hi < 9 { out[cnt] = (DSA_Q + DSA_ETA - hi) % DSA_Q; cnt += 1 }
+    }
+    out
+}
+
+// ExpandMask entry via SHAKE-256 (gamma1 = 2^19, 640 bytes -> 256 20-bit coeffs).
+fn dsa_expand_mask_poly(rho_prime: [u8; 64], nonce: u64) -> [u64; 256] {
+    let seed: [u8; 66] = [0u8; 66]
+    for b: u64 in 0..64 { seed[b] = rho_prime[b] }
+    seed[64] = (nonce & 255).to_u8()
+    seed[65] = ((nonce >> 8) & 255).to_u8()
+    let raw: [u8; 640] = [0u8; 640]
+    shake256_into(seed, mut raw)
+    let p: [u64; 256] = [0u64; 256]
+    dsa_unpack_bits(raw, 0, 20, mut p)
+    for i: u64 in 0..256 { p[i] = (DSA_Q + DSA_GAMMA1 - p[i]) % DSA_Q }
+    p
+}
+
+// Exact FIPS 204 Algorithm 1 ML-DSA-65.KeyGen -> (pk=1952B, sk=4032B).
+fn mldsa65_keygen(xi32: [u8; 32], mut kp: DsaKeyPair) {
+    let zetas = dsa_zetas()
+    let inv_z = dsa_inv_zetas(zetas)
+    let seed: [u8; 34] = [0u8; 34]
+    for i: u64 in 0..32 { seed[i] = xi32[i] }
+    seed[32] = DSA_K.to_u8()
+    seed[33] = DSA_L.to_u8()
+    let exp: [u8; 128] = [0u8; 128]
+    shake256_into(seed, mut exp)
+    let rho: [u8; 32] = [0u8; 32]
+    let rho_p: [u8; 64] = [0u8; 64]
+    let key_k: [u8; 32] = [0u8; 32]
+    for i: u64 in 0..32 { rho[i] = exp[i] }
+    for i: u64 in 0..64 { rho_p[i] = exp[32 + i] }
+    for i: u64 in 0..32 { key_k[i] = exp[96 + i] }
+
+    let s1_hat: [[u64; 256]; 5] = [[0u64; 256]; 5]
+    for j: u64 in 0..DSA_L {
+        let sj = dsa_sample_eta4(rho_p, j)
+        dsa_pack_s(sj, mut kp.sk, 128 + j * 128)
+        dsa_ntt(mut sj, zetas)
+        s1_hat[j] = sj
+    }
+    for i: u64 in 0..DSA_K {
+        let acc: [u64; 256] = [0u64; 256]
+        for j: u64 in 0..DSA_L {
+            let aij = dsa_sample_a(rho, i, j)
+            acc = dsa_poly_add(acc, dsa_poly_mul_pt(aij, s1_hat[j]))
+        }
+        dsa_intt_fast(mut acc, inv_z)
+        let s2i = dsa_sample_eta4(rho_p, DSA_L + i)
+        dsa_pack_s(s2i, mut kp.sk, 768 + i * 128)
+        let ti = dsa_poly_add(acc, s2i)
+        let t1: [u64; 256] = [0u64; 256]
+        let t0: [u64; 256] = [0u64; 256]
+        for x: u64 in 0..256 {
+            let pair = dsa_power2round(ti[x])
+            t1[x] = pair.r1
+            t0[x] = pair.r0
+        }
+        dsa_pack_t1(t1, mut kp.pk, 32 + i * 320)
+        dsa_pack_t0(t0, mut kp.sk, 1536 + i * 416)
+    }
+    for i: u64 in 0..32 { kp.pk[i] = rho[i] }
+    let tr: [u8; 64] = [0u8; 64]
+    shake256_into(kp.pk, mut tr)
+    for i: u64 in 0..32 { kp.sk[i] = rho[i] }
+    for i: u64 in 0..32 { kp.sk[32 + i] = key_k[i] }
+    for i: u64 in 0..64 { kp.sk[64 + i] = tr[i] }
+}
+
+// Exact FIPS 204 Algorithm 2 ML-DSA-65.Sign -> sig=3309B (returns true on success).
+fn mldsa65_sign(sk: [u8; 4032], msg: [u8], rnd32: [u8; 32], mut sig: [u8; 3309]) -> bool {
+    let zetas = dsa_zetas()
+    let inv_z = dsa_inv_zetas(zetas)
+    let rho: [u8; 32] = [0u8; 32]
+    let key_k: [u8; 32] = [0u8; 32]
+    let tr: [u8; 64] = [0u8; 64]
+    for i: u64 in 0..32 { rho[i] = sk[i]; key_k[i] = sk[32 + i] }
+    for i: u64 in 0..64 { tr[i] = sk[64 + i] }
+
+    let s1_hat: [[u64; 256]; 5] = [[0u64; 256]; 5]
+    for j: u64 in 0..DSA_L {
+        let p = dsa_unpack_s(sk, 128 + j * 128)
+        dsa_ntt(mut p, zetas)
+        s1_hat[j] = p
+    }
+    let s2_hat: [[u64; 256]; 6] = [[0u64; 256]; 6]
+    let t0_hat: [[u64; 256]; 6] = [[0u64; 256]; 6]
+    for i: u64 in 0..DSA_K {
+        let s2 = dsa_unpack_s(sk, 768 + i * 128)
+        dsa_ntt(mut s2, zetas)
+        s2_hat[i] = s2
+        let t0 = dsa_unpack_t0(sk, 1536 + i * 416)
+        dsa_ntt(mut t0, zetas)
+        t0_hat[i] = t0
+    }
+
+    let mu_in = std.bytes.Bytes.new()
+    mu_in.push_bytes(tr)
+    mu_in.push_byte(0); mu_in.push_byte(0) // Final FIPS 204 §5.2/§5.3 pure ML-DSA prefix (empty ctx)
+    mu_in.push_bytes(msg)
+    let mu: [u8; 64] = [0u8; 64]
+    shake256_into(mu_in.view_of(), mut mu)
+
+    let rp_in: [u8; 128] = [0u8; 128]
+    for i: u64 in 0..32 { rp_in[i] = key_k[i]; rp_in[32 + i] = rnd32[i] }
+    for i: u64 in 0..64 { rp_in[64 + i] = mu[i] }
+    let rho_p: [u8; 64] = [0u8; 64]
+    shake256_into(rp_in, mut rho_p)
+
+    let kappa = 0u64
+    let z_lim = DSA_GAMMA1 - DSA_BETA
+    let r0_lim = DSA_GAMMA2 - DSA_BETA
+
+    for _try: u64 in 0..128 {
+        let y: [[u64; 256]; 5] = [[0u64; 256]; 5]
+        let y_hat: [[u64; 256]; 5] = [[0u64; 256]; 5]
+        for j: u64 in 0..DSA_L {
+            let yj = dsa_expand_mask_poly(rho_p, kappa + j)
+            y[j] = yj
+            let yh = yj
+            dsa_ntt(mut yh, zetas)
+            y_hat[j] = yh
+        }
+        let w: [[u64; 256]; 6] = [[0u64; 256]; 6]
+        let c_in: [u8; 832] = [0u8; 832] // 64 (mu) + 6 * 128 (w1)
+        for b: u64 in 0..64 { c_in[b] = mu[b] }
+        for i: u64 in 0..DSA_K {
+            let acc: [u64; 256] = [0u64; 256]
+            for j: u64 in 0..DSA_L {
+                let aij = dsa_sample_a(rho, i, j)
+                acc = dsa_poly_add(acc, dsa_poly_mul_pt(aij, y_hat[j]))
+            }
+            dsa_intt_fast(mut acc, inv_z)
+            w[i] = acc
+            let w1: [u64; 256] = [0u64; 256]
+            for x: u64 in 0..256 { w1[x] = dsa_decompose(acc[x]).r1 }
+            dsa_pack_w1(w1, mut c_in, 64 + i * 128)
+        }
+        let c_tilde: [u8; 48] = [0u8; 48]
+        shake256_into(c_in, mut c_tilde)
+        let c_hat = dsa_sample_in_ball(c_tilde)
+        dsa_ntt(mut c_hat, zetas)
+
+        let reject = false
+        let z_vec: [[u64; 256]; 5] = [[0u64; 256]; 5]
+        for j: u64 in 0..DSA_L {
+            let cs1 = dsa_poly_mul_pt(c_hat, s1_hat[j])
+            dsa_intt_fast(mut cs1, inv_z)
+            let zj = dsa_poly_add(y[j], cs1)
+            if dsa_poly_norm_inf(zj) >= z_lim { reject = true; break }
+            z_vec[j] = zj
+        }
+        if !reject {
+            let h_vec: [[u8; 256]; 6] = [[0u8; 256]; 6]
+            let weight = 0u64
+            for i: u64 in 0..DSA_K {
+                let cs2 = dsa_poly_mul_pt(c_hat, s2_hat[i])
+                dsa_intt_fast(mut cs2, inv_z)
+                let wm = dsa_poly_sub(w[i], cs2)
+                let r0: [u64; 256] = [0u64; 256]
+                for x: u64 in 0..256 { r0[x] = dsa_decompose(wm[x]).r0 }
+                if dsa_poly_norm_inf(r0) >= r0_lim { reject = true; break }
+                let ct0 = dsa_poly_mul_pt(c_hat, t0_hat[i])
+                dsa_intt_fast(mut ct0, inv_z)
+                if dsa_poly_norm_inf(ct0) >= DSA_GAMMA2 { reject = true; break }
+                let r_hint = dsa_poly_add(wm, ct0)
+                for x: u64 in 0..256 {
+                    let h1 = dsa_decompose(r_hint[x]).r1
+                    let h2 = dsa_decompose(wm[x]).r1
+                    if h1 != h2 {
+                        h_vec[i][x] = 1
+                        weight += 1
+                    }
+                }
+            }
+            if !reject && weight <= DSA_OMEGA {
+                for b: u64 in 0..48 { sig[b] = c_tilde[b] }
+                for j: u64 in 0..DSA_L { dsa_pack_z(z_vec[j], mut sig, 48 + j * 640) }
+                dsa_hint_pack(h_vec, mut sig, 3248)
+                return true
+            }
+        }
+        kappa += DSA_L
+    }
+    false
+}
+
+// Exact FIPS 204 Algorithm 3 ML-DSA-65.Verify: checks w' = A*z - c*t1*2^d & UseHint(h, w').
+fn mldsa65_verify(pk: [u8; 1952], msg: [u8], sig: [u8; 3309]) -> bool {
+    let zetas = dsa_zetas()
+    let inv_z = dsa_inv_zetas(zetas)
+    let rho: [u8; 32] = [0u8; 32]
+    for i: u64 in 0..32 { rho[i] = pk[i] }
+    let c_tilde: [u8; 48] = [0u8; 48]
+    for i: u64 in 0..48 { c_tilde[i] = sig[i] }
+
+    let h_vec: [[u8; 256]; 6] = [[0u8; 256]; 6]
+    if !dsa_hint_unpack(sig, 3248, mut h_vec) { return false }
+
+    let z_lim = DSA_GAMMA1 - DSA_BETA
+    let z_hat: [[u64; 256]; 5] = [[0u64; 256]; 5]
+    for j: u64 in 0..DSA_L {
+        let zj = dsa_unpack_z(sig, 48 + j * 640)
+        if dsa_poly_norm_inf(zj) >= z_lim { return false }
+        dsa_ntt(mut zj, zetas)
+        z_hat[j] = zj
+    }
+
+    let tr: [u8; 64] = [0u8; 64]
+    shake256_into(pk, mut tr)
+    let mu_in = std.bytes.Bytes.new()
+    mu_in.push_bytes(tr)
+    mu_in.push_byte(0); mu_in.push_byte(0) // Final FIPS 204 §5.2/§5.3 pure ML-DSA prefix (empty ctx)
+    mu_in.push_bytes(msg)
+    let mu: [u8; 64] = [0u8; 64]
+    shake256_into(mu_in.view_of(), mut mu)
+
+    let c_hat = dsa_sample_in_ball(c_tilde)
+    dsa_ntt(mut c_hat, zetas)
+
+    let c_in: [u8; 832] = [0u8; 832]
+    for b: u64 in 0..64 { c_in[b] = mu[b] }
+    for i: u64 in 0..DSA_K {
+        let az: [u64; 256] = [0u64; 256]
+        for j: u64 in 0..DSA_L {
+            let aij = dsa_sample_a(rho, i, j)
+            az = dsa_poly_add(az, dsa_poly_mul_pt(aij, z_hat[j]))
+        }
+        let t1 = dsa_unpack_t1(pk, 32 + i * 320)
+        for x: u64 in 0..256 { t1[x] = (t1[x] * DSA_TWO_POW_D) % DSA_Q }
+        dsa_ntt(mut t1, zetas)
+        let wa = dsa_poly_sub(az, dsa_poly_mul_pt(c_hat, t1))
+        dsa_intt_fast(mut wa, inv_z)
+        let w1p: [u64; 256] = [0u64; 256]
+        for x: u64 in 0..256 { w1p[x] = dsa_use_hint(h_vec[i][x], wa[x]) }
+        dsa_pack_w1(w1p, mut c_in, 64 + i * 128)
+    }
+    let c_prime: [u8; 48] = [0u8; 48]
+    shake256_into(c_in, mut c_prime)
+    let diff = 0u8
+    for i: u64 in 0..48 { diff = diff | (c_tilde[i] ^ c_prime[i]) }
+    diff == 0
+}
+
+// Canonical injective digest of an rbd-auth SsoToken for FIPS 204 ML-DSA-65 signing/verification.
+fn sso_token_digest(t: SsoToken) -> [u8; 32] {
+    let b = std.bytes.Bytes.new()
+    b.push_str("RBD-SSO-MLDSA65-V2")
+    let hdr: [u8; 56] = [0u8; 56]
+    for i: u64 in 0..8 { hdr[i] = ((t.subject_id >> (i * 8).to_u32()) & 255).to_u8() }
+    for i: u64 in 0..4 { hdr[8 + i] = ((t.root_perm >> (i * 8).to_u32()) & 255).to_u8() }
+    for i: u64 in 0..4 { hdr[12 + i] = ((t.root_screen >> (i * 8).to_u32()) & 255).to_u8() }
+    for i: u64 in 0..8 { hdr[16 + i] = ((t.root_exp >> (i * 8).to_u32()) & 255).to_u8() }
+    for i: u64 in 0..4 { hdr[24 + i] = ((t.perm_mask >> (i * 8).to_u32()) & 255).to_u8() }
+    for i: u64 in 0..4 { hdr[28 + i] = ((t.screen_mask >> (i * 8).to_u32()) & 255).to_u8() }
+    for i: u64 in 0..8 { hdr[32 + i] = ((t.expires_at >> (i * 8).to_u32()) & 255).to_u8() }
+    for i: u64 in 0..8 { hdr[40 + i] = ((t.caveat_len >> (i * 8).to_u32()) & 255).to_u8() }
+    for i: u64 in 0..8 { hdr[48 + i] = ((t.root_prefix_len >> (i * 8).to_u32()) & 255).to_u8() }
+    b.push_bytes(hdr)
+    let rplen = if t.root_prefix_len <= 16 { t.root_prefix_len } else { 16u64 }
+    b.push_bytes(t.root_prefix[..rplen])
+    let plen = if t.prefix_len <= 16 { t.prefix_len } else { 16u64 }
+    let pl_buf: [u8; 8] = [0u8; 8]
+    for i: u64 in 0..8 { pl_buf[i] = ((t.prefix_len >> (i * 8).to_u32()) & 255).to_u8() }
+    b.push_bytes(pl_buf)
+    b.push_bytes(t.prefix[..plen])
+    let clen = if t.caveat_len <= 4 { t.caveat_len } else { 4u64 }
+    for ci: u64 in 0..clen {
+        let c = t.caveats[ci]
+        let cp = if c.prefix_len <= 16 { c.prefix_len } else { 16u64 }
+        let cpl_buf: [u8; 8] = [0u8; 8]
+        for i: u64 in 0..8 { cpl_buf[i] = ((c.prefix_len >> (i * 8).to_u32()) & 255).to_u8() }
+        b.push_bytes(cpl_buf)
+        b.push_bytes(c.prefix[..cp])
+        let cbuf: [u8; 16] = [0u8; 16]
+        for k: u64 in 0..4 { cbuf[k] = ((c.perm_mask >> (k * 8).to_u32()) & 255).to_u8() }
+        for k: u64 in 0..4 { cbuf[4 + k] = ((c.screen_mask >> (k * 8).to_u32()) & 255).to_u8() }
+        for k: u64 in 0..8 { cbuf[8 + k] = ((c.expires_at >> (k * 8).to_u32()) & 255).to_u8() }
+        b.push_bytes(cbuf)
+    }
+    b.push_bytes(t.mac)
+    sha3_256(b.view_of())
+}
+
+fn mldsa_counterexample() -> u64 {
+    // 1..5: HintBitPack -> HintBitUnpack roundtrip + invalid monotonicity/padding rejection.
+    let h: [[u8; 256]; 6] = [[0u8; 256]; 6]
+    h[0][3] = 1
+    h[0][19] = 1
+    h[2][255] = 1
+    h[5][0] = 1
+    let packed: [u8; 61] = [0u8; 61]
+    dsa_hint_pack(h, mut packed, 0)
+    let h_out: [[u8; 256]; 6] = [[0u8; 256]; 6]
+    if !dsa_hint_unpack(packed, 0, mut h_out) { return 1 }
+    if h_out[0][3] != 1 || h_out[0][19] != 1 || h_out[2][255] != 1 || h_out[5][0] != 1 { return 2 }
+    // Non-zero padding byte MUST be rejected!
+    let bad_pad = packed
+    bad_pad[50] = 1
+    if dsa_hint_unpack(bad_pad, 0, mut h_out) { return 3 }
+    // Non-monotonic indices MUST be rejected!
+    let bad_ord = packed
+    bad_ord[0] = 19
+    bad_ord[1] = 3
+    if dsa_hint_unpack(bad_ord, 0, mut h_out) { return 4 }
+
+    // 10..20: Full FIPS 204 ML-DSA-65 KeyGen -> Sign -> Verify on an attenuated rbd-auth SsoToken!
+    let xi: [u8; 32] = [0x33u8; 32]
+    let rnd: [u8; 32] = [0x77u8; 32]
+    let kp = DsaKeyPair {}
+    mldsa65_keygen(xi, mut kp)
+    let root_key: [u8; 32] = [0x42u8; 32]
+    let tok = token_issue(root_key, 7, PERM_ALL, 0xffffffff, 999999, b"/")
+    if token_attenuate(mut tok, PERM_READ | PERM_LIST, 2, 500, b"/proj") != AUTH_OK_CODE { return 10 }
+    let digest = sso_token_digest(tok)
+    let sig: [u8; 3309] = [0u8; 3309]
+    if !mldsa65_sign(kp.sk, digest, rnd, mut sig) { return 11 }
+    if !mldsa65_verify(kp.pk, digest, sig) { return 12 }
+
+    // 21: Tampered message (elevated permission token) MUST fail verification!
+    let forged = tok
+    forged.perm_mask = PERM_ALL
+    if mldsa65_verify(kp.pk, sso_token_digest(forged), sig) { return 21 }
+
+    // 22: Tampered signature byte MUST fail verification!
+    let bad_sig = sig
+    bad_sig[100] = bad_sig[100] ^ 1
+    if mldsa65_verify(kp.pk, digest, bad_sig) { return 22 }
+
+    // 23: Tampered hint offset MUST fail verification!
+    let bad_hint = sig
+    bad_hint[3308] = 60
+    if mldsa65_verify(kp.pk, digest, bad_hint) { return 23 }
+
+    // 24: Wrong public key MUST fail verification!
+    let bad_pk = kp.pk
+    bad_pk[0] = bad_pk[0] ^ 1
+    if mldsa65_verify(bad_pk, digest, sig) { return 24 }
+
+    // 25: Exact equivalence of division-free pseudo-Mersenne dsa_mod_q across edge cases!
+    if dsa_mod_q(0) != 0 || dsa_mod_q(DSA_Q) != 0 || dsa_mod_q(DSA_Q - 1) != DSA_Q - 1 { return 25 }
+    let big = (DSA_Q - 1) * (DSA_Q - 1)
+    if dsa_mod_q(big) != 1 { return 26 }
+    if dsa_ct_abs_mod_q(DSA_Q - 5) != 5 || dsa_ct_abs_mod_q(7) != 7 { return 27 }
+    0
+}
+
+test "full fips 204 mldsa65 keygen sign verify and sso token binding" {
+    assert mldsa_counterexample() == 0
+}

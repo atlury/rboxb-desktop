@@ -1,0 +1,28 @@
+namespace rbd
+
+// Standalone rbd-share CLI (caps: [.Stdio], zero .Fs, zero SMB bloat).
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let gate = AUTH_OK.to_u8() + SHARE_OK.to_u8()
+    let srv = ShareServer {}
+    let tok = token_issue(srv.root_key, 1, PERM_ALL, 0xffffffff, 999999, b"/")
+    let _ = token_attenuate(mut tok, PERM_READ | PERM_WRITE, 2, 500, b"/proj")
+    let r1 = share_exec(mut srv, tok, 100, 1, OP_READ, b"/proj/readme.md", 128)
+    srv.inject_sync_fail = true
+    let r2 = share_exec(mut srv, tok, 100, 1, OP_WRITE_STAGED, b"/proj/out.txt", 64)
+    srv.inject_sync_fail = false
+    let r3 = share_exec(mut srv, tok, 100, 1, OP_REMOVE, b"/proj/readme.md", 0)
+    let r4 = share_exec(mut srv, tok, 100, 1, OP_READ, b"/etc/passwd", 0)
+    let b = std.bytes.Bytes.new()
+    b.push_str("rbd-share read=")
+    b.push_str(if r1.status == AUTH_OK_CODE { "ok" } else { "fail" })
+    b.push_str(" sync_fail_phase=")
+    b.push_str(if r2.phase == PHASE_SYNC_FAILED { "distinct" } else { "masked" })
+    b.push_str(" remove=")
+    b.push_str(if r3.status == AUTH_ERR_PERM { "deny" } else { "allow" })
+    b.push_str(" escape=")
+    b.push_str(if r4.status == AUTH_ERR_PATH { "deny" } else { "allow" })
+    b.push_str(" audit_count=")
+    b.push_u64(srv.audit.count)
+    b.push_byte(10)
+    try { std.sys.Stdio.write_out(b.view_of())?; gate } catch { std.sys.IoError { .. } => 1 }
+}

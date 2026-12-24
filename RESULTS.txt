@@ -1,0 +1,152 @@
+blood 0.0.20 (#f331e353, store vintage #84dcf744)
+Blood dev 3118b9b4f3b4dc653c4e80c7a56d32129265ff2d
+Compiler SHA-256 8838577bb906c322438da3482ff7be10cd060878b2b793c27ecee187d346bda4
+Darwin 25.5.0 arm64
+Source SHA-256 fe1ec047fe8e922754fe2218ff2382df59faf066bf6c285c6a5b351f03ed3d7a
+B5 targets: rbd-core rbd-render olo-screen rbd-desk rbd-auth rbd-share rbd-pqc rbd-pqc-wire rbd-mldsa
+Lean proofs: 7/7 passed (-DwarningAsError=true) [Lean (version 4.37.1, arm64-apple-darwin24.6.0, commit 6be762c4573d467cf3159beda61a8e74cc269a36, Release)]
+Binary run: rboxb-desktop FULL verified (45 gates): theme region layout scene font raster vector wire display deskcalc vt500 query desk auth share pqc linux pma kit tile atlas hvif extras live audio comp apps2 bfs codec live24 deep kitx qryx gfxx gpos ddyn dmn aafn uiic uids brtk sbox olol entp perf
+Mach-O arm64, libSystem-only, codesign verified, zero forbidden imports
+Binary run: rbd-auth sha3_256=fips202_ok attenuate=ok read=allow write=deny screen0=deny expired=deny
+Binary run: rbd-share read=ok sync_fail_phase=distinct remove=deny escape=deny audit_count=4
+Binary run: rbd-pqc fips203_mlkem768=ntt_roundtrip+mul_comm+cbd2_ok fips204_mldsa65=ntt_roundtrip+p2r_ok
+Binary run: rbd-pqc-wire mlkem768_keygen_encaps_decaps=ok fo_implicit_reject=ok rbpq_aead_seal_open=ok replay_reject=ok tamper_reject=ok
+Binary run: rbd-mldsa fips204_mldsa65_keygen_sign_verify=ok sso_token_bound=ok tamper_reject=ok hint_reject=ok wrong_pk_reject=ok
+PNG classic-light      640x400    20351B sha256:ab141ba29aaab02d deterministic+valid
+PNG classic-dark       640x400    18456B sha256:f5eb2bdb411d4e03 deterministic+valid
+PNG beos-light         640x400    19680B sha256:c65260bc6d394024 deterministic+valid
+PNG beos-dark          640x400    18180B sha256:3c5de7e179becebd deterministic+valid
+PNG classic-light-2x   1280x800    56164B sha256:8b2402bb030a6858 deterministic+valid
+Verified 5 golden PNG frames (independent CRC-32 + zlib + Paeth)
+olo-screen transcript OK (20 nodes, 7+5=12, human Take Control enforced, screen0 untouched)
+PNG agent-screen-1     640x400    18055B sha256:bf922e66afa5adcf deterministic+valid
+rbd-desk suite OK (6 apps, Tracker .MD=3, DeskCalc 1/3+1/6=1/2, VT500 green, WCAG ok, Take Control ok)
+PNG desk-suite         640x400    19943B sha256:aa6856625da6a009 deterministic+valid
+THEME theme.blood rejected check+build case 461
+THEME theme.blood rejected check+build case 2
+THEME theme.blood rejected check+build case 1001
+REGION region.blood rejected check+build case 36
+REGION region.blood rejected check+build case 34
+LAYOUT layout.blood rejected check+build case 1
+LAYOUT layout.blood rejected check+build case 601
+LAYOUT layout.blood rejected check+build case 821
+SCENE scene.blood rejected check+build case 600
+SCENE scene.blood rejected check+build case 68
+SCENE scene.blood rejected check+build case 611
+FONT font.blood rejected check+build case 3
+FONT font.blood rejected check+build case 460
+FONT font.blood rejected check+build case 500
+RASTER raster.blood rejected check+build case 129
+RASTER raster.blood rejected check+build case 70101
+RASTER raster.blood rejected check+build case 70401
+WIRE wire.blood rejected check+build case 10
+WIRE wire.blood rejected check+build case 310
+WIRE wire.blood rejected check+build case 320
+DISPLAY display.blood rejected check+build case 50
+DISPLAY display.blood rejected check+build case 44
+DISPLAY display.blood rejected check+build case 70
+DESKCALC deskcalc.blood rejected check+build case 67
+DESKCALC deskcalc.blood rejected check+build case 1103
+DESKCALC deskcalc.blood rejected check+build case 1104
+VT500 vt500.blood rejected check+build case 4540
+VT500 vt500.blood rejected check+build case 12001
+QUERY query.blood rejected check+build case 4
+QUERY query.blood rejected check+build case 401
+DESK desk.blood rejected check+build case 60
+DESK desk.blood rejected check+build case 20
+VECTOR vector.blood rejected check+build case 2
+AUTH auth.blood rejected check+build case 1
+AUTH auth.blood rejected check+build case 17
+AUTH auth.blood rejected check+build case 18
+SHARE share.blood rejected check+build case 3
+PQC pqc.blood rejected check+build case 10
+PQC pqc.blood rejected check+build case 100
+PQC pqc.blood rejected check+build case 120
+LINUX linux_abi.blood rejected check+build case 10
+LINUX linux_abi.blood rejected check+build case 32
+PMA pma.blood rejected check+build case 100
+PMA pma.blood rejected check+build case 200
+KIT kit.blood rejected check+build case 3
+KIT kit.blood rejected check+build case 45
+TILE tile.blood rejected check+build case 3
+ATLAS atlas.blood rejected check+build case 10
+HVIF hvif.blood rejected check+build case 5
+EXTRAS extras.blood rejected check+build case 30
+LIVE live.blood rejected check+build case 1
+AUDIO audio.blood rejected check+build case 10
+COMP compositor.blood rejected check+build case 3
+COMP compositor.blood rejected check+build case 21
+APPS2 apps2.blood rejected check+build case 7
+BFS bfs_wal.blood rejected check+build case 14
+BFS bfs_wal.blood rejected check+build case 2
+CODEC codec_ext.blood rejected check+build case 1
+LIVE24 live24.blood rejected check+build case 2
+DEEP deep.blood rejected check+build case 41
+DEEP deep.blood rejected check+build case 50
+KITX kit_ext.blood rejected check+build case 4
+KITX kit_ext.blood rejected check+build case 22
+QRYX query_ext.blood rejected check+build case 10
+QRYX query_ext.blood rejected check+build case 20
+GFXX gfx_ext.blood rejected check+build case 2
+GFXX gfx_ext.blood rejected check+build case 40
+GPOS font_gpos.blood rejected check+build case 1
+GPOS font_gpos.blood rejected check+build case 10
+DDYN deflate_dyn.blood rejected check+build case 11
+DDYN deflate_dyn.blood rejected check+build case 1
+DMN daemon_core.blood rejected check+build case 2
+DMN daemon_core.blood rejected check+build case 5
+AAFN aa_font.blood rejected check+build case 2
+UIIC ui_theme_icons.blood rejected check+build case 1
+UIDS ui_desktop.blood rejected check+build case 1
+AUTH auth.blood rejected check+build case 20
+AUTH auth.blood rejected check+build case 21
+UIIC ui_theme_icons.blood rejected check+build case 50
+DMN daemon_core.blood rejected check+build case 11
+AUDIO audio.blood rejected check+build case 19
+KITX kit_ext.blood rejected check+build case 6
+BFS bfs_wal.blood rejected check+build case 43
+LINUX linux_abi.blood rejected check+build case 44
+UIIC ui_theme_icons.blood rejected check+build case 110
+DMN daemon_core.blood rejected check+build case 20
+DMN daemon_core.blood rejected check+build case 23
+LINUX linux_abi.blood rejected check+build case 47
+DEEP deep.blood rejected check+build case 43
+BRTK beos_rt.blood rejected check+build case 4
+SBOX sandbox_rt.blood rejected check+build case 2
+OLOL olo_live.blood rejected check+build case 7
+ENTP enterprise_rt.blood rejected check+build case 4
+PERF perf_rt.blood rejected check+build case 6
+BRTK beos_rt.blood rejected check+build case 14
+SBOX sandbox_rt.blood rejected check+build case 15
+OLOL olo_live.blood rejected check+build case 14
+ENTP enterprise_rt.blood rejected check+build case 19
+PERF perf_rt.blood rejected check+build case 18
+BFS bfs_wal.blood rejected check+build case 44
+BFS bfs_wal.blood rejected check+build case 45
+DMN daemon_core.blood rejected check+build case 26
+AUDIO audio.blood rejected check+build case 21
+AUDIO audio.blood rejected check+build case 24
+REGION region.blood rejected check+build case 503
+LAYOUT layout.blood rejected check+build case 831
+VT500 vt500.blood rejected check+build case 12007
+GPOS font_gpos.blood rejected check+build case 21
+AUTH auth.blood rejected check+build case 32
+SHARE share.blood rejected check+build case 8
+RASTER raster.blood rejected check+build case 70412
+DESKCALC deskcalc.blood rejected check+build case 1113
+VECTOR vector.blood rejected check+build case 44
+KIT kit.blood rejected check+build case 71
+KIT kit.blood rejected check+build case 72
+KIT kit.blood rejected check+build case 78
+KIT kit.blood rejected check+build case 82
+FFI main.blood rejected unauthorized extern service (missing .Ffi capability)
+Rejected 118 faulty builds (117 model faults at check+build)
+olo-screen     185127  bfd1642e12bdba70a06616c5774cca8c074674f9d2b33072577abf7331d37617
+rbd-auth       118677  60b32dae0ba5a4efe1cd5e176d7943ef55cb09871e975e344c17eaccb69c9bc6
+rbd-core       101813  0a594979b47e2daecddbf0ddb8ffdfd0f7fed690feb4cb62a9812e871d3b2855
+rbd-desk       317717  c7328d84516ce5f6b60fbb2f28a7fe6b7592a23a016379b738f9b1047577aa37
+rbd-mldsa      151862  b37cfaf5964c75e81541fc050ae94e6cef17e937015ff03b310382fe31c97bdb
+rbd-pqc        101812  e24b58fde8aaaf619310dc98b10c85e4fa1ff334f95f65ca2c1080ff11c20da9
+rbd-pqc-wire   135353  6d16529a8d859edb34b92d6e89f289fe6d45078d34b638c73af452760d346fb2
+rbd-render     151863  a97a3cce45c6e6818c552d84adc8f7a5b3317b5d3612bc581999c7d6b31c8570
+rbd-share      118710  93c214fa5f0a432baf36b341ea0d169d28ff1ee28209d69a1c6798ba1c2b7954

@@ -1,0 +1,17 @@
+namespace rbd
+
+// Standalone rbd-pqc-wire end-to-end CLI (caps: [.Stdio], zero .Fs, zero classical crypto).
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let gate = AUTH_OK.to_u8() + PQC_OK.to_u8()
+    let code = pqc_wire_counterexample()
+    if code != 0 {
+        let eb = std.bytes.Bytes.new()
+        eb.push_str("rbd-pqc-wire FAIL case=")
+        eb.push_u64(code)
+        eb.push_byte(10)
+        try { std.sys.Stdio.write_out(eb.view_of())?; 1 } catch { std.sys.IoError { .. } => 1 }
+    } else {
+        let msg = "rbd-pqc-wire mlkem768_keygen_encaps_decaps=ok fo_implicit_reject=ok rbpq_aead_seal_open=ok replay_reject=ok tamper_reject=ok\n"
+        try { std.sys.Stdio.write_out(msg)?; gate } catch { std.sys.IoError { .. } => 1 }
+    }
+}

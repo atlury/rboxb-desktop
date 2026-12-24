@@ -1,0 +1,179 @@
+namespace rbd
+
+// Isolated Linux Tracker OS FS/xattr/flock/BFS-WAL compaction harness (rbd-tracker-live, caps: [.Stdio, .Fs]).
+// Calls pure Blood bfs_wal.blood + query_ext.blood directly against real Linux files & xattrs!
+
+extern service TrkSys {
+    fn open_file(path: std.ffi.CStr, flags: i32, mode: u32) -> i32 fails { std.os.Errno } = "open"
+    fn flock_fd(fd: i32, op: i32) -> i32 fails { std.os.Errno } = "flock"
+    fn fsetxa(fd: i32, name: std.ffi.CStr, val: [u8], flags: i32) -> i32 fails { std.os.Errno } = "fsetxattr"
+    fn fgetxa(fd: i32, name: std.ffi.CStr, mut val: [u8]) -> i64 fails { std.os.Errno } = "fgetxattr"
+    fn fsync_fd(fd: i32) -> i32 fails { std.os.Errno } = "fsync"
+    fn rename_p(oldp: std.ffi.CStr, newp: std.ffi.CStr) -> i32 fails { std.os.Errno } = "rename"
+    fn unlink_p(path: std.ffi.CStr) -> i32 = "unlink"
+    fn write_fd(fd: i32, buf: [u8], len: u64) -> i64 fails { std.os.Errno } = "write"
+    fn read_fd(fd: i32, mut buf: [u8], len: u64) -> i64 fails { std.os.Errno } = "read"
+    fn lseek_fd(fd: i32, off: i64, whence: i32) -> i64 fails { std.os.Errno } = "lseek"
+    fn close_fd(fd: i32) -> i32 = "close"
+}
+
+fn write_all_trk(fd: i32, data: [u8]) -> bool needs { TrkSys } {
+    let off = 0u64
+    while off < data.len {
+        let r = try { TrkSys.write_fd(fd, data[off..], data.len - off)? }
+            catch { std.os.Errno { code } => if code == 4 { -2i64 } else { -1i64 } }
+        if r == -2 { continue }
+        if r <= 0 { return false }
+        off += r.to_u64()
+    }
+    true
+}
+
+fn read_all_trk(fd: i32, mut buf: [u8; 128]) -> i64 needs { TrkSys } {
+    let off = 0u64
+    while off < 128 {
+        let tmp: [u8; 128] = [0u8; 128]
+        let r = try { TrkSys.read_fd(fd, mut tmp, 128 - off)? }
+            catch { std.os.Errno { code } => if code == 4 { -2i64 } else { -1i64 } }
+        if r == -2 { continue }
+        if r < 0 { return -1 }
+        if r == 0 { break }
+        let take = r.to_u64()
+        if take > 128 - off { return -1 }
+        for i: u64 in 0..take { buf[off + i] = tmp[i] }
+        off += take
+    }
+    off.to_i64()
+}
+
+fn unlock_and_close(lfd: i32) needs { TrkSys } {
+    let _ = try { TrkSys.flock_fd(lfd, 8)? } catch { std.os.Errno { .. } => 0 }
+    let _ = TrkSys.close_fd(lfd)
+}
+
+fn run_tracker_live() needs { TrkSys, std.mem.Arena } fails { std.os.Errno, std.Malformed } {
+    // O_RDWR | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK (2|64|512|131072|524288|2048).
+    let open_flags = 2 | 64 | 512 | 131072 | 524288 | 2048
+    let lock_flags = 2 | 64 | 131072 | 524288 | 2048
+    let dir_flags = 0 | 65536 | 524288 // O_RDONLY | O_DIRECTORY | O_CLOEXEC
+    let lock_p = std.ffi.CStr.from_bytes(b"/tmp/rbd-tracker-wal.bin.lock")?
+    let lfd = TrkSys.open_file(lock_p, lock_flags, 384)?
+    let lk_ok = try { let _ = TrkSys.flock_fd(lfd, 2)?; true } catch { std.os.Errno { .. } => false }
+    if !lk_ok { let _ = TrkSys.close_fd(lfd); fail std.os.Errno { code: 11 } }
+
+    let p = std.ffi.CStr.from_bytes(b"/tmp/rbd-tracker-wal.bin")?
+    let fd = try { TrkSys.open_file(p, open_flags, 384)? } catch { std.os.Errno { code } => { unlock_and_close(lfd); fail std.os.Errno { code } } }
+
+    let k = std.ffi.CStr.from_bytes(b"user.beos.type")?
+    let v: [u8; 9] = b"audio/wav"
+    let xa_ok = try {
+        let _ = TrkSys.fsetxa(fd, k, v, 0)?
+        let gbuf: [u8; 16] = [0u8; 16]
+        let gn = TrkSys.fgetxa(fd, k, mut gbuf)?
+        gn == 9 && std.bytes.eq(gbuf[..9], v)
+    } catch { std.os.Errno { .. } => false }
+    if !xa_ok { let _ = TrkSys.close_fd(fd); unlock_and_close(lfd); fail std.os.Errno { code: 5 } }
+
+    let log = std.bytes.Bytes.new()
+    let _ = wal_append_xattr(mut log, b"demo.wav", b"audio/wav")
+    let valid_len = log.len()
+    log.push_str("BFSJ\x01\x01bad")
+    let lv = log.view_of()
+    if !write_all_trk(fd, lv) { let _ = TrkSys.close_fd(fd); unlock_and_close(lfd); fail std.os.Errno { code: 5 } }
+    let s1 = try { let _ = TrkSys.fsync_fd(fd)?; let _ = TrkSys.lseek_fd(fd, 0, 0)?; true } catch { std.os.Errno { .. } => false }
+    if !s1 { let _ = TrkSys.close_fd(fd); unlock_and_close(lfd); fail std.os.Errno { code: 5 } }
+
+    let rbuf: [u8; 128] = [0u8; 128]
+    let rn = read_all_trk(fd, mut rbuf)
+    if rn < 0 || rn.to_u64() != lv.len || !wal_replay(rbuf[..rn.to_u64()]).torn_tail {
+        let _ = TrkSys.close_fd(fd); unlock_and_close(lfd); fail std.os.Errno { code: 5 }
+    }
+    let compacted = std.bytes.Bytes.new()
+    let cres = wal_compact_valid_prefix_ex(rbuf[..rn.to_u64()], mut compacted)
+    if cres.written != 1 || cres.overflow || compacted.len() != valid_len {
+        let _ = TrkSys.close_fd(fd); unlock_and_close(lfd); fail std.os.Errno { code: 5 }
+    }
+    let tmp_p = std.ffi.CStr.from_bytes(b"/tmp/rbd-tracker-wal.bin.tmp")?
+    let _ = TrkSys.unlink_p(tmp_p) // clear stale tmp from prior test run before O_EXCL
+    let tmp_flags = 2 | 64 | 128 | 131072 | 524288 // O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC
+    let tfd = try { TrkSys.open_file(tmp_p, tmp_flags, 384)? } catch { std.os.Errno { code } => { let _ = TrkSys.close_fd(fd); unlock_and_close(lfd); fail std.os.Errno { code } } }
+    // Preserve user.beos.type xattr across atomic rename onto new inode!
+    let t_ok = try {
+        let _ = TrkSys.fsetxa(tfd, k, v, 0)?
+        if !write_all_trk(tfd, compacted.view_of()) { fail std.os.Errno { code: 5 } }
+        let _ = TrkSys.fsync_fd(tfd)?
+        true
+    } catch { std.os.Errno { .. } => false }
+    let ct_rc = TrkSys.close_fd(tfd)
+    let _ = TrkSys.close_fd(fd)
+    if !t_ok || ct_rc != 0 { let _ = TrkSys.unlink_p(tmp_p); unlock_and_close(lfd); fail std.os.Errno { code: 5 } }
+
+    let ren_ok = try { let _ = TrkSys.rename_p(tmp_p, p)?; true } catch { std.os.Errno { .. } => false }
+    if !ren_ok { let _ = TrkSys.unlink_p(tmp_p); unlock_and_close(lfd); fail std.os.Errno { code: 5 } }
+    // fsync parent directory so atomic rename is durable across power loss!
+    let dir_p = std.ffi.CStr.from_bytes(b"/tmp")?
+    let dfd = try { TrkSys.open_file(dir_p, dir_flags, 0)? } catch { std.os.Errno { code } => { unlock_and_close(lfd); fail std.os.Errno { code } } }
+    let _ = try { TrkSys.fsync_fd(dfd)? } catch { std.os.Errno { .. } => 0 }
+    let _ = TrkSys.close_fd(dfd)
+
+    let fd2 = try { TrkSys.open_file(p, 0 | 131072 | 524288 | 2048, 0)? } catch { std.os.Errno { code } => { unlock_and_close(lfd); fail std.os.Errno { code } } }
+    let cbuf: [u8; 128] = [0u8; 128]
+    let cn = read_all_trk(fd2, mut cbuf)
+    let xbuf: [u8; 16] = [0u8; 16]
+    let xn = try { TrkSys.fgetxa(fd2, k, mut xbuf)? } catch { std.os.Errno { .. } => -1 }
+    let _ = TrkSys.close_fd(fd2)
+    if cn < 0 || cn.to_u64() != compacted.len() || xn != 9 || !std.bytes.eq(xbuf[..9], v) { unlock_and_close(lfd); fail std.os.Errno { code: 5 } }
+    let rep = wal_replay(cbuf[..cn.to_u64()])
+    if rep.torn_tail || rep.valid_records != 1 { unlock_and_close(lfd); fail std.os.Errno { code: 5 } }
+
+    // Real on-disk ARIES atomic multi-attr transaction rollback + CRC-32C check!
+    if crc32c_castagnoli(b"123456789") != 0xe3069283u32 { unlock_and_close(lfd); fail std.os.Errno { code: 5 } }
+    let tx_p = std.ffi.CStr.from_bytes(b"/tmp/rbd-tracker-atomic.wal")?
+    let txfd = try { TrkSys.open_file(tx_p, open_flags, 384)? } catch { std.os.Errno { code } => { unlock_and_close(lfd); fail std.os.Errno { code } } }
+    let tx = std.bytes.Bytes.new()
+    wal_v2_init(mut tx)
+    let _ = wal_v2_append(mut tx, WAL_OP_BEGIN, 1, b"a.wav", b"", b"")
+    let _ = wal_v2_append(mut tx, WAL_OP_SET_ATTR, 2, b"a.wav", b"ARTIST", b"BeOS")
+    let _ = wal_v2_append(mut tx, WAL_OP_COMMIT, 3, b"a.wav", b"", b"")
+    let committed_end = tx.len()
+    // Simulated power loss mid-transaction on b.wav (missing WAL_OP_COMMIT)!
+    let _ = wal_v2_append(mut tx, WAL_OP_BEGIN, 4, b"b.wav", b"", b"")
+    let _ = wal_v2_append(mut tx, WAL_OP_SET_ATTR, 5, b"b.wav", b"ARTIST", b"Lost")
+    if !write_all_trk(txfd, tx.view_of()) { let _ = TrkSys.close_fd(txfd); unlock_and_close(lfd); fail std.os.Errno { code: 5 } }
+    let tx_s = try { let _ = TrkSys.fsync_fd(txfd)?; let _ = TrkSys.lseek_fd(txfd, 0, 0)?; true } catch { std.os.Errno { .. } => false }
+    if !tx_s { let _ = TrkSys.close_fd(txfd); unlock_and_close(lfd); fail std.os.Errno { code: 5 } }
+    let abuf: [u8; 256] = [0u8; 256]
+    let aoff = 0u64
+    while aoff < 256 {
+        let tmp2: [u8; 256] = [0u8; 256]
+        let r = try { TrkSys.read_fd(txfd, mut tmp2, 256 - aoff)? }
+            catch { std.os.Errno { code } => if code == 4 { -2i64 } else { -1i64 } }
+        if r == -2 { continue }
+        if r < 0 { let _ = TrkSys.close_fd(txfd); unlock_and_close(lfd); fail std.os.Errno { code: 5 } }
+        if r == 0 { break }
+        let take = r.to_u64()
+        for i: u64 in 0..take { abuf[aoff + i] = tmp2[i] }
+        aoff += take
+    }
+    let _ = TrkSys.close_fd(txfd)
+    unlock_and_close(lfd)
+    let ra = wal_v2_replay_atomic(abuf[..aoff])
+    if !ra.torn_tail || ra.valid_records != 1 || ra.last_valid_end != committed_end { fail std.os.Errno { code: 5 } }
+    // Verify committed prefix alone replays cleanly with torn_tail == false!
+    let ra_clean = wal_v2_replay_atomic(abuf[..ra.last_valid_end])
+    if ra_clean.torn_tail || ra_clean.valid_records != 1 { fail std.os.Errno { code: 5 } }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.os.Libc } {
+    let gate = BFS_OK.to_u8() + QRYX_OK.to_u8()
+    let ok = try {
+        provide { TrkSys, std.mem.Arena } { run_tracker_live()? }
+        true
+    } catch {
+        std.os.Errno { code } => { std.sys.Stdio.eprintln("rbd-tracker-live errno=$code"); false },
+        std.Malformed { .. } => false,
+    }
+    if !ok { return 1 }
+    try { std.sys.Stdio.write_out("rbd-tracker-live flock=ok xattr=audio/wav wal_torn_detected=ok wal_compacted=ok aries_rollback=ok crc32c=ok\n")?; gate }
+    catch { std.sys.IoError { .. } => 1 }
+}

@@ -1,0 +1,474 @@
+namespace rbd
+
+// Integer geometry helpers, 5x7 crisp bitmap font, Paeth filter, CRC-32, Adler-32
+// and deterministic RFC 2083 lossless PNG encoder (patterns D11, D12).
+
+// Hardware-free exact floor(sqrt(n)) via 32-step binary digit shift.
+fn isqrt_u64(n: u64) -> u64 {
+    if n < 2 { return n }
+    let op = n
+    let res = 0u64
+    let one = 1u64 << 62
+    while one > op { one = one >> 2 }
+    while one != 0 {
+        if op >= res + one {
+            op = op - (res + one)
+            res = res + (one << 1)
+        }
+        res = res >> 1
+        one = one >> 2
+    }
+    res
+}
+
+fn abs_diff_i64(a: i64, b: i64) -> u64 {
+    if a >= b { (a - b).to_u64() } else { (b - a).to_u64() }
+}
+
+fn wang_steps_from_radicand(rad: u64) -> u64 {
+    let steps = (isqrt_u64(rad) + 255) >> 8
+    if steps < 1 { 1 } else if steps > 64 { 64 } else { steps }
+}
+
+// Guo-Jen Wang (1985) closed-form non-recursive quadratic Bezier step bound in [1, 64] (Q8).
+fn wang_quad_steps_q8(x0: i32, y0: i32, x1: i32, y1: i32, x2: i32, y2: i32) -> u64 {
+    let dx = abs_diff_i64(x0.to_i64() + x2.to_i64(), 2 * x1.to_i64())
+    let dy = abs_diff_i64(y0.to_i64() + y2.to_i64(), 2 * y1.to_i64())
+    let l0 = if dx > dy { dx } else { dy }
+    wang_steps_from_radicand(3 * l0 * 256)
+}
+
+// Guo-Jen Wang (1985) closed-form non-recursive cubic Bezier step bound in [1, 64] (Q8).
+fn wang_cubic_steps_q8(x0: i32, y0: i32, x1: i32, y1: i32, x2: i32, y2: i32, x3: i32, y3: i32) -> u64 {
+    let d1x = abs_diff_i64(x0.to_i64() + x2.to_i64(), 2 * x1.to_i64())
+    let d1y = abs_diff_i64(y0.to_i64() + y2.to_i64(), 2 * y1.to_i64())
+    let d2x = abs_diff_i64(x1.to_i64() + x3.to_i64(), 2 * x2.to_i64())
+    let d2y = abs_diff_i64(y1.to_i64() + y3.to_i64(), 2 * y2.to_i64())
+    let a = if d1x > d1y { d1x } else { d1y }
+    let b = if d2x > d2y { d2x } else { d2y }
+    let m = if a > b { a } else { b }
+    wang_steps_from_radicand(9 * m * 128)
+}
+
+// Alan Paeth (Graphics Gems II, 1991) PNG Filter Type 4 predictor.
+fn abs_i32(v: i32) -> i32 { if v < 0 { -v } else { v } }
+fn paeth_predictor(a: u8, b: u8, c: u8) -> u8 {
+    // Algebraic Paeth (Graphics Gems II / libpng): pa=|b-c|, pb=|a-c|, pc=|(a-c)+(b-c)|.
+    let da = b.to_i32() - c.to_i32()
+    let db = a.to_i32() - c.to_i32()
+    let pa = abs_i32(da)
+    let pb = abs_i32(db)
+    let pc = abs_i32(da + db)
+    if pa <= pb && pa <= pc { a }
+    else if pb <= pc { b }
+    else { c }
+}
+
+// IEEE 802.3 CRC-32 (polynomial 0xedb88320, bitwise so zero extra LUT bloat).
+fn crc32_update(crc0: u32, data: [u8]) -> u32 {
+    let crc = crc0
+    for b in data {
+        crc = crc ^ b.to_u32()
+        for _: u64 in 0..8 {
+            if (crc & 1) != 0 { crc = (crc >> 1) ^ 0xedb88320 }
+            else { crc = crc >> 1 }
+        }
+    }
+    crc
+}
+
+fn crc32_ieee(data: [u8]) -> u32 {
+    crc32_update(0xffffffff, data) ^ 0xffffffff
+}
+
+// RFC 1950 Adler-32 checksum.
+fn adler32(data: [u8]) -> u32 {
+    let s1 = 1u32
+    let s2 = 0u32
+    let count = 0u64
+    for b in data {
+        s1 = s1 + b.to_u32()
+        s2 = s2 + s1
+        count += 1
+        if count == 5552 {
+            s1 = s1 % 65521
+            s2 = s2 % 65521
+            count = 0
+        }
+    }
+    s1 = s1 % 65521
+    s2 = s2 % 65521
+    (s2 << 16) | s1
+}
+
+fn push_be32(mut out: std.bytes.Bytes, v: u32) {
+    out.push_byte(((v >> 24) & 255).to_u8())
+    out.push_byte(((v >> 16) & 255).to_u8())
+    out.push_byte(((v >> 8) & 255).to_u8())
+    out.push_byte((v & 255).to_u8())
+}
+
+fn push_le16(mut out: std.bytes.Bytes, v: u16) {
+    out.push_byte((v & 255).to_u8())
+    out.push_byte(((v >> 8) & 255).to_u8())
+}
+
+fn push_png_chunk(mut out: std.bytes.Bytes, tag: [u8], payload: [u8]) {
+    push_be32(mut out, payload.len.to_u32())
+    out.push_bytes(tag)
+    out.push_bytes(payload)
+    let c = crc32_update(0xffffffff, tag)
+    c = crc32_update(c, payload) ^ 0xffffffff
+    push_be32(mut out, c)
+}
+
+fn bit_rev(code: u32, bits: u32) -> u32 {
+    let v = code
+    let out = 0u32
+    for _: u32 in 0..bits {
+        out = (out << 1) | (v & 1)
+        v = v >> 1
+    }
+    out
+}
+
+struct BitWriter { buf: std.bytes.Bytes, acc: u64 = 0, nbits: u32 = 0 }
+
+fn bw_put(mut bw: BitWriter, bits: u32, count: u32) {
+    bw.acc = bw.acc | ((bits.to_u64() & ((1u64 << count) - 1)) << bw.nbits)
+    bw.nbits += count
+    while bw.nbits >= 8 {
+        bw.buf.push_byte((bw.acc & 255).to_u8())
+        bw.acc = bw.acc >> 8
+        bw.nbits -= 8
+    }
+}
+
+fn bw_flush(mut bw: BitWriter) {
+    if bw.nbits > 0 {
+        bw.buf.push_byte((bw.acc & 255).to_u8())
+        bw.acc = 0
+        bw.nbits = 0
+    }
+}
+
+// Precomputed RFC 1951 §3.2.6 bit-reversed fixed Huffman codes (eliminates bit_rev loop per byte).
+const REV5: [u8; 32] = [0, 16, 8, 24, 4, 20, 12, 28, 2, 18, 10, 26, 6, 22, 14, 30, 1, 17, 9, 25, 5, 21, 13, 29, 3, 19, 11, 27, 7, 23, 15, 31]
+const FIXED_LIT_CODE: [u16; 288] = [
+     12, 140,  76, 204,  44, 172, 108, 236,  28, 156,  92, 220,  60, 188, 124, 252,
+      2, 130,  66, 194,  34, 162,  98, 226,  18, 146,  82, 210,  50, 178, 114, 242,
+     10, 138,  74, 202,  42, 170, 106, 234,  26, 154,  90, 218,  58, 186, 122, 250,
+      6, 134,  70, 198,  38, 166, 102, 230,  22, 150,  86, 214,  54, 182, 118, 246,
+     14, 142,  78, 206,  46, 174, 110, 238,  30, 158,  94, 222,  62, 190, 126, 254,
+      1, 129,  65, 193,  33, 161,  97, 225,  17, 145,  81, 209,  49, 177, 113, 241,
+      9, 137,  73, 201,  41, 169, 105, 233,  25, 153,  89, 217,  57, 185, 121, 249,
+      5, 133,  69, 197,  37, 165, 101, 229,  21, 149,  85, 213,  53, 181, 117, 245,
+     13, 141,  77, 205,  45, 173, 109, 237,  29, 157,  93, 221,  61, 189, 125, 253,
+     19, 275, 147, 403,  83, 339, 211, 467,  51, 307, 179, 435, 115, 371, 243, 499,
+     11, 267, 139, 395,  75, 331, 203, 459,  43, 299, 171, 427, 107, 363, 235, 491,
+     27, 283, 155, 411,  91, 347, 219, 475,  59, 315, 187, 443, 123, 379, 251, 507,
+      7, 263, 135, 391,  71, 327, 199, 455,  39, 295, 167, 423, 103, 359, 231, 487,
+     23, 279, 151, 407,  87, 343, 215, 471,  55, 311, 183, 439, 119, 375, 247, 503,
+     15, 271, 143, 399,  79, 335, 207, 463,  47, 303, 175, 431, 111, 367, 239, 495,
+     31, 287, 159, 415,  95, 351, 223, 479,  63, 319, 191, 447, 127, 383, 255, 511,
+      0,  64,  32,  96,  16,  80,  48, 112,   8,  72,  40, 104,  24,  88,  56, 120,
+      4,  68,  36, 100,  20,  84,  52, 116,   3, 131,  67, 195,  35, 163,  99, 227,
+]
+
+// RFC 1951 §3.2.6 fixed Huffman literal/length symbol emission (MSB-first -> LSB stream).
+fn emit_fixed_litlen(mut bw: BitWriter, sym: u32) {
+    let bits = if sym <= 143 { 8u32 } else if sym <= 255 { 9u32 } else if sym <= 279 { 7u32 } else { 8u32 }
+    bw_put(mut bw, FIXED_LIT_CODE[sym.to_u64()].to_u32(), bits)
+}
+
+const LEN_BASE: [u16; 29] = [
+    3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258,
+]
+const LEN_EXTRA: [u8; 29] = [
+    0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0,
+]
+const DIST_BASE: [u16; 30] = [
+    1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,
+    1025,1537,2049,3073,4097,6145,8193,12289,16385,24577,
+]
+const DIST_EXTRA: [u8; 30] = [
+    0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13,
+]
+
+fn emit_match(mut bw: BitWriter, mlen: u64, dist: u64) {
+    let li = 28u64
+    for i: u64 in 0..28 {
+        if mlen < LEN_BASE[i + 1].to_u64() { li = i; break }
+    }
+    emit_fixed_litlen(mut bw, 257 + li.to_u32())
+    let le = LEN_EXTRA[li].to_u32()
+    if le > 0 { bw_put(mut bw, (mlen - LEN_BASE[li].to_u64()).to_u32(), le) }
+    let di = 29u64
+    for i: u64 in 0..29 {
+        if dist < DIST_BASE[i + 1].to_u64() { di = i; break }
+    }
+    bw_put(mut bw, REV5[di].to_u32(), 5)
+    let de = DIST_EXTRA[di].to_u32()
+    if de > 0 { bw_put(mut bw, (dist - DIST_BASE[di].to_u64()).to_u32(), de) }
+}
+
+fn lz_hash3(rv: [u8], pos: u64) -> u64 {
+    let v = (rv[pos].to_u64() << 16) | (rv[pos + 1].to_u64() << 8) | rv[pos + 2].to_u64()
+    ((v * 2654435761) >> 20) & 4095
+}
+
+// Emit one RFC 1951 BTYPE=01 block into an existing BitWriter using a generation-tagged
+// hash table (avoids re-zeroing 16KB per 64KB band; band_gen in 1..32767, rv.len <= 65536).
+fn deflate_fixed_block_into(rv: [u8], is_last: bool, mut bw: BitWriter, mut head: [u32; 4096], band_gen: u32) {
+    bw_put(mut bw, if is_last { 1u32 } else { 0u32 }, 1) // BFINAL
+    bw_put(mut bw, 1, 2)                                 // BTYPE = 01 (fixed Huffman)
+    let use_gen = band_gen > 0 && rv.len <= 65536
+    let tag_shift = band_gen << 17
+    let pos_mask = 0x1ffffu32
+    let pos = 0u64
+    let total = rv.len
+    while pos < total {
+        let best_len = 0u64
+        let best_dist = 0u64
+        if pos + 3 <= total {
+            let h = lz_hash3(rv, pos)
+            let slot = head[h]
+            head[h] = if use_gen { tag_shift | (pos + 1).to_u32() } else { (pos + 1).to_u32() }
+            let prev_p1 = if use_gen {
+                if (slot >> 17) == band_gen { (slot & pos_mask).to_u64() } else { 0u64 }
+            } else { slot.to_u64() }
+            if prev_p1 > 0 {
+                let prev = prev_p1 - 1
+                let dist = pos - prev
+                if dist >= 1 && dist <= 32768 {
+                    let max_l = total - pos
+                    if max_l > 258 { max_l = 258 }
+                    let l = 0u64
+                    while l < max_l && rv[prev + l] == rv[pos + l] { l += 1 }
+                    if l >= 3 { best_len = l; best_dist = dist }
+                }
+            }
+        }
+        if best_len >= 3 {
+            emit_match(mut bw, best_len, best_dist)
+            let step = if best_len > 16 { 16u64 } else { best_len }
+            for k: u64 in 1..step {
+                if pos + k + 3 <= total {
+                    let pv = (pos + k + 1).to_u32()
+                    head[lz_hash3(rv, pos + k)] = if use_gen { tag_shift | pv } else { pv }
+                }
+            }
+            pos += best_len
+        } else {
+            emit_fixed_litlen(mut bw, rv[pos].to_u32())
+            pos += 1
+        }
+    }
+    emit_fixed_litlen(mut bw, 256) // EOB
+}
+
+fn adler32_update(data: [u8], mut s1: u64, mut s2: u64) {
+    // Mark Adler (RFC 1950) NMAX = 5552 batching: 2 modulo ops per 5552 bytes instead of per byte.
+    let count = 0u64
+    for i: u64 in 0..data.len {
+        s1 += data[i].to_u64()
+        s2 += s1
+        count += 1
+        if count == 5552 {
+            s1 = s1 % 65521
+            s2 = s2 % 65521
+            count = 0
+        }
+    }
+    s1 = s1 % 65521
+    s2 = s2 % 65521
+}
+
+// Deterministic RFC 2083 RGBA8 PNG encoder: streaming banded Paeth row filter (<= 64KB buffer!)
+// + multi-block RFC 1951 fixed Huffman LZ77. Cuts 1280x800 filter memory from 4.1 MB to ~64 KB!
+// Zero libpng/zlib dependency; bit-identical output across macOS arm64 and Linux x86_64.
+fn encode_png_rgba(width: u32, height: u32, rgba: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let stride = width.to_u64() * 4
+    if width == 0 || height == 0 || rgba.len < stride * height.to_u64() { return out }
+    let sig: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+    out.push_bytes(sig)
+    let ihdr = std.bytes.Bytes.new()
+    push_be32(mut ihdr, width)
+    push_be32(mut ihdr, height)
+    ihdr.push_byte(8) // bit depth
+    ihdr.push_byte(6) // color type RGBA
+    ihdr.push_byte(0) // compression deflate
+    ihdr.push_byte(0) // filter adaptive
+    ihdr.push_byte(0) // no interlace
+    push_png_chunk(mut out, b"IHDR", ihdr.view_of())
+
+    let bw = BitWriter { buf: std.bytes.Bytes.new() }
+    bw.buf.push_byte(0x78)
+    bw.buf.push_byte(0x01)
+    let s1 = 1u64
+    let s2 = 0u64
+    let row_sz = stride + 1
+    let band_rows = if row_sz >= 65536 { 1u64 } else { 65536u64 / row_sz }
+    if band_rows == 0 { band_rows = 1 }
+    // Pre-allocate band once (zero per-byte push_byte / capacity checks).
+    let band_cap = band_rows * row_sz
+    let band = std.bytes.Bytes.new()
+    let zblk: [u8; 256] = [0u8; 256]
+    let filled = 0u64
+    while filled + 256 <= band_cap { band.push_bytes(zblk); filled += 256 }
+    if filled < band_cap { band.push_bytes(zblk[0..(band_cap - filled)]) }
+
+    let h = height.to_u64()
+    let head: [u32; 4096] = [0u32; 4096]
+    let band_gen = 1u32
+    let y = 0u64
+    while y < h {
+        let y_end = if y + band_rows < h { y + band_rows } else { h }
+        let n_bytes = (y_end - y) * row_sz
+        let bs = band.slice_mut(0, n_bytes)
+        let bp = 0u64
+        for ry: u64 in y..y_end {
+            bs[bp] = 4 // filter type 4 = Paeth
+            bp += 1
+            let row_off = ry * stride
+            if ry == 0 {
+                // First row: up=0, ul=0 -> Paeth(left, 0, 0) == left (Sub).
+                let c0 = 0u64
+                while c0 < 4 && c0 < stride { bs[bp + c0] = rgba[row_off + c0]; c0 += 1 }
+                for x: u64 in 4..stride {
+                    bs[bp + x] = ((rgba[row_off + x].to_u16() + 256 - rgba[row_off + x - 4].to_u16()) & 255).to_u8()
+                }
+            } else {
+                let prev_off = row_off - stride
+                // First pixel: left=0, ul=0 -> Paeth(0, up, 0) == up (Up).
+                let c0 = 0u64
+                while c0 < 4 && c0 < stride {
+                    bs[bp + c0] = ((rgba[row_off + c0].to_u16() + 256 - rgba[prev_off + c0].to_u16()) & 255).to_u8()
+                    c0 += 1
+                }
+                for x: u64 in 4..stride {
+                    let cur = rgba[row_off + x]
+                    let left = rgba[row_off + x - 4]
+                    let up = rgba[prev_off + x]
+                    let ul = rgba[prev_off + x - 4]
+                    let pred = paeth_predictor(left, up, ul)
+                    bs[bp + x] = ((cur.to_u16() + 256 - pred.to_u16()) & 255).to_u8()
+                }
+            }
+            bp += stride
+        }
+        let bv = band.view_of()[0..n_bytes]
+        adler32_update(bv, mut s1, mut s2)
+        if band_gen == 32767 {
+            for zi: u64 in 0..4096 { head[zi] = 0 }
+            band_gen = 1
+        }
+        deflate_fixed_block_into(bv, y_end == h, mut bw, mut head, if n_bytes <= 65536 { band_gen } else { 0 })
+        if n_bytes <= 65536 { band_gen += 1 }
+        y = y_end
+    }
+    bw_flush(mut bw)
+    push_be32(mut bw.buf, ((s2 << 16) | s1).to_u32())
+    push_png_chunk(mut out, b"IDAT", bw.buf.view_of())
+    push_png_chunk(mut out, b"IEND", b"")
+    out
+}
+
+// Compact crisp 5x7 integer bitmap font (5 columns wide, 7 rows tall, MSB=leftmost pixel).
+fn glyph_row_5x7(ch: u8, row: u64) -> u8 {
+    let c = if ch >= 97 && ch <= 122 { ch - 32 } else { ch }
+    if row >= 7 { return 0 }
+    if c == 32 { return 0 }
+    if c == 46 { return if row == 6 { 4 } else { 0 } } // .
+    if c == 45 { return if row == 3 { 31 } else { 0 } } // -
+    if c == 43 { return if row == 3 { 31 } else if row >= 1 && row <= 5 { 4 } else { 0 } } // +
+    if c == 58 { return if row == 2 || row == 5 { 4 } else { 0 } } // :
+    if c == 47 { let g: [u8;7]=[1,2,2,4,8,8,16]; return g[row] } // /
+    if c == 61 { return if row == 2 || row == 4 { 31 } else { 0 } } // =
+    if c == 48 { let g: [u8;7]=[14,17,19,21,25,17,14]; return g[row] } // 0
+    if c == 49 { let g: [u8;7]=[4,12,4,4,4,4,14]; return g[row] } // 1
+    if c == 50 { let g: [u8;7]=[14,17,1,6,8,16,31]; return g[row] } // 2
+    if c == 51 { let g: [u8;7]=[30,1,1,14,1,1,30]; return g[row] } // 3
+    if c == 52 { let g: [u8;7]=[2,6,10,18,31,2,2]; return g[row] } // 4
+    if c == 53 { let g: [u8;7]=[31,16,30,1,1,17,14]; return g[row] } // 5
+    if c == 54 { let g: [u8;7]=[14,16,30,17,17,17,14]; return g[row] } // 6
+    if c == 55 { let g: [u8;7]=[31,1,2,4,8,8,8]; return g[row] } // 7
+    if c == 56 { let g: [u8;7]=[14,17,17,14,17,17,14]; return g[row] } // 8
+    if c == 57 { let g: [u8;7]=[14,17,17,15,1,2,12]; return g[row] } // 9
+    if c == 65 { let g: [u8;7]=[14,17,17,31,17,17,17]; return g[row] } // A
+    if c == 66 { let g: [u8;7]=[30,17,17,30,17,17,30]; return g[row] } // B
+    if c == 67 { let g: [u8;7]=[14,17,16,16,16,17,14]; return g[row] } // C
+    if c == 68 { let g: [u8;7]=[30,17,17,17,17,17,30]; return g[row] } // D
+    if c == 69 { let g: [u8;7]=[31,16,16,30,16,16,31]; return g[row] } // E
+    if c == 70 { let g: [u8;7]=[31,16,16,30,16,16,16]; return g[row] } // F
+    if c == 71 { let g: [u8;7]=[14,17,16,23,17,17,15]; return g[row] } // G
+    if c == 72 { let g: [u8;7]=[17,17,17,31,17,17,17]; return g[row] } // H
+    if c == 73 { let g: [u8;7]=[14,4,4,4,4,4,14]; return g[row] } // I
+    if c == 74 { let g: [u8;7]=[7,2,2,2,18,18,12]; return g[row] } // J
+    if c == 75 { let g: [u8;7]=[17,18,20,24,20,18,17]; return g[row] } // K
+    if c == 76 { let g: [u8;7]=[16,16,16,16,16,16,31]; return g[row] } // L
+    if c == 77 { let g: [u8;7]=[17,27,21,21,17,17,17]; return g[row] } // M
+    if c == 78 { let g: [u8;7]=[17,25,21,19,17,17,17]; return g[row] } // N
+    if c == 79 { let g: [u8;7]=[14,17,17,17,17,17,14]; return g[row] } // O
+    if c == 80 { let g: [u8;7]=[30,17,17,30,16,16,16]; return g[row] } // P
+    if c == 81 { let g: [u8;7]=[14,17,17,17,21,18,13]; return g[row] } // Q
+    if c == 82 { let g: [u8;7]=[30,17,17,30,20,18,17]; return g[row] } // R
+    if c == 83 { let g: [u8;7]=[15,16,16,14,1,1,30]; return g[row] } // S
+    if c == 84 { let g: [u8;7]=[31,4,4,4,4,4,4]; return g[row] } // T
+    if c == 85 { let g: [u8;7]=[17,17,17,17,17,17,14]; return g[row] } // U
+    if c == 86 { let g: [u8;7]=[17,17,17,17,17,10,4]; return g[row] } // V
+    if c == 87 { let g: [u8;7]=[17,17,17,21,21,27,17]; return g[row] } // W
+    if c == 88 { let g: [u8;7]=[17,17,10,4,10,17,17]; return g[row] } // X
+    if c == 89 { let g: [u8;7]=[17,17,10,4,4,4,4]; return g[row] } // Y
+    if c == 90 { let g: [u8;7]=[31,1,2,4,8,16,31]; return g[row] } // Z
+    let fallback: [u8;7]=[31,17,17,17,17,17,31]
+    fallback[row]
+}
+
+fn font_counterexample() -> u64 {
+    // 1..130: exact integer square root.
+    for k: u64 in 0..64 {
+        let sq = k * k
+        if isqrt_u64(sq) != k { return 1 + k }
+        if k > 0 && isqrt_u64(sq - 1) != k - 1 { return 65 + k }
+    }
+    if isqrt_u64(1000000000000) != 1000000 { return 130 }
+    // 140..145: Wang Bezier step bounds (collinear == 1, curved in [1, 64]).
+    if wang_quad_steps_q8(0, 0, 256, 0, 512, 0) != 1 { return 140 }
+    let wq = wang_quad_steps_q8(0, 0, 256, 2048, 512, 0)
+    if wq < 2 || wq > 64 { return 141 }
+    if wang_cubic_steps_q8(0, 0, 256, 0, 512, 0, 768, 0) != 1 { return 142 }
+    let wc = wang_cubic_steps_q8(0, 0, 0, 4096, 4096, 4096, 4096, 0)
+    if wc < 2 || wc > 64 { return 143 }
+    // 200..455: Paeth encode/decode roundtrip exact over sampled triples.
+    for ai: u64 in 0..4 {
+        for bi: u64 in 0..4 {
+            for ci: u64 in 0..4 {
+                for xi: u64 in 0..4 {
+                    let a = (ai * 85).to_u8()
+                    let b = (bi * 85).to_u8()
+                    let c = (ci * 85).to_u8()
+                    let x = (xi * 85).to_u8()
+                    let pred = paeth_predictor(a, b, c)
+                    let enc = ((x.to_u16() + 256 - pred.to_u16()) & 255).to_u8()
+                    let dec = ((enc.to_u16() + pred.to_u16()) & 255).to_u8()
+                    if dec != x { return 200 + ai * 64 + bi * 16 + ci * 4 + xi }
+                }
+            }
+        }
+    }
+    // Tie-breaking checks: closest wins (c=15 for 10,20,15); a wins pa==pb tie (10,10,20).
+    if paeth_predictor(10, 20, 15) != 15 { return 460 }
+    if paeth_predictor(10, 10, 20) != 10 { return 461 }
+    // 500..501: Official IEEE 802.3 CRC-32 and RFC 1950 Adler-32 KATs.
+    if crc32_ieee(b"123456789") != 0xcbf43926 { return 500 }
+    if adler32(b"Wikipedia") != 0x11e60398 { return 501 }
+    0
+}
+
+const FONT_OK: Verified = Verified(font_counterexample())
+
+test "font paeth crc32 adler32 invariants" {
+    assert font_counterexample() == 0
+}

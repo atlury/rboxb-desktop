@@ -1,0 +1,393 @@
+namespace rbd
+
+// Standalone B4 desktop suite runner (caps: [.Stdio, .Env], zero .Fs, zero forbidden imports).
+
+fn run_desk(look: bool, raw: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let d = desktop_new()
+    desk_filter(mut d, b".MD")
+    let r = desk_eval(mut d, b"1/3 + 1/6")
+    vt_clear(mut d.vt)
+    desk_term_feed(mut d, b"\x1b[32mOK\x1b[0m")
+    if raw {
+        let fb = desk_render_fb(d)
+        std.sys.Stdio.write_out(fb.pixels.view_of())?
+        return
+    }
+    if look {
+        let png = desk_render_png(d)
+        std.sys.Stdio.write_out(png.view_of())?
+        return
+    }
+    let b = std.bytes.Bytes.new()
+    b.push_str("deskbar apps=6 focused=")
+    b.push_str(app_label(d.focused_app))
+    b.push_byte(10)
+    b.push_str("tracker query=.MD hits=")
+    b.push_u64(count_bits(d.tracker_mask))
+    b.push_byte(10)
+    b.push_str("deskcalc expr=1/3+1/6 result=")
+    b.push_bytes(rat_format(r).view_of())
+    b.push_byte(10)
+    b.push_str("terminal cell0=")
+    b.push_byte(d.vt.cells[0])
+    b.push_str(" fg=")
+    b.push_u64(d.vt.fgs[0].to_u64())
+    b.push_byte(10)
+    desk_cycle_theme(mut d)
+    b.push_str("preferences theme=")
+    b.push_str(theme_label(d.theme_id))
+    b.push_str(" wcag=ok\n")
+    b.push_str("activity screens=")
+    b.push_u64(d.active_screens)
+    b.push_str(" ewma_budget_us=")
+    b.push_u64(ewma_budget_us(d.ewma).to_u64())
+    b.push_byte(10)
+    credit_take_human(mut d.credit)
+    let denied = desk_launch(mut d, APP_ACTIVITY, CTRL_AGENT)
+    credit_give_agent(mut d.credit)
+    let allowed = desk_launch(mut d, APP_AGENTS, CTRL_AGENT)
+    b.push_str("agent-screens take_block=")
+    b.push_str(if denied == OLO_ERR_HUMAN_CTRL { "ok" } else { "fail" })
+    b.push_str(" give_allow=")
+    b.push_str(if allowed == OLO_OK { "ok" } else { "fail" })
+    b.push_byte(10)
+    std.sys.Stdio.write_out(b.view_of())?
+}
+
+fn equal(a: [u8], b: [u8]) -> bool { std.bytes.eq(a, b) }
+
+fn split_ws(line: [u8], idx: u64) -> [u8] {
+    let cur = 0u64
+    let i = 0u64
+    while i < line.len {
+        while i < line.len && (line[i] == 32 || line[i] == 9) { i += 1 }
+        if i >= line.len { break }
+        let start = i
+        while i < line.len && line[i] != 32 && line[i] != 9 { i += 1 }
+        if cur == idx { return line[start..i] }
+        cur += 1
+    }
+    line[0..0]
+}
+
+// Overflow-free saturating i32 parser (never traps on 100-digit fuzz inputs!).
+fn parse_i32_arg(b: [u8]) -> i32 {
+    let neg = b.len > 0 && b[0] == 45
+    let i = if neg { 1u64 } else { 0u64 }
+    let v = 0i64
+    let lim = if neg { 2147483648i64 } else { 2147483647i64 }
+    while i < b.len {
+        let c = b[i]
+        if c >= 48 && c <= 57 {
+            let d = (c - 48).to_i64()
+            if v > (lim - d) / 10 { return if neg { -2147483647 - 1 } else { 2147483647 } }
+            v = v * 10 + d
+        }
+        i += 1
+    }
+    if neg { (-v).to_i32() } else { v.to_i32() }
+}
+
+fn push_i32_b(mut out: std.bytes.Bytes, v: i32) {
+    if v < 0 { out.push_byte(45); out.push_u64((-v.to_i64()).to_u64()) }
+    else { out.push_u64(v.to_u64()) }
+}
+
+fn handle_live_repl_line(mut l: LiveDesktop, mut cache: Framebuffer, mut has_cache: bool, mut png_cache: std.bytes.Bytes, mut has_png: bool, line: [u8]) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let cmd = split_ws(line, 0)
+    if cmd.len == 0 { return true }
+    if equal(cmd, b"quit") {
+        std.sys.Stdio.write_out("bye\n")?
+        return false
+    } else if equal(cmd, b"key") {
+        let a = split_ws(line, 1)
+        if a.len >= 1 { live_handle_key(mut l, a[0]) }
+        has_png = false
+        std.sys.Stdio.write_out("ok\n")?
+    } else if equal(cmd, b"palette") {
+        let q = split_ws(line, 1)
+        if q.len == 0 { live_toggle_palette(mut l) } else { live_set_palette_query(mut l, q) }
+        has_png = false
+        std.sys.Stdio.write_out("ok\n")?
+    } else if equal(cmd, b"rollup") {
+        live_toggle_rollup(mut l)
+        has_png = false
+        std.sys.Stdio.write_out("ok\n")?
+    } else if equal(cmd, b"drag") {
+        let a1 = split_ws(line, 1); let a2 = split_ws(line, 2)
+        let dx = if a1.len > 0 { parse_i32_arg(a1) } else { 28i32 }
+        let dy = if a2.len > 0 { parse_i32_arg(a2) } else { 12i32 }
+        live_drag_edit(mut l, dx, dy)
+        has_png = false
+        std.sys.Stdio.write_out("ok\n")?
+    } else if equal(cmd, b"resize") {
+        let es = split_ws(line, 1)
+        let edge = if equal(es, b"n") { EDGE_N } else if equal(es, b"s") { EDGE_S }
+            else if equal(es, b"w") { EDGE_W } else if equal(es, b"e") { EDGE_E }
+            else if equal(es, b"nw") { EDGE_N | EDGE_W } else if equal(es, b"ne") { EDGE_N | EDGE_E }
+            else if equal(es, b"sw") { EDGE_S | EDGE_W } else { EDGE_S | EDGE_E }
+        let dx = parse_i32_arg(split_ws(line, 2))
+        let dy = parse_i32_arg(split_ws(line, 3))
+        live_resize_edit(mut l, edge, dx, dy)
+        has_png = false
+        std.sys.Stdio.write_out("ok\n")?
+    } else if equal(cmd, b"max") {
+        live_toggle_max_edit(mut l)
+        has_png = false
+        std.sys.Stdio.write_out("ok\n")?
+    } else if equal(cmd, b"min") {
+        live_minimize_edit(mut l)
+        has_png = false
+        std.sys.Stdio.write_out("ok\n")?
+    } else if equal(cmd, b"restore") {
+        live_restore_edit(mut l)
+        has_png = false
+        std.sys.Stdio.write_out("ok\n")?
+    } else if equal(cmd, b"close") {
+        live_close_edit(mut l)
+        has_png = false
+        std.sys.Stdio.write_out("ok\n")?
+    } else if equal(cmd, b"reopen") {
+        live_reopen_edit(mut l)
+        has_png = false
+        std.sys.Stdio.write_out("ok\n")?
+    } else if equal(cmd, b"snap") {
+        let s = split_ws(line, 1)
+        let side = if equal(s, b"l") { SNAP_LEFT } else if equal(s, b"r") { SNAP_RIGHT } else if equal(s, b"top") { SNAP_MAX } else { SNAP_NONE }
+        live_snap_edit(mut l, side)
+        has_png = false
+        std.sys.Stdio.write_out("ok\n")?
+    } else if equal(cmd, b"dblclick") {
+        let t = parse_i32_arg(split_ws(line, 1))
+        let hit = live_dblclick_titlebar(mut l, if t < 0 { 0u64 } else { t.to_u64() })
+        if hit { has_png = false }
+        std.sys.Stdio.write_out(if hit { "max_toggle\n" } else { "click\n" })?
+    } else if equal(cmd, b"wmstate") {
+        let o = std.bytes.Bytes.new()
+        o.push_str("state="); o.push_u64(l.wm_edit.state.to_u64())
+        o.push_str(" rect="); push_i32_b(mut o, l.wm_edit.x); o.push_byte(44)
+        push_i32_b(mut o, l.wm_edit.y); o.push_byte(44)
+        push_i32_b(mut o, l.wm_edit.w); o.push_byte(44)
+        push_i32_b(mut o, l.wm_edit.h)
+        o.push_str(" rolled="); o.push_u64(if l.wm_edit.rolled { 1 } else { 0 })
+        o.push_str(" focus="); o.push_u64(l.focused_win_id.to_u64())
+        o.push_byte(10)
+        std.sys.Stdio.write_out(o.view_of())?
+    } else if equal(cmd, b"pointer") {
+        let px = parse_i32_arg(split_ws(line, 1))
+        let py = parse_i32_arg(split_ws(line, 2))
+        let t = parse_i32_arg(split_ws(line, 3))
+        let z = live_pointer_click(mut l, px, py, if t < 0 { 0u64 } else { t.to_u64() })
+        has_png = false
+        let o = std.bytes.Bytes.new()
+        o.push_str("zone="); o.push_u64(z.to_u64()); o.push_str(" focus="); o.push_u64(l.focused_win_id.to_u64()); o.push_byte(10)
+        std.sys.Stdio.write_out(o.view_of())?
+    } else if equal(cmd, b"alttab") {
+        let f = live_alt_tab(mut l)
+        has_png = false
+        let o = std.bytes.Bytes.new()
+        o.push_str("focus="); o.push_u64(f.to_u64()); o.push_byte(10)
+        std.sys.Stdio.write_out(o.view_of())?
+    } else if equal(cmd, b"reclamp") {
+        let w = parse_i32_arg(split_ws(line, 1))
+        let h = parse_i32_arg(split_ws(line, 2))
+        let cw = if w < 80 { 80 } else if w > 4096 { 4096 } else { w }
+        let ch = if h < 70 { 70 } else if h > 4096 { 4096 } else { h }
+        live_reclamp_edit(mut l, rect_new(0, 22, cw, ch))
+        has_png = false
+        std.sys.Stdio.write_out("ok\n")?
+    } else if equal(cmd, b"olobounds") {
+        let o = std.bytes.Bytes.new()
+        o.push_str("win=1 vis="); o.push_u64(if wm_is_visible(l.wm_edit) { 1 } else { 0 })
+        o.push_str(" rect="); push_i32_b(mut o, l.wm_edit.x); o.push_byte(44)
+        push_i32_b(mut o, l.wm_edit.y); o.push_byte(44)
+        push_i32_b(mut o, l.wm_edit.w); o.push_byte(44)
+        push_i32_b(mut o, wm_effective_height(l.wm_edit))
+        o.push_byte(10)
+        std.sys.Stdio.write_out(o.view_of())?
+    } else if equal(cmd, b"filter") {
+        live_set_tracker_filter(mut l, split_ws(line, 1))
+        has_png = false
+        std.sys.Stdio.write_out("ok\n")?
+    } else if equal(cmd, b"tick") {
+        live_tick(mut l)
+        has_png = false
+        std.sys.Stdio.write_out("ok\n")?
+    } else if equal(cmd, b"raw") {
+        let redrawn = live_render_fb_cached(mut l, mut cache, mut has_cache)
+        if redrawn { has_png = false }
+        std.sys.Stdio.write_out(cache.pixels.view_of())?
+    } else if equal(cmd, b"png") {
+        let redrawn = live_render_fb_cached(mut l, mut cache, mut has_cache)
+        if redrawn || !has_png {
+            png_cache = encode_png_rgba(cache.width, cache.height, cache.pixels.view_of())
+            has_png = true
+        }
+        let hdr = std.bytes.Bytes.new()
+        hdr.push_str("PNG "); hdr.push_u64(png_cache.len()); hdr.push_byte(10)
+        std.sys.Stdio.write_out(hdr.view_of())?
+        std.sys.Stdio.write_out(png_cache.view_of())?
+    } else {
+        std.sys.Stdio.write_out("err\n")?
+    }
+    true
+}
+
+fn run_live_repl() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let l = live_new()
+    let cache = fb_new(1, 1, rgba_black())
+    let has_cache = false
+    let png_cache = std.bytes.Bytes.new()
+    let has_png = false
+    let pending = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    let running = true
+    let drop_line = false
+    while running {
+        chunk.clear()
+        let n = std.sys.Stdio.read_in(mut chunk)?
+        if n == 0 {
+            if drop_line {
+                std.sys.Stdio.write_out("err\n")?
+            } else if pending.len() > 0 {
+                let _ = handle_live_repl_line(mut l, mut cache, mut has_cache, mut png_cache, mut has_png, pending.view_of())?
+            }
+            break
+        }
+        let cv = chunk.view_of()
+        for i: u64 in 0..cv.len {
+            let ch = cv[i]
+            if ch == 10 {
+                if drop_line {
+                    std.sys.Stdio.write_out("err\n")?
+                    drop_line = false
+                } else {
+                    running = handle_live_repl_line(mut l, mut cache, mut has_cache, mut png_cache, mut has_png, pending.view_of())?
+                }
+                pending.clear()
+                if !running { break }
+            } else if ch != 13 && !drop_line {
+                if pending.len() < 4096 { pending.push_byte(ch) } else { drop_line = true }
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let gate = THEME_OK.to_u8() + REGION_OK.to_u8() + LAYOUT_OK.to_u8()
+        + SCENE_OK.to_u8() + FONT_OK.to_u8() + RASTER_OK.to_u8()
+        + WIRE_OK.to_u8() + DISPLAY_OK.to_u8()
+        + DESKCALC_OK.to_u8() + VT500_OK.to_u8() + QUERY_OK.to_u8()
+        + DESK_OK.to_u8() + LIVE_OK.to_u8()
+        + AUDIO_OK.to_u8() + COMP_OK.to_u8() + APPS2_OK.to_u8() + BFS_OK.to_u8()
+        + CODEC_OK.to_u8() + LIVE24_OK.to_u8() + DEEP_OK.to_u8()
+        + KITX_OK.to_u8() + QRYX_OK.to_u8() + GFXX_OK.to_u8()
+        + GPOS_OK.to_u8() + DDYN_OK.to_u8() + DMN_OK.to_u8()
+        + AAFN_OK.to_u8() + UIIC_OK.to_u8() + UIDS_OK.to_u8()
+        + BRTK_OK.to_u8() + SBOX_OK.to_u8() + OLOL_OK.to_u8()
+        + ENTP_OK.to_u8() + PERF_OK.to_u8()
+    let args = std.os.args_bytes()
+    if args.len() >= 1 && equal(args[0].view_of(), b"--showcase") {
+        let mode = 0u8
+        if args.len() >= 2 {
+            let m = args[1].view_of()
+            if equal(m, b"tokyo") { mode = 1 }
+            else if equal(m, b"aqua") { mode = 2 }
+        }
+        let fb = ui_render_showcase(mode)
+        let png = encode_png_rgba(fb.width, fb.height, fb.pixels.view_of())
+        return try { std.sys.Stdio.write_out(png.view_of())?; gate } catch { std.sys.IoError { .. } => 1 }
+    }
+    if args.len() >= 1 && equal(args[0].view_of(), b"--apps24") {
+        let th = 0u8
+        let ws = 0u32
+        if args.len() >= 2 && args[1].view_of().len >= 1 {
+            let b = args[1].view_of()[0]
+            if b >= 48 && b <= 51 { th = b - 48 }
+        }
+        if args.len() >= 3 && args[2].view_of().len >= 1 {
+            let b = args[2].view_of()[0]
+            if b >= 48 && b <= 55 { ws = (b - 48).to_u32() }
+        }
+        let fb = live24_render_fb(ws, th)
+        let png = encode_png_rgba(fb.width, fb.height, fb.pixels.view_of())
+        return try { std.sys.Stdio.write_out(png.view_of())?; gate } catch { std.sys.IoError { .. } => 1 }
+    }
+    if args.len() >= 1 && equal(args[0].view_of(), b"--wav") {
+        let osc = MinskyOsc {}
+        let pcm: [i16; 480] = [0i16; 480]
+        for i: u64 in 0..480 { pcm[i] = minsky_next(mut osc) }
+        let wav = encode_wav_s16_le(1, 48000, pcm)
+        return try { std.sys.Stdio.write_out(wav.view_of())?; gate } catch { std.sys.IoError { .. } => 1 }
+    }
+    if args.len() >= 1 && equal(args[0].view_of(), b"--wav-stereo") {
+        let lr: [i16; 960] = [0i16; 960]
+        let _ = synthesize_track_chunk(480, mut lr)
+        let wav = encode_wav_s16_le(2, 48000, lr)
+        return try { std.sys.Stdio.write_out(wav.view_of())?; gate } catch { std.sys.IoError { .. } => 1 }
+    }
+    if args.len() >= 1 && equal(args[0].view_of(), b"--zlib-dyn") {
+        let inp = std.bytes.Bytes.new()
+        let chunk = std.bytes.Bytes.new()
+        let ok = try {
+            while true {
+                chunk.clear()
+                let n = std.sys.Stdio.read_in(mut chunk)?
+                if n == 0 { break }
+                inp.push_bytes(chunk.view_of())
+            }
+            let z = zlib_compress_btype10(inp.view_of())
+            std.sys.Stdio.write_out(z.view_of())?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        return if ok { gate } else { 1 }
+    }
+    if args.len() >= 1 && equal(args[0].view_of(), b"--gpos-stdin") {
+        let tbl = std.bytes.Bytes.new()
+        let chunk = std.bytes.Bytes.new()
+        let ok = try {
+            while true {
+                chunk.clear()
+                let n = std.sys.Stdio.read_in(mut chunk)?
+                if n == 0 { break }
+                tbl.push_bytes(chunk.view_of())
+            }
+            // Emit kerning adjustments for 4 pairs (A,V), (T,o), (W,a), (V,A) passed as 16B header!
+            let tv = tbl.view_of()
+            if tv.len >= 16 {
+                let out = std.bytes.Bytes.new()
+                for pi: u64 in 0..4 {
+                    let lg = gpos_u16_be(tv, pi * 4)
+                    let rg = gpos_u16_be(tv, pi * 4 + 2)
+                    let adv = gpos_kern_x_adv(tv[16..], lg, rg)
+                    if adv < 0 { out.push_byte(45); out.push_u64((-adv.to_i32()).to_u64()) }
+                    else { out.push_u64(adv.to_u64()) }
+                    out.push_byte(10)
+                }
+                std.sys.Stdio.write_out(out.view_of())?
+            }
+            true
+        } catch { std.sys.IoError { .. } => false }
+        return if ok { gate } else { 1 }
+    }
+    if args.len() >= 1 && equal(args[0].view_of(), b"--live") {
+        let l = live_new()
+        if args.len() >= 2 && equal(args[1].view_of(), b"palette") {
+            live_set_palette_query(mut l, b"cal")
+        }
+        let fb = live_render_fb(mut l)
+        let png = encode_png_rgba(fb.width, fb.height, fb.pixels.view_of())
+        return try { std.sys.Stdio.write_out(png.view_of())?; gate } catch { std.sys.IoError { .. } => 1 }
+    }
+    if args.len() >= 1 && equal(args[0].view_of(), b"--live-raw") {
+        let l = live_new()
+        let fb = live_render_fb(mut l)
+        return try { std.sys.Stdio.write_out(fb.pixels.view_of())?; gate } catch { std.sys.IoError { .. } => 1 }
+    }
+    if args.len() >= 1 && equal(args[0].view_of(), b"--live-repl") {
+        return try { run_live_repl()?; gate } catch { std.sys.IoError { .. } => 1 }
+    }
+    let look = args.len() >= 1 && equal(args[0].view_of(), b"--look")
+    let raw = args.len() >= 1 && equal(args[0].view_of(), b"--raw")
+    try { run_desk(look, raw)?; gate } catch { std.sys.IoError { .. } => 1 }
+}

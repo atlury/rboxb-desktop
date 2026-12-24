@@ -1,0 +1,303 @@
+namespace rbd
+
+// BeOS BFS extended-attribute WAL journal (`.olo-bfs.jnl`) & zero-BusyBox pty-shell dispatcher:
+// - Strictly validates single normal child names (rejects `/`, `\`, `..`, `.`, `.olo-bfs.jnl`)
+// - IEEE CRC-32 authenticated append-only delta records (reusing crc32_ieee from font.blood)
+// - Torn-tail recovery: ignores trailing truncated/corrupted records while preserving valid prefix!
+// - Zero-BusyBox built-in pty-shell command evaluator (echo/pwd/help/uname).
+
+const WAL_MAGIC_0: u8 = 66 // 'B'
+const WAL_MAGIC_1: u8 = 70 // 'F'
+const WAL_MAGIC_2: u8 = 83 // 'S'
+const WAL_MAGIC_3: u8 = 74 // 'J'
+
+// Reject any path traversal or WAL self-reference.
+fn bfs_valid_child_name(name: [u8]) -> bool {
+    if name.len == 0 || name.len > 64 { return false }
+    if std.bytes.eq(name, b".") || std.bytes.eq(name, b"..") { return false }
+    if std.bytes.eq(name, b".olo-bfs.jnl") || std.bytes.eq(name, b".olo-bfs.jnl.lock") || std.bytes.eq(name, b".olo-bfs.jnl.tmp") { return false }
+    if name.len >= 8 && std.bytes.eq(name[(name.len - 8)..], b".olo-tmp") { return false }
+    for i: u64 in 0..name.len {
+        let ch = name[i]
+        if ch == 0 || ch == 47 || ch == 92 { return false } // NUL, '/', '\'
+    }
+    true
+}
+
+// Record format: magic(4) + name_len(1) + val_len(1) + name + val + crc32_le(4).
+fn wal_append_xattr(mut log: std.bytes.Bytes, child: [u8], val: [u8]) -> bool {
+    if !bfs_valid_child_name(child) || val.len > 64 { return false }
+    let start = log.len()
+    log.push_byte(WAL_MAGIC_0); log.push_byte(WAL_MAGIC_1)
+    log.push_byte(WAL_MAGIC_2); log.push_byte(WAL_MAGIC_3)
+    log.push_byte(child.len.to_u8())
+    log.push_byte(val.len.to_u8())
+    log.push_bytes(child)
+    log.push_bytes(val)
+    let lv = log.view_of()
+    let crc = crc32_ieee(lv[start..])
+    for i: u64 in 0..4 { log.push_byte(((crc >> (i * 8).to_u32()) & 255).to_u8()) }
+    true
+}
+
+@derive(Copy)
+struct WalReplay { valid_records: u64 = 0, torn_tail: bool = false, last_valid_end: u64 = 0 }
+
+fn wal_rd_u32_le(bs: [u8], off: u64) -> u32 {
+    bs[off].to_u32() | (bs[off + 1].to_u32() << 8) | (bs[off + 2].to_u32() << 16) | (bs[off + 3].to_u32() << 24)
+}
+
+// Replay WAL verifying magic + bounds + IEEE CRC-32 per record; stops cleanly at torn tail!
+fn wal_replay(buf: [u8]) -> WalReplay {
+    let r = WalReplay {}
+    let pos = 0u64
+    while pos < buf.len {
+        if pos + 10 > buf.len { r.torn_tail = true; break }
+        if buf[pos] != WAL_MAGIC_0 || buf[pos + 1] != WAL_MAGIC_1
+            || buf[pos + 2] != WAL_MAGIC_2 || buf[pos + 3] != WAL_MAGIC_3 {
+            r.torn_tail = true
+            break
+        }
+        let nlen = buf[pos + 4].to_u64()
+        let vlen = buf[pos + 5].to_u64()
+        if nlen == 0 || nlen > 64 || vlen > 64 { r.torn_tail = true; break }
+        let body_end = pos + 6 + nlen + vlen
+        let rec_end = body_end + 4
+        if rec_end > buf.len { r.torn_tail = true; break }
+        let want_crc = crc32_ieee(buf[pos..body_end])
+        let got_crc = wal_rd_u32_le(buf, body_end)
+        if want_crc != got_crc { r.torn_tail = true; break }
+        if !bfs_valid_child_name(buf[(pos + 6)..(pos + 6 + nlen)]) { r.torn_tail = true; break }
+        r.valid_records += 1
+        r.last_valid_end = rec_end
+        pos = rec_end
+    }
+    r
+}
+
+// Built-in zero-BusyBox pty-shell evaluator (for bare-kernel PID 1 without /bin/sh).
+fn pty_shell_exec(line: [u8], mut out: std.bytes.Bytes) -> u8 {
+    let cmd = split_tok_bfs(line, 0)
+    if cmd.len == 0 { return 0 }
+    if std.bytes.eq(cmd, b"pwd") { out.push_str("/data\n"); return 0 }
+    if std.bytes.eq(cmd, b"uname") { out.push_str("rboxb-desktop Linux\n"); return 0 }
+    if std.bytes.eq(cmd, b"help") { out.push_str("echo pwd uname help\n"); return 0 }
+    if std.bytes.eq(cmd, b"echo") {
+        let p = 0u64
+        while p < line.len && line[p] == 32 { p += 1 }
+        p += 4 // skip "echo"
+        if p < line.len && line[p] == 32 { p += 1 }
+        let rest = if p < line.len { line[p..] } else { line[0..0] }
+        out.push_bytes(rest); out.push_byte(10)
+        return 0
+    }
+    127
+}
+
+fn split_tok_bfs(line: [u8], idx: u64) -> [u8] {
+    let cur = 0u64
+    let i = 0u64
+    while i < line.len {
+        while i < line.len && line[i] == 32 { i += 1 }
+        if i >= line.len { break }
+        let s = i
+        while i < line.len && line[i] != 32 { i += 1 }
+        if cur == idx { return line[s..i] }
+        cur += 1
+    }
+    line[0..0]
+}
+
+// ---------- OLOBFSJ1 v2 WAL Format (8B header + op + seq:u64 + attr key + CRC-32) ----------
+const WAL_V2_MAGIC_0: u8 = 0x51
+const WAL_V2_MAGIC_1: u8 = 0xbf
+const WAL_OP_SET_ATTR: u8 = 1
+const WAL_OP_DEL_ATTR: u8 = 2
+const WAL_OP_DEL_ENTRY: u8 = 3
+// ARIES (Mohan et al., TODS 1992) atomic multi-attribute transaction barriers.
+const WAL_OP_BEGIN: u8 = 4
+const WAL_OP_COMMIT: u8 = 5
+
+// CRC-32C (Castagnoli, poly 0x82f63b78 — ext4/Btrfs/RocksDB burst-error detection).
+fn crc32c_castagnoli(data: [u8]) -> u32 {
+    let crc = 0xffffffffu32
+    for i: u64 in 0..data.len {
+        crc = crc ^ data[i].to_u32()
+        for _: u64 in 0..8 {
+            crc = if (crc & 1) != 0 { (crc >> 1) ^ 0x82f63b78u32 } else { crc >> 1 }
+        }
+    }
+    crc ^ 0xffffffffu32
+}
+
+fn wal_v2_init(mut log: std.bytes.Bytes) {
+    log.push_str("OLOBFSJ1")
+}
+
+fn wal_v2_op_valid(op: u8, alen: u64, vlen: u64) -> bool {
+    if op == WAL_OP_SET_ATTR { alen > 0 && alen <= 64 && vlen <= 64 }
+    else if op == WAL_OP_DEL_ATTR { alen > 0 && alen <= 64 && vlen == 0 }
+    else if op == WAL_OP_DEL_ENTRY || op == WAL_OP_BEGIN || op == WAL_OP_COMMIT { alen == 0 && vlen == 0 }
+    else { false }
+}
+
+fn wal_v2_append(mut log: std.bytes.Bytes, op: u8, seq: u64, child: [u8], attr: [u8], val: [u8]) -> bool {
+    if seq == 0 || !wal_v2_op_valid(op, attr.len, val.len) || !bfs_valid_child_name(child) { return false }
+    let start = log.len()
+    log.push_byte(WAL_V2_MAGIC_0); log.push_byte(WAL_V2_MAGIC_1)
+    log.push_byte(op); log.push_byte(0)
+    for i: u64 in 0..8 { log.push_byte(((seq >> (i * 8).to_u32()) & 255).to_u8()) }
+    log.push_byte((child.len & 255).to_u8()); log.push_byte((child.len >> 8).to_u8())
+    log.push_byte((attr.len & 255).to_u8()); log.push_byte((attr.len >> 8).to_u8())
+    log.push_byte((val.len & 255).to_u8()); log.push_byte((val.len >> 8).to_u8())
+    log.push_bytes(child); log.push_bytes(attr); log.push_bytes(val)
+    let lv = log.view_of()
+    let crc = crc32_ieee(lv[start..])
+    for i: u64 in 0..4 { log.push_byte(((crc >> (i * 8).to_u32()) & 255).to_u8()) }
+    true
+}
+
+fn wal_v2_replay(buf: [u8]) -> WalReplay {
+    let r = WalReplay {}
+    if buf.len < 8 || !std.bytes.eq(buf[..8], b"OLOBFSJ1") { r.torn_tail = true; return r }
+    r.last_valid_end = 8
+    let pos = 8u64
+    let prev_seq = 0u64
+    while pos < buf.len {
+        if pos + 22 > buf.len { r.torn_tail = true; break }
+        if buf[pos] != WAL_V2_MAGIC_0 || buf[pos + 1] != WAL_V2_MAGIC_1 { r.torn_tail = true; break }
+        let op = buf[pos + 2]
+        if op < 1 || op > 5 || buf[pos + 3] != 0 { r.torn_tail = true; break }
+        let seq = 0u64
+        for i: u64 in 0..8 { seq = seq | (buf[pos + 4 + i].to_u64() << (i * 8).to_u32()) }
+        if seq <= prev_seq { r.torn_tail = true; break }
+        let nlen = buf[pos + 12].to_u64() | (buf[pos + 13].to_u64() << 8)
+        let alen = buf[pos + 14].to_u64() | (buf[pos + 15].to_u64() << 8)
+        let vlen = buf[pos + 16].to_u64() | (buf[pos + 17].to_u64() << 8)
+        if !wal_v2_op_valid(op, alen, vlen) || nlen == 0 || nlen > 64 { r.torn_tail = true; break }
+        let body_end = pos + 18 + nlen + alen + vlen
+        if body_end + 4 > buf.len { r.torn_tail = true; break }
+        if crc32_ieee(buf[pos..body_end]) != wal_rd_u32_le(buf, body_end) { r.torn_tail = true; break }
+        if !bfs_valid_child_name(buf[(pos + 18)..(pos + 18 + nlen)]) { r.torn_tail = true; break }
+        prev_seq = seq
+        r.valid_records += 1
+        r.last_valid_end = body_end + 4
+        pos = body_end + 4
+    }
+    r
+}
+
+// Atomic transaction-aware WAL v2 replay (ARIES): uncommitted trailing records
+// after WAL_OP_BEGIN without matching WAL_OP_COMMIT are rolled back cleanly!
+fn wal_v2_replay_atomic(buf: [u8]) -> WalReplay {
+    let r = WalReplay {}
+    if buf.len < 8 || !std.bytes.eq(buf[..8], b"OLOBFSJ1") { r.torn_tail = true; return r }
+    r.last_valid_end = 8
+    let commit_recs = 0u64
+    let commit_end = 8u64
+    let in_txn = false
+    let pos = 8u64
+    let prev_seq = 0u64
+    while pos < buf.len {
+        if pos + 22 > buf.len { r.torn_tail = true; break }
+        if buf[pos] != WAL_V2_MAGIC_0 || buf[pos + 1] != WAL_V2_MAGIC_1 { r.torn_tail = true; break }
+        let op = buf[pos + 2]
+        if op < 1 || op > 5 || buf[pos + 3] != 0 { r.torn_tail = true; break }
+        let seq = 0u64
+        for i: u64 in 0..8 { seq = seq | (buf[pos + 4 + i].to_u64() << (i * 8).to_u32()) }
+        if seq <= prev_seq { r.torn_tail = true; break }
+        let nlen = buf[pos + 12].to_u64() | (buf[pos + 13].to_u64() << 8)
+        let alen = buf[pos + 14].to_u64() | (buf[pos + 15].to_u64() << 8)
+        let vlen = buf[pos + 16].to_u64() | (buf[pos + 17].to_u64() << 8)
+        if !wal_v2_op_valid(op, alen, vlen) || nlen == 0 || nlen > 64 { r.torn_tail = true; break }
+        let body_end = pos + 18 + nlen + alen + vlen
+        if body_end + 4 > buf.len { r.torn_tail = true; break }
+        if crc32_ieee(buf[pos..body_end]) != wal_rd_u32_le(buf, body_end) { r.torn_tail = true; break }
+        if !bfs_valid_child_name(buf[(pos + 18)..(pos + 18 + nlen)]) { r.torn_tail = true; break }
+        prev_seq = seq
+        pos = body_end + 4
+        if op == WAL_OP_BEGIN {
+            if in_txn { r.torn_tail = true; break }
+            in_txn = true
+        } else if op == WAL_OP_COMMIT {
+            if !in_txn { r.torn_tail = true; break }
+            in_txn = false
+            commit_end = pos
+            r.valid_records = commit_recs
+            r.last_valid_end = commit_end
+        } else if in_txn {
+            commit_recs += 1
+        } else {
+            // Standalone non-transactional op commits immediately.
+            commit_recs += 1
+            commit_end = pos
+            r.valid_records = commit_recs
+            r.last_valid_end = commit_end
+        }
+    }
+    if in_txn { r.torn_tail = true } // rollback trailing uncommitted txn!
+    r
+}
+
+fn bfs_counterexample() -> u64 {
+    // 1..5: Path traversal & WAL self-reference MUST be rejected!
+    if !bfs_valid_child_name(b"readme.md") { return 1 }
+    if bfs_valid_child_name(b"../evil") { return 2 }
+    if bfs_valid_child_name(b"a/b") { return 3 }
+    if bfs_valid_child_name(b".olo-bfs.jnl") { return 4 }
+    if bfs_valid_child_name(b".") || bfs_valid_child_name(b"..") { return 5 }
+
+    // 10..20: CRC-32 WAL append -> replay -> torn-tail recovery preserves valid prefix!
+    let log = std.bytes.Bytes.new()
+    if !wal_append_xattr(mut log, b"track.wav", b"audio/wav") { return 10 }
+    if !wal_append_xattr(mut log, b"notes.md", b"text/markdown") { return 11 }
+    let rep = wal_replay(log.view_of())
+    if rep.valid_records != 2 || rep.torn_tail || rep.last_valid_end != log.len() { return 12 }
+    // Append torn/corrupt tail bytes -> replay recovers exact 2 valid records and flags torn_tail!
+    log.push_str("BFSJ\x05\x05cut")
+    let rep2 = wal_replay(log.view_of())
+    if rep2.valid_records != 2 || !rep2.torn_tail { return 13 }
+    // Corrupt 1 byte inside record 2 -> replay stops cleanly at record 1!
+    let lv = log.view_of()
+    let bad = std.bytes.Bytes.new()
+    bad.push_bytes(lv)
+    let m = bad.slice_mut(rep.last_valid_end - 1, rep.last_valid_end)
+    m[0] = m[0] ^ 1
+    let rep3 = wal_replay(bad.view_of())
+    if rep3.valid_records != 1 || !rep3.torn_tail { return 14 }
+
+    // 30+: Zero-BusyBox pty-shell built-ins.
+    let so = std.bytes.Bytes.new()
+    if pty_shell_exec(b"pwd", mut so) != 0 || !std.bytes.eq(so.view_of(), b"/data\n") { return 30 }
+    if pty_shell_exec(b"nope", mut so) != 127 { return 31 }
+    // 40+: OLOBFSJ1 v2 WAL format (monotonic seq + op + attr key + CRC-32).
+    let v2 = std.bytes.Bytes.new()
+    wal_v2_init(mut v2)
+    if !wal_v2_append(mut v2, WAL_OP_SET_ATTR, 1, b"a.wav", b"BEOS:TYPE", b"audio/wav") { return 40 }
+    if !wal_v2_append(mut v2, WAL_OP_DEL_ATTR, 2, b"a.wav", b"BEOS:TYPE", b"") { return 41 }
+    let r2 = wal_v2_replay(v2.view_of())
+    if r2.torn_tail || r2.valid_records != 2 { return 42 }
+    // Non-monotonic seq MUST fail closed!
+    let _ = wal_v2_append(mut v2, WAL_OP_DEL_ENTRY, 2, b"a.wav", b"", b"")
+    if !wal_v2_replay(v2.view_of()).torn_tail { return 43 }
+
+    // 44..47: ARIES atomic transaction rollback + CRC-32C standard test vector!
+    if crc32c_castagnoli(b"123456789") != 0xe3069283u32 { return 44 }
+    let tx = std.bytes.Bytes.new()
+    wal_v2_init(mut tx)
+    let _ = wal_v2_append(mut tx, WAL_OP_BEGIN, 1, b"a.wav", b"", b"")
+    let _ = wal_v2_append(mut tx, WAL_OP_SET_ATTR, 2, b"a.wav", b"ARTIST", b"BeOS")
+    let _ = wal_v2_append(mut tx, WAL_OP_COMMIT, 3, b"a.wav", b"", b"")
+    // Trailing partial transaction (power loss before COMMIT!) MUST roll back!
+    let _ = wal_v2_append(mut tx, WAL_OP_BEGIN, 4, b"b.wav", b"", b"")
+    let _ = wal_v2_append(mut tx, WAL_OP_SET_ATTR, 5, b"b.wav", b"ARTIST", b"Lost")
+    let ra = wal_v2_replay_atomic(tx.view_of())
+    if ra.valid_records != 1 || !ra.torn_tail { return 45 }
+    0
+}
+
+const BFS_OK: Verified = Verified(bfs_counterexample())
+
+test "bfs xattr crc32 wal torn-tail recovery and pty-shell" {
+    assert bfs_counterexample() == 0
+}

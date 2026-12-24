@@ -1,0 +1,396 @@
+namespace rbd
+
+// Disjoint capability-isolated ScreenId domains, Jacobson-Karels EWMA pacing,
+// single-source-of-truth View -> (ControlNode + Render), and olo-screen driver (patterns D8, D9, D16, D18).
+
+const MAX_SCREENS: u64 = 4
+const SCREEN_W: i32 = 640
+const SCREEN_H: i32 = 400
+
+// Control name IDs shared by arena, selector, and display text.
+const NAME_TRACKER: u16 = 1
+const NAME_DESKCALC: u16 = 2
+const NAME_DISPLAY: u16 = 3
+const NAME_BTN_7: u16 = 10
+const NAME_BTN_8: u16 = 11
+const NAME_BTN_9: u16 = 12
+const NAME_BTN_DIV: u16 = 13
+const NAME_BTN_4: u16 = 14
+const NAME_BTN_5: u16 = 15
+const NAME_BTN_6: u16 = 16
+const NAME_BTN_MUL: u16 = 17
+const NAME_BTN_1: u16 = 18
+const NAME_BTN_2: u16 = 19
+const NAME_BTN_3: u16 = 20
+const NAME_BTN_SUB: u16 = 21
+const NAME_BTN_0: u16 = 22
+const NAME_BTN_CLR: u16 = 23
+const NAME_BTN_EQ: u16 = 24
+const NAME_BTN_ADD: u16 = 25
+const NAME_DESKBAR: u16 = 30
+
+const OLO_OK: u8 = 0
+const OLO_ERR_SCREEN: u8 = 1
+const OLO_ERR_NOT_FOUND: u8 = 2
+const OLO_ERR_AMBIGUOUS: u8 = 3
+const OLO_ERR_HUMAN_CTRL: u8 = 4
+const OLO_ERR_REVIEW: u8 = 5
+const OLO_ERR_NO_CREDIT: u8 = 6
+
+// Jacobson & Karels (SIGCOMM 1988) O(1) integer EWMA render-duration estimator.
+@derive(Copy)
+struct Ewma { mean_us: i64 = 0, var_us: i64 = 0 }
+
+fn ewma_update(mut e: Ewma, sample_us: i64) {
+    // Clamp negative & runaway outlier spikes (>100ms), use unsigned rounded decay so small deltas converge!
+    let s = if sample_us < 0 { 0 } else if sample_us > 100000 { 100000 } else { sample_us }
+    let diff = if s >= e.mean_us { s - e.mean_us } else { e.mean_us - s }
+    e.mean_us = (e.mean_us * 7 + s) / 8
+    e.var_us = (e.var_us * 3 + diff) / 4
+    if e.mean_us < 0 { e.mean_us = 0 }
+    if e.var_us < 0 { e.var_us = 0 }
+}
+
+fn ewma_budget_us(e: Ewma) -> i64 {
+    e.mean_us + 2 * e.var_us + 500
+}
+
+// Per-screen isolated DeskCalc state (exact integer accumulator).
+@derive(Copy)
+struct CalcState {
+    acc: i64 = 0,
+    entry: i64 = 0,
+    pending_op: u8 = 0, // 0=none, 1=+, 2=-, 3=*, 4=/
+    showing_acc: bool = false,
+    has_entry: bool = false,
+    div_zero: bool = false,
+}
+
+@derive(Copy)
+struct Screen {
+    active: bool = false,
+    theme_id: u64 = 0,
+    px: i32 = 160,
+    py: i32 = 120,
+    focused_win: u16 = NAME_DESKCALC,
+    credit: CreditState = CreditState {},
+    ewma: Ewma = Ewma {},
+    calc: CalcState = CalcState {},
+    clicks: u64 = 0,
+}
+
+@derive(Copy)
+struct DisplayServer {
+    screens: [Screen; 4] = [Screen {}; 4],
+}
+
+fn server_new() -> DisplayServer {
+    let s = DisplayServer {}
+    // Screen 0 is always the human console.
+    s.screens[0] = Screen { active: true, theme_id: 0, px: 320, py: 200,
+        credit: CreditState { controller: CTRL_HUMAN } }
+    s
+}
+
+fn screen_start(mut srv: DisplayServer, id: u64, theme_id: u64) -> u8 {
+    if id >= MAX_SCREENS { return OLO_ERR_SCREEN }
+    let ctrl = if id == 0 { CTRL_HUMAN } else { CTRL_AGENT }
+    srv.screens[id] = Screen { active: true, theme_id: theme_id & 3, px: 80, py: 80,
+        credit: CreditState { controller: ctrl } }
+    OLO_OK
+}
+
+fn button_rect(dc: Rect, idx: u64) -> Rect {
+    let row = (idx / 4).to_i32()
+    let col = (idx % 4).to_i32()
+    let bx = dc.x1 + 16 + col * 49
+    let by = dc.y1 + 68 + row * 35
+    rect_new(bx, by, bx + 44, by + 29)
+}
+
+fn to_rect_i16(r: Rect) -> RectI16 {
+    RectI16 { x1: r.x1.to_i16(), y1: r.y1.to_i16(), x2: r.x2.to_i16(), y2: r.y2.to_i16() }
+}
+
+fn tracker_rect() -> Rect { rect_new(24, 54, 320, 250) }
+fn deskcalc_rect() -> Rect { rect_new(200, 150, 424, 368) }
+fn deskbar_rect() -> Rect { rect_new(SCREEN_W - METRIC_DESKBAR_WIDTH, 0, SCREEN_W, 196) }
+
+// Single source of truth: emits BOTH visual geometry and agent-readable ControlNodes (pattern D18).
+fn build_screen_arena() -> SceneArena {
+    let a = SceneArena { len: 20 }
+    let tr = tracker_rect()
+    let dc = deskcalc_rect()
+    let disp = rect_new(dc.x1 + 16, dc.y1 + 18, dc.x2 - 16, dc.y1 + 56)
+    a.nodes[0] = ControlNode { role: ROLE_WINDOW, depth: 0, subtree_len: 1, name_id: NAME_TRACKER, rect: to_rect_i16(tr) }
+    a.nodes[1] = ControlNode { role: ROLE_WINDOW, depth: 0, subtree_len: 18, name_id: NAME_DESKCALC, flags: 7, rect: to_rect_i16(dc) }
+    a.nodes[2] = ControlNode { role: ROLE_LABEL, depth: 1, subtree_len: 1, name_id: NAME_DISPLAY, action_id: 90, rect: to_rect_i16(disp) }
+    for i: u64 in 0..16 {
+        let br = button_rect(dc, i)
+        a.nodes[3 + i] = ControlNode {
+            role: ROLE_BUTTON, depth: 1, subtree_len: 1,
+            name_id: (NAME_BTN_7 + i.to_u16()),
+            action_id: (100 + i.to_u32()),
+            rect: to_rect_i16(br),
+        }
+    }
+    a.nodes[19] = ControlNode { role: ROLE_WINDOW, depth: 0, subtree_len: 1, name_id: NAME_DESKBAR, rect: to_rect_i16(deskbar_rect()) }
+    a
+}
+
+fn calc_apply_pending(mut c: CalcState) {
+    if c.div_zero { return }
+    let imin = -9223372036854775807i64 - 1
+    let imax = 9223372036854775807i64
+    if c.pending_op == 0 {
+        if c.has_entry { c.acc = c.entry }
+    } else if !c.has_entry {
+        // Operator pressed twice without a new operand: keep acc and replace pending_op.
+    } else if c.pending_op == 1 {
+        if (c.entry > 0 && c.acc > imax - c.entry) || (c.entry < 0 && c.acc < imin - c.entry) { c.div_zero = true }
+        else { c.acc = c.acc + c.entry }
+    } else if c.pending_op == 2 {
+        if (c.entry < 0 && c.acc > imax + c.entry) || (c.entry > 0 && c.acc < imin + c.entry) { c.div_zero = true }
+        else { c.acc = c.acc - c.entry }
+    } else if c.pending_op == 3 {
+        if c.acc != 0 && c.entry != 0 {
+            let neg = (c.acc < 0) != (c.entry < 0)
+            let aa = if c.acc == imin { 9223372036854775808u64 } else if c.acc < 0 { (-c.acc).to_u64() } else { c.acc.to_u64() }
+            let bb = if c.entry == imin { 9223372036854775808u64 } else if c.entry < 0 { (-c.entry).to_u64() } else { c.entry.to_u64() }
+            let lim = if neg { 9223372036854775808u64 } else { 9223372036854775807u64 }
+            if aa > lim / bb { c.div_zero = true } else { c.acc = c.acc * c.entry }
+        } else { c.acc = 0 }
+    } else if c.pending_op == 4 {
+        if c.entry == 0 || (c.acc == imin && c.entry == -1) { c.div_zero = true }
+        else { c.acc = c.acc / c.entry }
+    }
+    c.entry = 0
+    c.pending_op = 0
+    c.showing_acc = true
+    c.has_entry = false
+}
+
+fn calc_press(mut c: CalcState, name_id: u16) {
+    if name_id == NAME_BTN_CLR { c = CalcState {}; return }
+    let digit = 99i64
+    if name_id == NAME_BTN_0 { digit = 0 }
+    else if name_id == NAME_BTN_1 { digit = 1 }
+    else if name_id == NAME_BTN_2 { digit = 2 }
+    else if name_id == NAME_BTN_3 { digit = 3 }
+    else if name_id == NAME_BTN_4 { digit = 4 }
+    else if name_id == NAME_BTN_5 { digit = 5 }
+    else if name_id == NAME_BTN_6 { digit = 6 }
+    else if name_id == NAME_BTN_7 { digit = 7 }
+    else if name_id == NAME_BTN_8 { digit = 8 }
+    else if name_id == NAME_BTN_9 { digit = 9 }
+    if digit < 10 {
+        if c.div_zero { c = CalcState {} } // typing a digit recovers from ERR!
+        if c.showing_acc || !c.has_entry { c.entry = digit; c.showing_acc = false; c.has_entry = true }
+        else if c.entry <= (9223372036854775807 - digit) / 10 { c.entry = c.entry * 10 + digit }
+        else { c.div_zero = true }
+        return
+    }
+    if name_id == NAME_BTN_ADD { calc_apply_pending(mut c); c.pending_op = 1; return }
+    if name_id == NAME_BTN_SUB { calc_apply_pending(mut c); c.pending_op = 2; return }
+    if name_id == NAME_BTN_MUL { calc_apply_pending(mut c); c.pending_op = 3; return }
+    if name_id == NAME_BTN_DIV { calc_apply_pending(mut c); c.pending_op = 4; return }
+    if name_id == NAME_BTN_EQ { calc_apply_pending(mut c) }
+}
+
+fn calc_display_value(c: CalcState) -> i64 {
+    if c.showing_acc { c.acc } else { c.entry }
+}
+
+fn calc_display_text(c: CalcState) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    if c.div_zero { out.push_bytes(b"ERR"); return out }
+    let v = calc_display_value(c)
+    if v == -9223372036854775807i64 - 1 { out.push_bytes(b"-9223372036854775808") }
+    else if v < 0 { out.push_byte(45); out.push_u64((-v).to_u64()) }
+    else { out.push_u64(v.to_u64()) }
+    out
+}
+
+fn role_label(role: u8) -> str {
+    if role == ROLE_WINDOW { "window" }
+    else if role == ROLE_BUTTON { "button" }
+    else if role == ROLE_LABEL { "label" }
+    else if role == ROLE_PANEL { "panel" }
+    else { "control" }
+}
+
+fn name_label(id: u16) -> str {
+    if id == NAME_TRACKER { "Tracker" }
+    else if id == NAME_DESKCALC { "DeskCalc" }
+    else if id == NAME_DISPLAY { "Display" }
+    else if id == NAME_DESKBAR { "Deskbar" }
+    else if id == NAME_BTN_7 { "7" }
+    else if id == NAME_BTN_8 { "8" }
+    else if id == NAME_BTN_9 { "9" }
+    else if id == NAME_BTN_DIV { "/" }
+    else if id == NAME_BTN_4 { "4" }
+    else if id == NAME_BTN_5 { "5" }
+    else if id == NAME_BTN_6 { "6" }
+    else if id == NAME_BTN_MUL { "X" }
+    else if id == NAME_BTN_1 { "1" }
+    else if id == NAME_BTN_2 { "2" }
+    else if id == NAME_BTN_3 { "3" }
+    else if id == NAME_BTN_SUB { "-" }
+    else if id == NAME_BTN_0 { "0" }
+    else if id == NAME_BTN_CLR { "C" }
+    else if id == NAME_BTN_EQ { "=" }
+    else if id == NAME_BTN_ADD { "+" }
+    else { "?" }
+}
+
+fn occ_label(code: u8) -> str {
+    if code == OCC_VISIBLE { "visible" }
+    else if code == OCC_PARTIAL { "partial" }
+    else { "hidden" }
+}
+
+// Drive a named control on an isolated screen with explicit actor privilege (zero effect on sibling screens).
+fn olo_click_as(mut srv: DisplayServer, screen_id: u64, actor: u8, role: u8, name_id: u16, want_index: u64) -> u8 {
+    if screen_id >= MAX_SCREENS || !srv.screens[screen_id].active { return OLO_ERR_SCREEN }
+    let crc = credit_submit(mut srv.screens[screen_id].credit, (srv.screens[screen_id].clicks + 1).to_u32(), actor)
+    if crc == WIRE_ERR_HUMAN_CTRL { return OLO_ERR_HUMAN_CTRL }
+    if crc == WIRE_ERR_NO_CREDIT { return OLO_ERR_NO_CREDIT }
+    if crc != WIRE_OK_CODE { return OLO_ERR_NO_CREDIT }
+    let arena = build_screen_arena()
+    let sel = resolve_selector(arena, role, name_id, want_index)
+    if sel.status == SEL_AMBIGUOUS {
+        credit_retire(mut srv.screens[screen_id].credit)
+        return OLO_ERR_AMBIGUOUS
+    }
+    if sel.status == SEL_NOT_FOUND {
+        credit_retire(mut srv.screens[screen_id].credit)
+        return OLO_ERR_NOT_FOUND
+    }
+    let n = arena.nodes[sel.index]
+    srv.screens[screen_id].px = (n.rect.x1.to_i32() + n.rect.x2.to_i32()) / 2
+    srv.screens[screen_id].py = (n.rect.y1.to_i32() + n.rect.y2.to_i32()) / 2
+    srv.screens[screen_id].clicks += 1
+    if role == ROLE_BUTTON {
+        calc_press(mut srv.screens[screen_id].calc, name_id)
+    }
+    credit_retire(mut srv.screens[screen_id].credit)
+    ewma_update(mut srv.screens[screen_id].ewma, 2400)
+    OLO_OK
+}
+
+// Agent-scoped click wrapper: NEVER spoofs CTRL_HUMAN based on screen_id == 0!
+fn olo_click(mut srv: DisplayServer, screen_id: u64, role: u8, name_id: u16, want_index: u64) -> u8 {
+    olo_click_as(mut srv, screen_id, CTRL_AGENT, role, name_id, want_index)
+}
+
+// Automated layout/bounds/contrast review (pattern D8).
+fn olo_review(srv: DisplayServer, screen_id: u64) -> u64 {
+    if screen_id >= MAX_SCREENS || !srv.screens[screen_id].active { return 1 }
+    let arena = build_screen_arena()
+    if !validate_preorder(arena) { return 2 }
+    let bounds = rect_new(0, 0, SCREEN_W, SCREEN_H)
+    for i: u64 in 0..arena.len {
+        let r = rect_i16_to_rect(arena.nodes[i].rect)
+        if rect_empty(r) { return 10 + i }
+        if r.x1 < bounds.x1 || r.y1 < bounds.y1 || r.x2 > bounds.x2 || r.y2 > bounds.y2 { return 40 + i }
+    }
+    let p = build_palette(srv.screens[screen_id].theme_id)
+    if !meets_contrast(p.ink, p.panel, CONTRAST_AA_TEXT_X100) { return 80 }
+    if !meets_contrast(p.on_document, p.document, CONTRAST_AA_TEXT_X100) { return 81 }
+    0
+}
+
+// Render an active Screen's live state directly from the SAME layout rectangles as build_screen_arena().
+fn render_screen_png(srv: DisplayServer, screen_id: u64) -> std.bytes.Bytes {
+    let sc = srv.screens[screen_id]
+    let p = build_palette(sc.theme_id)
+    let dark = seed_at(sc.theme_id).dark
+    let fb = fb_new(SCREEN_W.to_u32(), SCREEN_H.to_u32(), p.desktop)
+    let clip = fb_bounds(fb)
+
+    // Deskbar
+    let db = deskbar_rect()
+    fb_draw_shadow(mut fb, db, clip, 5, 80, 3)
+    fb_fill_rect(mut fb, db, clip, p.panel)
+    fb_draw_bevel_frame(mut fb, db, clip, bevel_rings(p, dark, true), 1)
+    let hdr = rect_new(db.x1 + 6, db.y1 + 6, db.x2 - 6, db.y1 + 32)
+    fb_fill_gradient_v(mut fb, hdr, clip, p.button_normal.top, p.button_normal.bottom)
+    fb_draw_text(mut fb, hdr.x1 + 10, hdr.y1 + 9, b"OLO DESKBAR", 1, clip, p.ink)
+    fb_draw_circle(mut fb, hdr.x2 - 12, hdr.y1 + 13, 4, clip, p.status_dot)
+    fb_draw_circle(mut fb, hdr.x2 - 24, hdr.y1 + 13, 4, clip, if sc.credit.controller == CTRL_HUMAN { p.unread_dot } else { p.success })
+
+    // Tracker (background)
+    let tr = tracker_rect()
+    fb_draw_window(mut fb, tr, b"TRACKER", p, dark, false, 1, clip)
+    let tr_doc = rect_new(tr.x1 + 10, tr.y1 + 30, tr.x2 - 10, tr.y2 - 12)
+    fb_fill_rect(mut fb, tr_doc, clip, p.document)
+    fb_draw_text(mut fb, tr_doc.x1 + 10, tr_doc.y1 + 10, b"RBOXB-DESKTOP", 1, clip, p.on_document)
+
+    // DeskCalc (foreground, live value from CalcState)
+    let dc = deskcalc_rect()
+    fb_draw_window(mut fb, dc, b"DESKCALC", p, dark, true, 1, clip)
+    let disp = rect_new(dc.x1 + 16, dc.y1 + 18, dc.x2 - 16, dc.y1 + 56)
+    fb_fill_rect(mut fb, disp, clip, p.document)
+    let dtxt = calc_display_text(sc.calc)
+    let dvw = dtxt.len().to_i32() * 6
+    fb_draw_text(mut fb, disp.x2 - dvw - 12, disp.y1 + 16, dtxt.view_of(), 1, clip, p.on_document)
+    let labels: [[u8; 1]; 16] = [b"7", b"8", b"9", b"/", b"4", b"5", b"6", b"X", b"1", b"2", b"3", b"-", b"0", b"C", b"=", b"+"]
+    for i: u64 in 0..16 {
+        let br = button_rect(dc, i)
+        let face = if i == 14 { p.tab_active } else { p.button_normal }
+        fb_draw_button(mut fb, br, clip, face, labels[i], 1)
+    }
+    // Draw isolated screen pointer dot so agent screen screenshots show exact click position.
+    fb_draw_circle(mut fb, sc.px, sc.py, 4, clip, p.unread_dot)
+    encode_png_rgba(fb.width, fb.height, fb.pixels.view_of())
+}
+
+fn display_counterexample() -> u64 {
+    let srv = server_new()
+    if screen_start(mut srv, 1, 0) != OLO_OK { return 1 }
+    // 10..20: Arena validity, single-source-of-truth bounds, and review.
+    let arena = build_screen_arena()
+    if !validate_preorder(arena) { return 10 }
+    if olo_review(srv, 1) != 0 { return 11 }
+    // Every button's center must hit-test back to that exact button node!
+    for i: u64 in 0..16 {
+        let n = arena.nodes[3 + i]
+        let cx = (n.rect.x1.to_i32() + n.rect.x2.to_i32()) / 2
+        let cy = (n.rect.y1.to_i32() + n.rect.y2.to_i32()) / 2
+        if hit_test_pruned(arena, cx, cy) != 3 + i { return 20 + i }
+    }
+    // 40..60: Drive DeskCalc on Screen 1 strictly by named controls: 7 + 5 = 12.
+    let px0 = srv.screens[0].px
+    let py0 = srv.screens[0].py
+    if olo_click(mut srv, 1, ROLE_BUTTON, NAME_BTN_7, MAX_SCENE_NODES) != OLO_OK { return 40 }
+    if olo_click(mut srv, 1, ROLE_BUTTON, NAME_BTN_ADD, MAX_SCENE_NODES) != OLO_OK { return 41 }
+    if olo_click(mut srv, 1, ROLE_BUTTON, NAME_BTN_5, MAX_SCENE_NODES) != OLO_OK { return 42 }
+    if olo_click(mut srv, 1, ROLE_BUTTON, NAME_BTN_EQ, MAX_SCENE_NODES) != OLO_OK { return 43 }
+    if calc_display_value(srv.screens[1].calc) != 12 { return 44 }
+    // Screen 0 (human) MUST be completely untouched by agent clicks on Screen 1!
+    if srv.screens[0].px != px0 || srv.screens[0].py != py0 || srv.screens[0].clicks != 0 { return 50 }
+    if calc_display_value(srv.screens[0].calc) != 0 { return 51 }
+    // 60..70: Take Control blocks agent; release unblocks.
+    credit_take_human(mut srv.screens[1].credit)
+    if olo_click(mut srv, 1, ROLE_BUTTON, NAME_BTN_9, MAX_SCENE_NODES) != OLO_ERR_HUMAN_CTRL { return 60 }
+    if calc_display_value(srv.screens[1].calc) != 12 { return 61 }
+    credit_give_agent(mut srv.screens[1].credit)
+    if olo_click(mut srv, 1, ROLE_BUTTON, NAME_BTN_CLR, MAX_SCENE_NODES) != OLO_OK { return 62 }
+    if calc_display_value(srv.screens[1].calc) != 0 { return 63 }
+    // 70..80: Jacobson-Karels EWMA bounds and convergence.
+    let e = Ewma {}
+    for _: u64 in 0..32 {
+        ewma_update(mut e, 4000)
+        if e.mean_us < 0 || e.var_us < 0 || ewma_budget_us(e) < 500 { return 70 }
+    }
+    if e.mean_us < 3800 || e.mean_us > 4000 { return 71 }
+    // 80..81: Exact occlusion reports Tracker as PARTIAL under DeskCalc.
+    if classify_occlusion(tracker_rect(), region_from_rect(deskcalc_rect())) != OCC_PARTIAL { return 80 }
+    0
+}
+
+const DISPLAY_OK: Verified = Verified(display_counterexample())
+
+test "display screen isolation ewma and named control driving" {
+    assert display_counterexample() == 0
+}

@@ -1,0 +1,532 @@
+namespace rbd
+
+// Crisp reusable kit widget painters + full 1280x800 showcase renderer (Gate #40 — UIDS_OK).
+// ZERO overlapping windows, soft shadows, real AA mixed-case proportional text,
+// BeOS yellow-tab / ModernBar (-- [] x) / Aqua traffic-light chrome, menu bar, collapsible sidebar,
+// search box, segmented tabs, 3D buttons, table header, ▲/▼ scrollbars, status bar, Deskbar & Trash!
+
+fn ui_window(mut fb: Framebuffer, r: Rect, title: [u8], icon_kind: u8, t: UiTheme, active: bool, clip: Rect) {
+    let rad = if t.chrome == CHROME_MODERN_BAR || t.chrome == CHROME_AQUA_BAR { 6 } else { 3 }
+    let body = if t.chrome == CHROME_BEOS_TAB { rect_new(r.x1, r.y1 + 26, r.x2, r.y2) } else { r }
+    aa_draw_shadow(mut fb, body, rad, 10, if t.dark { 120 } else { 72 }, 5, clip)
+    if t.chrome == CHROME_BEOS_TAB {
+        // BeOS R5 top-left golden/platinum open tab sitting seamlessly on the frame!
+        let max_tw = r.x2 - r.x1
+        let tw0 = aa_text_width(title, 14) + 58
+        let tw = if tw0 > max_tw { max_tw } else { tw0 }
+        let tab_r = rect_new(r.x1, r.y1, r.x1 + tw, r.y1 + 28)
+        let tb_top = if active { t.tab_top } else { t.panel_alt }
+        let tb_bot = if active { t.tab_bot } else { t.panel }
+        let tb_fg = if active { t.tab_fg } else { t.muted }
+        aa_draw_shadow(mut fb, tab_r, 3, 6, 48, 2, clip)
+        aa_fill_rrect(mut fb, tab_r, 3, tb_bot, clip)
+        aa_fill_grad_v(mut fb, rect_new(tab_r.x1 + 1, tab_r.y1 + 1, tab_r.x2 - 1, tab_r.y2 - 1), clip, tb_top, tb_bot)
+        aa_stroke_rrect(mut fb, tab_r, 3, c_mix(tb_bot, c_hex(0x000000), 42), clip)
+        // Small BeOS close & zoom squares inside the tab.
+        fb_fill_rect(mut fb, rect_new(tab_r.x1 + 8, tab_r.y1 + 8, tab_r.x1 + 20, tab_r.y1 + 20), clip, c_mix(tb_top, c_hex(0xffffff), 40))
+        aa_stroke_rrect(mut fb, rect_new(tab_r.x1 + 8, tab_r.y1 + 8, tab_r.x1 + 20, tab_r.y1 + 20), 0, c_mix(tb_bot, c_hex(0x000000), 50), clip)
+        aa_draw_text(mut fb, tab_r.x1 + 28, tab_r.y1 + 7, title, 14, true, tb_fg, clip)
+        fb_fill_rect(mut fb, rect_new(tab_r.x2 - 20, tab_r.y1 + 8, tab_r.x2 - 8, tab_r.y1 + 20), clip, c_mix(tb_top, c_hex(0xffffff), 40))
+        aa_stroke_rrect(mut fb, rect_new(tab_r.x2 - 20, tab_r.y1 + 8, tab_r.x2 - 8, tab_r.y1 + 20), 0, c_mix(tb_bot, c_hex(0x000000), 50), clip)
+        // Window body with crisp outer bevel border.
+        aa_fill_rrect(mut fb, body, 2, t.panel, clip)
+        aa_stroke_rrect(mut fb, body, 2, t.border, clip)
+        aa_stroke_rrect(mut fb, rect_new(body.x1 + 1, body.y1 + 1, body.x2 - 1, body.y2 - 1), 1, t.border_hi, clip)
+        // Erase seam directly under the open tab!
+        fb_fill_rect(mut fb, rect_new(tab_r.x1 + 2, body.y1, tab_r.x2 - 2, body.y1 + 3), clip, tb_bot)
+    } else {
+        // ModernBar or AquaBar full-width titlebar inside rounded window body.
+        aa_fill_rrect(mut fb, r, rad, t.panel, clip)
+        let bar_h = 30
+        let bar_top = if t.dark { c_mix(t.panel, c_hex(0xffffff), 7) } else { c_hex(0xf4f6f9) }
+        let bar_bot = if t.dark { t.panel } else { c_hex(0xdce1e8) }
+        aa_fill_grad_v(mut fb, rect_new(r.x1 + 2, r.y1 + 2, r.x2 - 2, r.y1 + bar_h), clip, bar_top, bar_bot)
+        fb_fill_rect(mut fb, rect_new(r.x1 + 1, r.y1 + bar_h, r.x2 - 1, r.y1 + bar_h + 1), clip, t.border)
+        aa_stroke_rrect(mut fb, r, rad, if active { c_mix(t.accent, t.border, 55) } else { t.border }, clip)
+        if t.chrome == CHROME_AQUA_BAR {
+            // Glossy macOS Aqua traffic lights!
+            let cols: [u32; 3] = [0xff5f57, 0xfebc2e, 0x28c840]
+            for i: i32 in 0..3 {
+                let lx = r.x1 + 16 + i * 20
+                let ly = r.y1 + 15
+                aa_fill_circle_q8(mut fb, (lx.to_i64() << 8) + 128, (ly.to_i64() << 8) + 128, 6 * 256, c_hex(cols[i.to_u64()]), clip)
+                aa_fill_circle_q8(mut fb, ((lx - 1).to_i64() << 8) + 64, ((ly - 2).to_i64() << 8) + 64, 2 * 256, c_hex(0xffffff), clip)
+            }
+            let tx = r.x1 + (r.x2 - r.x1 - aa_text_width(title, 14)) / 2
+            aa_draw_text(mut fb, tx, r.y1 + 8, title, 14, true, t.ink, clip)
+        } else {
+            // Sleek ModernBar: icon + centered title + right vector controls (— □ ×).
+            draw_icon16(mut fb, r.x1 + 12, r.y1 + 7, icon_kind, clip)
+            let tx = r.x1 + (r.x2 - r.x1 - aa_text_width(title, 14)) / 2
+            aa_draw_text(mut fb, tx, r.y1 + 8, title, 14, true, t.ink, clip)
+            let cy = (r.y1 + 15).to_i64() << 8
+            let cc = t.muted
+            // Minimize (—)
+            aa_fb_line_q8(mut fb, ((r.x2 - 74).to_i64() << 8), cy, ((r.x2 - 64).to_i64() << 8), cy, 150, cc, clip)
+            // Maximize (□)
+            aa_stroke_rrect(mut fb, rect_new(r.x2 - 50, r.y1 + 10, r.x2 - 40, r.y1 + 20), 1, cc, clip)
+            // Close (×)
+            aa_fb_line_q8(mut fb, ((r.x2 - 26).to_i64() << 8), ((r.y1 + 10).to_i64() << 8), ((r.x2 - 16).to_i64() << 8), ((r.y1 + 20).to_i64() << 8), 150, cc, clip)
+            aa_fb_line_q8(mut fb, ((r.x2 - 16).to_i64() << 8), ((r.y1 + 10).to_i64() << 8), ((r.x2 - 26).to_i64() << 8), ((r.y1 + 20).to_i64() << 8), 150, cc, clip)
+        }
+    }
+}
+
+fn ui_content_rect(r: Rect, t: UiTheme) -> Rect {
+    if t.chrome == CHROME_BEOS_TAB { rect_new(r.x1 + 4, r.y1 + 30, r.x2 - 4, r.y2 - 4) }
+    else { rect_new(r.x1 + 3, r.y1 + 33, r.x2 - 3, r.y2 - 3) }
+}
+
+fn ui_button(mut fb: Framebuffer, r: Rect, label: [u8], primary: bool, t: UiTheme, clip: Rect) {
+    let top = if primary { t.accent }
+        else if t.dark { c_mix(t.panel, c_hex(0xffffff), 12) } else { c_hex(0xfbfcfd) }
+    let bot = if primary { t.accent_bot }
+        else if t.dark { c_mix(t.panel, c_hex(0x000000), 12) } else { c_hex(0xdce1e8) }
+    let bdr = if primary { c_mix(t.accent, c_hex(0x0b1a3d), 42) } else { t.border }
+    let fg = if primary { t.accent_fg } else { t.ink }
+    aa_fill_rrect(mut fb, r, 4, bot, clip)
+    aa_fill_grad_v(mut fb, rect_new(r.x1 + 1, r.y1 + 1, r.x2 - 1, r.y2 - 1), clip, top, bot)
+    aa_stroke_rrect(mut fb, r, 4, bdr, clip)
+    let lw = aa_text_width(label, 12)
+    let lx = r.x1 + (r.x2 - r.x1 - lw) / 2
+    let ly = r.y1 + (r.y2 - r.y1 - 12) / 2 - 1
+    aa_draw_text(mut fb, lx, ly, label, 12, primary, fg, clip)
+}
+
+fn ui_search_box(mut fb: Framebuffer, r: Rect, placeholder: [u8], t: UiTheme, clip: Rect) {
+    aa_fill_rrect(mut fb, r, 4, t.surface, clip)
+    aa_stroke_rrect(mut fb, r, 4, t.border, clip)
+    draw_icon16(mut fb, r.x1 + 6, r.y1 + (r.y2 - r.y1 - 16) / 2, IC_SEARCH, clip)
+    aa_draw_text(mut fb, r.x1 + 26, r.y1 + (r.y2 - r.y1 - 12) / 2 - 1, placeholder, 12, false, t.muted, clip)
+}
+
+fn ui_scrollbar(mut fb: Framebuffer, x1: i32, y1: i32, y2: i32, frac_pct: u64, off_pct: u64, t: UiTheme, clip: Rect) {
+    if y2 - y1 < 28 { return }
+    let w = 14
+    let trk = if t.dark { t.surface } else { c_hex(0xe4e8ee) }
+    let btn = if t.dark { c_mix(t.panel, c_hex(0xffffff), 10) } else { c_hex(0xdfe4ec) }
+    fb_fill_rect(mut fb, rect_new(x1, y1, x1 + w, y2), clip, trk)
+    aa_stroke_rrect(mut fb, rect_new(x1, y1, x1 + w, y2), 0, t.border, clip)
+    // Up & Down arrow cap buttons!
+    fb_fill_rect(mut fb, rect_new(x1 + 1, y1 + 1, x1 + w - 1, y1 + 13), clip, btn)
+    fb_fill_rect(mut fb, rect_new(x1 + 1, y2 - 13, x1 + w - 1, y2 - 1), clip, btn)
+    let tri_up: [u8; 1] = [136]; let tri_dn: [u8; 1] = [137]
+    aa_draw_text(mut fb, x1 + 4, y1 + 1, tri_up, 9, false, t.muted, clip)
+    aa_draw_text(mut fb, x1 + 4, y2 - 12, tri_dn, 9, false, t.muted, clip)
+    // Proportional thumb with 3 crisp horizontal grip lines!
+    let inner = (y2 - y1 - 28).to_u64()
+    let th0 = compute_scrollbar_thumb_len(inner, frac_pct, 100, 24)
+    let th = if th0 > inner { inner } else { th0 }
+    let toff = compute_scrollbar_thumb_offset(inner - th, off_pct, 100)
+    let ty1 = y1 + 14 + toff.to_i32()
+    let ty2 = ty1 + th.to_i32()
+    aa_fill_grad_v(mut fb, rect_new(x1 + 2, ty1, x1 + w - 2, ty2), clip,
+        c_mix(btn, c_hex(0xffffff), if t.dark { 18 } else { 55 }), c_mix(btn, c_hex(0x000000), 14))
+    aa_stroke_rrect(mut fb, rect_new(x1 + 1, ty1, x1 + w - 1, ty2), 2, t.border, clip)
+    if th >= 10 {
+        let my = (ty1 + ty2) / 2
+        for d: i32 in 0..3 {
+            fb_fill_rect(mut fb, rect_new(x1 + 4, my - 3 + d * 3, x1 + w - 4, my - 2 + d * 3), clip, t.muted)
+        }
+    }
+}
+
+fn ui_statusbar(mut fb: Framebuffer, r: Rect, left: [u8], right: [u8], t: UiTheme, clip: Rect) {
+    fb_fill_rect(mut fb, rect_new(r.x1, r.y1, r.x2, r.y1 + 1), clip, t.border)
+    fb_fill_rect(mut fb, rect_new(r.x1, r.y1 + 1, r.x2, r.y2), clip, t.panel_alt)
+    aa_draw_text(mut fb, r.x1 + 12, r.y1 + 6, left, 11, false, t.muted, clip)
+    let rw = aa_text_width(right, 11)
+    let rx = r.x2 - rw - 24
+    aa_fill_circle_q8(mut fb, ((rx - 10).to_i64() << 8) + 128, ((r.y1 + 12).to_i64() << 8) + 128, 3 * 256 + 64, t.ok, clip)
+    aa_draw_text(mut fb, rx, r.y1 + 6, right, 11, false, t.muted, clip)
+    // Diagonal corner resize grip!
+    for i: i32 in 0..3 {
+        let off = 5 + i * 4
+        aa_fb_line_q8(mut fb, ((r.x2 - off).to_i64() << 8), ((r.y2 - 2).to_i64() << 8), ((r.x2 - 2).to_i64() << 8), ((r.y2 - off).to_i64() << 8), 110, t.border, clip)
+    }
+}
+
+fn ui_progress_bar(mut fb: Framebuffer, r: Rect, pct0: i32, fill: Rgba, t: UiTheme, clip: Rect) {
+    let pct = if pct0 < 0 { 0 } else if pct0 > 100 { 100 } else { pct0 }
+    aa_fill_rrect(mut fb, r, 3, t.surface, clip)
+    let fw = ((r.x2 - r.x1 - 2) * pct) / 100
+    if fw > 2 {
+        aa_fill_grad_v(mut fb, rect_new(r.x1 + 1, r.y1 + 1, r.x1 + 1 + fw, r.y2 - 1), clip,
+            c_mix(fill, c_hex(0xffffff), 28), fill)
+    }
+    aa_stroke_rrect(mut fb, r, 3, t.border, clip)
+}
+
+fn ui_menubar_items(mut fb: Framebuffer, r: Rect, a: [u8], b: [u8], c: [u8], d: [u8], e: [u8], t: UiTheme, clip: Rect) {
+    fb_fill_rect(mut fb, rect_new(r.x1, r.y1, r.x2, r.y2 - 1), clip, t.panel_alt)
+    fb_fill_rect(mut fb, rect_new(r.x1, r.y2 - 1, r.x2, r.y2), clip, t.border)
+    let cx = r.x1 + 14
+    if a.len > 0 { aa_draw_text(mut fb, cx, r.y1 + 7, a, 12, false, t.ink, clip); cx += aa_text_width(a, 12) + 20 }
+    if b.len > 0 { aa_draw_text(mut fb, cx, r.y1 + 7, b, 12, false, t.ink, clip); cx += aa_text_width(b, 12) + 20 }
+    if c.len > 0 { aa_draw_text(mut fb, cx, r.y1 + 7, c, 12, false, t.ink, clip); cx += aa_text_width(c, 12) + 20 }
+    if d.len > 0 { aa_draw_text(mut fb, cx, r.y1 + 7, d, 12, false, t.ink, clip); cx += aa_text_width(d, 12) + 20 }
+    if e.len > 0 { aa_draw_text(mut fb, cx, r.y1 + 7, e, 12, false, t.ink, clip) }
+}
+
+fn ui_sidebar_row(mut fb: Framebuffer, x: i32, y: i32, w: i32, icon: u8, label: [u8], badge: [u8], sel: bool, t: UiTheme, clip: Rect) {
+    if sel {
+        aa_fill_rrect(mut fb, rect_new(x + 4, y, x + w - 4, y + 24), 4, t.sel_bg, clip)
+        aa_stroke_rrect(mut fb, rect_new(x + 4, y, x + w - 4, y + 24), 4, c_mix(t.accent, t.sel_bg, 65), clip)
+    }
+    draw_icon16(mut fb, x + 10, y + 4, icon, clip)
+    aa_draw_text(mut fb, x + 31, y + 6, label, 12, sel, if sel { t.sel_fg } else { t.ink }, clip)
+    if badge.len > 0 {
+        let bw = aa_text_width(badge, 11)
+        aa_draw_text(mut fb, x + w - bw - 12, y + 7, badge, 11, sel, if sel { t.sel_fg } else { t.muted }, clip)
+    }
+}
+
+fn ui_segmented3(mut fb: Framebuffer, r: Rect, a: [u8], b: [u8], c: [u8], active_idx: u8, t: UiTheme, clip: Rect) {
+    let seg_w = (r.x2 - r.x1) / 3
+    for i: i32 in 0..3 {
+        let sx1 = r.x1 + i * seg_w
+        let sx2 = if i == 2 { r.x2 } else { r.x1 + (i + 1) * seg_w }
+        let sr = rect_new(sx1, r.y1, sx2, r.y2)
+        let is_act = i.to_u8() == active_idx
+        let top = if is_act { t.accent } else { t.panel_alt }
+        let bot = if is_act { t.accent_bot } else { t.panel }
+        aa_fill_grad_v(mut fb, sr, clip, top, bot)
+        aa_stroke_rrect(mut fb, sr, 2, if is_act { t.accent } else { t.border }, clip)
+        let lbl = if i == 0 { a } else if i == 1 { b } else { c }
+        let lw = aa_text_width(lbl, 12)
+        aa_draw_text(mut fb, sr.x1 + (sx2 - sx1 - lw) / 2, sr.y1 + 6, lbl, 12, is_act, if is_act { t.accent_fg } else { t.ink }, clip)
+    }
+}
+
+// ---------- App Panels (Tracker, Preferences, Olo Doctor, Terminal, MediaPlayer, Deskbar) ----------
+
+fn draw_app_tracker(mut fb: Framebuffer, r: Rect, t: UiTheme, active: bool, is_data: bool, clip: Rect) {
+    ui_window(mut fb, r, b"Tracker", IC_FOLDER, t, active, clip)
+    let c = ui_content_rect(r, t)
+    ui_menubar_items(mut fb, rect_new(c.x1, c.y1, c.x2, c.y1 + 26), b"Refresh", b"Clear Query", b"View Mode", b"Quick Look", b"Sidebar", t, clip)
+    let sb = rect_new(c.x1 + 8, c.y1 + 34, c.x1 + 158, c.y2 - 32)
+    aa_fill_rrect(mut fb, sb, 4, t.panel_alt, clip)
+    aa_stroke_rrect(mut fb, sb, 4, t.border, clip)
+    aa_draw_text(mut fb, sb.x1 + 10, sb.y1 + 8, b"PLACES", 11, true, t.muted, clip)
+    let col_btn: [u8; 1] = [130]
+    aa_fill_rrect(mut fb, rect_new(sb.x2 - 22, sb.y1 + 5, sb.x2 - 5, sb.y1 + 21), 2, t.panel, clip)
+    aa_stroke_rrect(mut fb, rect_new(sb.x2 - 22, sb.y1 + 5, sb.x2 - 5, sb.y1 + 21), 2, t.border, clip)
+    aa_draw_text(mut fb, sb.x2 - 18, sb.y1 + 7, col_btn, 10, false, t.ink, clip)
+    ui_sidebar_row(mut fb, sb.x1, sb.y1 + 26, 150, IC_FOLDER, b"Workspace", b"", !is_data, t, clip)
+    ui_sidebar_row(mut fb, sb.x1, sb.y1 + 52, 150, IC_FOLDER, b"Data", b"EXT4", is_data, t, clip)
+    ui_sidebar_row(mut fb, sb.x1, sb.y1 + 78, 150, IC_DOC, b"Tmp /tmp", b"", false, t, clip)
+    ui_sidebar_row(mut fb, sb.x1, sb.y1 + 104, 150, IC_DOC, b"Root /", b"", false, t, clip)
+    aa_draw_text(mut fb, sb.x1 + 10, sb.y1 + 136, b"BFS QUERY", 11, true, t.muted, clip)
+    ui_sidebar_row(mut fb, sb.x1, sb.y1 + 154, 150, IC_PREFS, b"All Items", if is_data { b" 4" } else { b"18" }, is_data, t, clip)
+    ui_sidebar_row(mut fb, sb.x1, sb.y1 + 180, 150, IC_DOC, b"Blood .blood", b"40", false, t, clip)
+    ui_sidebar_row(mut fb, sb.x1, sb.y1 + 206, 150, IC_DOCTOR, b"Xattrs", if is_data { b"1" } else { b"0" }, false, t, clip)
+    ui_sidebar_row(mut fb, sb.x1, sb.y1 + 232, 150, IC_AUDIO, b"Audio", b"PCM", false, t, clip)
+    // Main pane: search bar + segmented List/Icons/Columns + file table + scrollbar.
+    let mx1 = sb.x2 + 12
+    let mx2 = c.x2 - 10
+    ui_search_box(mut fb, rect_new(mx1, sb.y1 + 4, mx2 - 126, sb.y1 + 30), b"Find...", t, clip)
+    ui_button(mut fb, rect_new(mx2 - 118, sb.y1 + 4, mx2 - 64, sb.y1 + 30), b"Up", false, t, clip)
+    ui_button(mut fb, rect_new(mx2 - 58, sb.y1 + 4, mx2, sb.y1 + 30), b"Refresh", false, t, clip)
+    ui_segmented3(mut fb, rect_new(mx1, sb.y1 + 38, mx2, sb.y1 + 64), b"List", b"Icons", b"Columns", 0, t, clip)
+    let lst = rect_new(mx1, sb.y1 + 72, mx2, sb.y2)
+    aa_fill_rrect(mut fb, lst, 3, t.surface, clip)
+    aa_stroke_rrect(mut fb, lst, 3, t.border, clip)
+    let tri_r: [u8; 1] = [135]
+    if is_data {
+        let rows: [[u8; 16]; 4] = [b"lost+found      ", b"workspace       ", b"bfs-wal.jnl     ", b"track-stereo.wav"]
+        let sizes: [[u8; 6]; 4] = [b"   dir", b"   dir", b"  24 B", b"1964 B"]
+        for i: u64 in 0..4 {
+            let ry = lst.y1 + 6 + i.to_i32() * 26
+            if i == 0 { fb_fill_rect(mut fb, rect_new(lst.x1 + 2, ry, lst.x2 - 16, ry + 24), clip, t.sel_bg) }
+            draw_icon16(mut fb, lst.x1 + 8, ry + 4, if i < 2 { IC_FOLDER } else if i == 3 { IC_AUDIO } else { IC_DOC }, clip)
+            aa_draw_text(mut fb, lst.x1 + 30, ry + 6, rows[i], 12, i == 0, if i == 0 { t.sel_fg } else { t.ink }, clip)
+            aa_draw_text(mut fb, lst.x2 - 66, ry + 6, sizes[i], 11, false, t.muted, clip)
+        }
+    } else {
+        let rows: [[u8; 8]; 7] = [b"bin     ", b"dev     ", b"etc     ", b"home    ", b"lib     ", b"media   ", b"opt     "]
+        for i: u64 in 0..7 {
+            let ry = lst.y1 + 6 + i.to_i32() * 26
+            if i == 0 { fb_fill_rect(mut fb, rect_new(lst.x1 + 2, ry, lst.x2 - 16, ry + 24), clip, t.sel_bg) }
+            draw_icon16(mut fb, lst.x1 + 8, ry + 4, IC_FOLDER, clip)
+            aa_draw_text(mut fb, lst.x1 + 30, ry + 6, rows[i], 12, i == 0, if i == 0 { t.sel_fg } else { t.ink }, clip)
+            aa_draw_text(mut fb, lst.x2 - 30, ry + 7, tri_r, 10, false, t.muted, clip)
+        }
+    }
+    ui_scrollbar(mut fb, lst.x2 - 15, lst.y1 + 1, lst.y2 - 1, 52, 0, t, clip)
+    ui_statusbar(mut fb, rect_new(c.x1, c.y2 - 24, c.x2, c.y2),
+        if is_data { b"/data \x80 4 items" } else { b". \x80 18 items   " },
+        if is_data { b"4 idx \x81 1 xattr \x81 BFS live" } else { b"18 indexed \x81 BFS live     " }, t, clip)
+}
+
+fn draw_app_prefs(mut fb: Framebuffer, r: Rect, t: UiTheme, clip: Rect) {
+    ui_window(mut fb, r, b"Preferences", IC_PREFS, t, false, clip)
+    let c = ui_content_rect(r, t)
+    ui_menubar_items(mut fb, rect_new(c.x1, c.y1, c.x2, c.y1 + 26), b"Themes", b"Deskbar", b"Screen Saver", b"Defaults", b"", t, clip)
+    let sb = rect_new(c.x1 + 8, c.y1 + 34, c.x1 + 150, c.y2 - 32)
+    aa_fill_rrect(mut fb, sb, 4, t.panel_alt, clip)
+    aa_stroke_rrect(mut fb, sb, 4, t.border, clip)
+    aa_draw_text(mut fb, sb.x1 + 10, sb.y1 + 8, b"APPEARANCE", 11, true, t.muted, clip)
+    ui_sidebar_row(mut fb, sb.x1, sb.y1 + 26, 142, IC_PREFS, b"Themes", b"15", true, t, clip)
+    ui_sidebar_row(mut fb, sb.x1, sb.y1 + 52, 142, IC_FOLDER, b"Icon Packs", b"6", false, t, clip)
+    aa_draw_text(mut fb, sb.x1 + 10, sb.y1 + 88, b"DESKTOP", 11, true, t.muted, clip)
+    ui_sidebar_row(mut fb, sb.x1, sb.y1 + 106, 142, IC_CPU, b"Deskbar", b"6", false, t, clip)
+    ui_sidebar_row(mut fb, sb.x1, sb.y1 + 132, 142, IC_ORB, b"Saver", b"3", false, t, clip)
+    let lx1 = sb.x2 + 12
+    let lx2 = c.x2 - 10
+    let lst = rect_new(lx1, sb.y1 + 4, lx2, sb.y2 - 38)
+    aa_fill_rrect(mut fb, lst, 3, t.surface, clip)
+    aa_stroke_rrect(mut fb, lst, 3, t.border, clip)
+    for i: u8 in 0..9 {
+        let ry = lst.y1 + 5 + i.to_i32() * 23
+        let is_cur = i == t.id
+        if is_cur { fb_fill_rect(mut fb, rect_new(lst.x1 + 2, ry, lst.x2 - 16, ry + 21), clip, t.sel_bg) }
+        aa_draw_text(mut fb, lst.x1 + 10, ry + 5, ui_theme_name(i), 12, is_cur, if is_cur { t.sel_fg } else { t.ink }, clip)
+    }
+    ui_scrollbar(mut fb, lst.x2 - 15, lst.y1 + 1, lst.y2 - 1, 60, 0, t, clip)
+    let by = sb.y2 - 30
+    let bw = (lx2 - lx1 - 12) / 4
+    ui_button(mut fb, rect_new(lx1, by, lx1 + bw, by + 28), b"Light", !t.dark, t, clip)
+    ui_button(mut fb, rect_new(lx1 + bw + 4, by, lx1 + bw * 2 + 4, by + 28), b"Dark", t.dark, t, clip)
+    ui_button(mut fb, rect_new(lx1 + bw * 2 + 8, by, lx1 + bw * 3 + 8, by + 28), b"Icons", false, t, clip)
+    ui_button(mut fb, rect_new(lx1 + bw * 3 + 12, by, lx2, by + 28), b"Apply", true, t, clip)
+    let st_left = if t.id == 9 { b"tokyo-night \x81 Dark" }
+        else if t.id == 4 { b"aqua \x81 Light      " }
+        else { b"classic \x81 Light   " }
+    ui_statusbar(mut fb, rect_new(c.x1, c.y2 - 24, c.x2, c.y2), st_left, b"Icons: beos-r5", t, clip)
+}
+
+fn draw_app_doctor(mut fb: Framebuffer, r: Rect, t: UiTheme, clip: Rect) {
+    ui_window(mut fb, r, b"Olo Doctor", IC_DOCTOR, t, false, clip)
+    let c = ui_content_rect(r, t)
+    ui_menubar_items(mut fb, rect_new(c.x1, c.y1, c.x2, c.y1 + 26), b"Re-Audit", b"Restart Services", b"", b"", b"", t, clip)
+    draw_icon16(mut fb, c.x1 + 14, c.y1 + 38, IC_DOCTOR, clip)
+    aa_draw_text(mut fb, c.x1 + 38, c.y1 + 40, b"0 critical, 0 problems \x80 40 gates healthy.", 13, true, t.ink, clip)
+    let lst = rect_new(c.x1 + 12, c.y1 + 66, c.x2 - 12, c.y2 - 68)
+    aa_fill_rrect(mut fb, lst, 3, t.surface, clip)
+    aa_stroke_rrect(mut fb, lst, 3, t.border, clip)
+    let lines: [[u8; 34]; 6] = [
+        b"DRM Atomic KMS - Dual-CRTC 0B     ",
+        b"seccomp-bpf 4-Tier - getpid SIGSYS",
+        b"Pure PQC: ML-KEM-768 + ML-DSA-65  ",
+        b"GPOS Kerning (Arial.ttf 4/4 exact)",
+        b"RFC 1951 BTYPE=10 zlib compressor ",
+        b"ALSA Stereo PCM + FM/KS/SVF/Reverb",
+    ]
+    for i: u64 in 0..6 {
+        let ry = lst.y1 + 6 + i.to_i32() * 25
+        if i == 0 { fb_fill_rect(mut fb, rect_new(lst.x1 + 2, ry, lst.x2 - 16, ry + 23), clip, t.sel_bg) }
+        aa_fill_rrect(mut fb, rect_new(lst.x1 + 8, ry + 3, lst.x1 + 34, ry + 19), 3, t.ok, clip)
+        let ok_fg = ensure_contrast(c_hex(0x0f1a2c), t.ok, CONTRAST_AA_TEXT_X100)
+        aa_draw_text(mut fb, lst.x1 + 12, ry + 5, b"OK", 11, true, ok_fg, clip)
+        aa_draw_text(mut fb, lst.x1 + 42, ry + 6, lines[i], 12, i == 0, if i == 0 { t.sel_fg } else { t.ink }, clip)
+    }
+    ui_scrollbar(mut fb, lst.x2 - 15, lst.y1 + 1, lst.y2 - 1, 75, 0, t, clip)
+    let by = c.y2 - 60
+    let mid = c.x1 + (c.x2 - c.x1) / 2
+    ui_button(mut fb, rect_new(c.x1 + 12, by, mid - 6, by + 28), b"Check Again", false, t, clip)
+    ui_button(mut fb, rect_new(mid + 6, by, c.x2 - 12, by + 28), b"One-Click Optimize", true, t, clip)
+    ui_statusbar(mut fb, rect_new(c.x1, c.y2 - 24, c.x2, c.y2), b"45 gates verified (114/114 negative)", b"0 optimizations", t, clip)
+}
+
+fn draw_app_terminal(mut fb: Framebuffer, r: Rect, t: UiTheme, clip: Rect) {
+    ui_window(mut fb, r, b"Terminal", IC_TERM, t, false, clip)
+    let c = ui_content_rect(r, t)
+    ui_menubar_items(mut fb, rect_new(c.x1, c.y1, c.x2, c.y1 + 26), b"Clear", b"New Tab", b"", b"", b"", t, clip)
+    // Colored badge + Shell/Agent tabs (joined seamlessly into terminal output!).
+    aa_fill_rrect(mut fb, rect_new(c.x1 + 12, c.y1 + 34, c.x1 + 78, c.y1 + 56), 3, c_hex(0xb83828), clip)
+    aa_draw_text(mut fb, c.x1 + 20, c.y1 + 39, b"RBOXB", 12, true, c_hex(0xffffff), clip)
+    aa_fill_rrect(mut fb, rect_new(c.x1 + 84, c.y1 + 34, c.x1 + 178, c.y1 + 60), 3, t.term_bg, clip)
+    aa_stroke_rrect(mut fb, rect_new(c.x1 + 84, c.y1 + 34, c.x1 + 178, c.y1 + 60), 3, t.tab_top, clip)
+    aa_draw_text(mut fb, c.x1 + 94, c.y1 + 39, b"Shell [Blue]", 12, true, t.ink, clip)
+    aa_fill_rrect(mut fb, rect_new(c.x1 + 184, c.y1 + 34, c.x1 + 278, c.y1 + 56), 3, t.panel_alt, clip)
+    aa_stroke_rrect(mut fb, rect_new(c.x1 + 184, c.y1 + 34, c.x1 + 278, c.y1 + 56), 3, t.border, clip)
+    aa_draw_text(mut fb, c.x1 + 194, c.y1 + 39, b"Agent [Gold]", 12, false, t.muted, clip)
+    // Terminal output surface.
+    let term = rect_new(c.x1 + 12, c.y1 + 58, c.x2 - 12, c.y2 - 68)
+    aa_fill_rrect(mut fb, term, 2, t.term_bg, clip)
+    aa_stroke_rrect(mut fb, term, 2, t.border, clip)
+    fb_fill_rect(mut fb, rect_new(c.x1 + 86, c.y1 + 57, c.x1 + 176, c.y1 + 61), clip, t.term_bg)
+    aa_draw_text(mut fb, term.x1 + 10, term.y1 + 10, b"rboxb-desktop VT500 Terminal (WCAG 7:1)", 12, false, t.term_fg, clip)
+    aa_draw_text(mut fb, term.x1 + 10, term.y1 + 28, b"$ rbd-core", 12, false, t.ok, clip)
+    aa_draw_text(mut fb, term.x1 + 10, term.y1 + 46, b"FULL verified (40 gates) - 0 floats - 0 .Fs", 12, false, t.term_fg, clip)
+    aa_draw_text(mut fb, term.x1 + 10, term.y1 + 66, b"$ ", 12, true, t.accent, clip)
+    fb_fill_rect(mut fb, rect_new(term.x1 + 24, term.y1 + 66, term.x1 + 31, term.y1 + 80), clip, t.accent)
+    ui_scrollbar(mut fb, term.x2 - 15, term.y1 + 1, term.y2 - 1, 80, 20, t, clip)
+    // Command input bar + Run + Lock buttons.
+    let iy = c.y2 - 60
+    aa_fill_rrect(mut fb, rect_new(c.x1 + 12, iy, c.x2 - 164, iy + 28), 3, t.surface, clip)
+    aa_stroke_rrect(mut fb, rect_new(c.x1 + 12, iy, c.x2 - 164, iy + 28), 3, t.border, clip)
+    ui_button(mut fb, rect_new(c.x2 - 156, iy, c.x2 - 84, iy + 28), b"Run", true, t, clip)
+    ui_button(mut fb, rect_new(c.x2 - 78, iy, c.x2 - 12, iy + 28), b"Lock", false, t, clip)
+    ui_statusbar(mut fb, rect_new(c.x1, c.y2 - 24, c.x2, c.y2), b"4 lines  Tab 1/2", b"VT500  /dev/pts/0 80x24", t, clip)
+}
+
+fn draw_app_mediaplayer(mut fb: Framebuffer, r: Rect, t: UiTheme, clip: Rect) {
+    ui_window(mut fb, r, b"MediaPlayer", IC_MEDIA, t, true, clip)
+    let c = ui_content_rect(r, t)
+    ui_menubar_items(mut fb, rect_new(c.x1, c.y1, c.x2, c.y1 + 26), b"Pause", b"Next Track", b"Cycle SVF", b"Rev:On", b"Export WAV", t, clip)
+    // Spectrum Analyzer + Dual-Trace Oscilloscope black panel!
+    let scope = rect_new(c.x1 + 12, c.y1 + 34, c.x2 - 12, c.y1 + 150)
+    aa_fill_rrect(mut fb, scope, 4, c_hex(0x0d121d), clip)
+    aa_stroke_rrect(mut fb, scope, 4, t.border, clip)
+    // Faint scope gridlines!
+    for gy: i32 in 1..4 {
+        fb_fill_rect(mut fb, rect_new(scope.x1 + 2, scope.y1 + gy * 29, scope.x2 - 2, scope.y1 + gy * 29 + 1), clip, c_hex(0x1a2438))
+    }
+    // 14-band 3-tier segmented LED equalizer (green -> yellow -> red peak cap!).
+    let heights: [i32; 14] = [3, 6, 4, 11, 9, 10, 7, 5, 3, 6, 4, 8, 5, 7]
+    for b: u64 in 0..14 {
+        let bx = scope.x1 + 14 + b.to_i32() * 14
+        let h_segs = heights[b]
+        for s: i32 in 0..h_segs {
+            let sy = scope.y2 - 12 - s * 7
+            let col = if s >= 10 { c_hex(0xf7768e) } else if s >= 7 { c_hex(0xf4bf4f) } else { c_hex(0x3ad179) }
+            fb_fill_rect(mut fb, rect_new(bx, sy, bx + 9, sy + 5), clip, col)
+        }
+        // Crisp floating white peak cap!
+        let py = scope.y2 - 12 - (h_segs + 1) * 7
+        if py > scope.y1 + 4 { fb_fill_rect(mut fb, rect_new(bx, py, bx + 9, py + 2), clip, c_hex(0xeef6ff)) }
+    }
+    // Smooth dual-trace Lissajous/phase wave on the right half (driven by real MinskyOsc!).
+    let o1 = MinskyOsc { x: 16384, y: 0, eps_q15: 6200 }
+    let o2 = MinskyOsc { x: 0, y: 16384, eps_q15: 9100 }
+    let px_prev = scope.x1 + 226
+    let py1_prev = scope.y1 + 58
+    let py2_prev = scope.y1 + 58
+    for i: i32 in 0..46 {
+        let s1 = minsky_next(mut o1).to_i32()
+        let s2 = minsky_next(mut o2).to_i32()
+        let nx = scope.x1 + 226 + i * 5
+        let ny1 = scope.y1 + 58 - (s1 * 34) / 32768
+        let ny2 = scope.y1 + 58 - (s2 * 30) / 32768
+        if i > 0 && nx < scope.x2 - 8 {
+            aa_fb_line_q8(mut fb, (px_prev.to_i64() << 8), (py1_prev.to_i64() << 8), (nx.to_i64() << 8), (ny1.to_i64() << 8), 180, c_hex(0x4be37d), clip)
+            aa_fb_line_q8(mut fb, (px_prev.to_i64() << 8), (py2_prev.to_i64() << 8), (nx.to_i64() << 8), (ny2.to_i64() << 8), 180, c_hex(0x7aa2f7), clip)
+        }
+        px_prev = nx; py1_prev = ny1; py2_prev = ny2
+    }
+    // L / R stereo VU bars (labels cleanly beside meters — zero text crossing bar edge!).
+    let vy = scope.y2 + 8
+    let vmid = c.x1 + (c.x2 - c.x1) / 2
+    aa_draw_text(mut fb, c.x1 + 14, vy + 4, b"L 28%", 11, true, t.ink, clip)
+    ui_progress_bar(mut fb, rect_new(c.x1 + 58, vy + 5, vmid - 58, vy + 15), 28, t.ok, t, clip)
+    aa_draw_text(mut fb, vmid - 52, vy + 4, b"Vol 85%", 11, false, t.muted, clip)
+    aa_draw_text(mut fb, vmid + 8, vy + 4, b"R 34%", 11, true, t.ink, clip)
+    ui_progress_bar(mut fb, rect_new(vmid + 52, vy + 5, c.x2 - 52, vy + 15), 34, t.accent, t, clip)
+    aa_draw_text(mut fb, c.x2 - 44, vy + 4, b"00:12", 11, false, t.muted, clip)
+    // Tracklist!
+    let tl = rect_new(c.x1 + 12, vy + 28, c.x2 - 12, c.y2 - 68)
+    aa_fill_rrect(mut fb, tl, 3, t.surface, clip)
+    aa_stroke_rrect(mut fb, tl, 3, t.border, clip)
+    let trks: [[u8; 42]; 3] = [
+        b"01. BeOS R5 Startup Chord (Minsky 4-Voice)",
+        b"02. Orbital Aurora Pad (Chamberlin SVF)   ",
+        b"03. Minsky Quadrature Bell (Ring-Mod)     ",
+    ]
+    for i: u64 in 0..3 {
+        let ry = tl.y1 + 4 + i.to_i32() * 23
+        if i == 0 { fb_fill_rect(mut fb, rect_new(tl.x1 + 2, ry, tl.x2 - 16, ry + 21), clip, t.sel_bg) }
+        aa_draw_text(mut fb, tl.x1 + 10, ry + 5, trks[i], 11, i == 0, if i == 0 { t.sel_fg } else { t.ink }, clip)
+    }
+    ui_scrollbar(mut fb, tl.x2 - 15, tl.y1 + 1, tl.y2 - 1, 70, 0, t, clip)
+    // Transport buttons!
+    let ty = c.y2 - 60
+    ui_button(mut fb, rect_new(c.x1 + 12, ty, c.x1 + 78, ty + 28), b"Pause", true, t, clip)
+    ui_button(mut fb, rect_new(c.x1 + 84, ty, c.x1 + 138, ty + 28), b"Prev", false, t, clip)
+    ui_button(mut fb, rect_new(c.x1 + 144, ty, c.x1 + 198, ty + 28), b"Next", false, t, clip)
+    ui_button(mut fb, rect_new(c.x1 + 204, ty, c.x1 + 318, ty + 28), b"SVF: Low-Pass", false, t, clip)
+    ui_button(mut fb, rect_new(c.x1 + 324, ty, c.x1 + 392, ty + 28), b"Rev:On", false, t, clip)
+    ui_button(mut fb, rect_new(c.x1 + 398, ty, c.x2 - 12, ty + 28), b"Vol+", false, t, clip)
+    ui_statusbar(mut fb, rect_new(c.x1, c.y2 - 24, c.x2, c.y2), b"ALSA pcmC0D0p  48000Hz", b"Stereo  Vol 85%  LP", t, clip)
+}
+
+fn draw_deskbar(mut fb: Framebuffer, t: UiTheme, clip: Rect) {
+    let r = rect_new(1108, 12, 1268, 356)
+    aa_draw_shadow(mut fb, r, 6, 10, if t.dark { 120 } else { 68 }, 4, clip)
+    aa_fill_rrect(mut fb, r, 6, t.panel, clip)
+    aa_stroke_rrect(mut fb, r, 6, t.border, clip)
+    // Glossy Olo/BeOS Orb Logo header!
+    draw_olo_orb(mut fb, r.x1 + 80, r.y1 + 19, 10, clip)
+    fb_fill_rect(mut fb, rect_new(r.x1 + 1, r.y1 + 38, r.x2 - 1, r.y1 + 39), clip, t.border)
+    // Date / Clock + tray icons!
+    aa_draw_text(mut fb, r.x1 + 10, r.y1 + 46, b"Thu Dec 24", 11, false, t.muted, clip)
+    aa_draw_text(mut fb, r.x2 - 44, r.y1 + 46, b"13:45", 11, true, t.ink, clip)
+    draw_icon16(mut fb, r.x1 + 14, r.y1 + 66, IC_NET, clip)
+    draw_icon16(mut fb, r.x1 + 46, r.y1 + 66, IC_BATTERY, clip)
+    draw_icon16(mut fb, r.x1 + 78, r.y1 + 66, IC_MAIL, clip)
+    draw_icon16(mut fb, r.x1 + 110, r.y1 + 66, IC_AUDIO, clip)
+    draw_icon16(mut fb, r.x1 + 136, r.y1 + 66, IC_DOCTOR, clip)
+    fb_fill_rect(mut fb, rect_new(r.x1 + 8, r.y1 + 89, r.x2 - 8, r.y1 + 90), clip, t.border)
+    // Live CPU / Network / Memory bars!
+    aa_draw_text(mut fb, r.x1 + 10, r.y1 + 98, b"CPU", 11, true, t.ink, clip)
+    aa_draw_text(mut fb, r.x2 - 36, r.y1 + 98, b"23%", 11, false, t.muted, clip)
+    ui_progress_bar(mut fb, rect_new(r.x1 + 10, r.y1 + 114, r.x2 - 10, r.y1 + 124), 23, t.ok, t, clip)
+    aa_draw_text(mut fb, r.x1 + 10, r.y1 + 132, b"Network", 11, true, t.ink, clip)
+    aa_draw_text(mut fb, r.x2 - 58, r.y1 + 132, b"18M 4M", 11, false, t.muted, clip)
+    ui_progress_bar(mut fb, rect_new(r.x1 + 10, r.y1 + 148, r.x2 - 10, r.y1 + 158), 46, t.accent, t, clip)
+    aa_draw_text(mut fb, r.x1 + 10, r.y1 + 166, b"Memory", 11, true, t.ink, clip)
+    aa_draw_text(mut fb, r.x2 - 36, r.y1 + 166, b"40%", 11, false, t.muted, clip)
+    ui_progress_bar(mut fb, rect_new(r.x1 + 10, r.y1 + 182, r.x2 - 10, r.y1 + 192), 40, t.warn, t, clip)
+    // Workspace switcher (W1 W2 W3).
+    aa_draw_text(mut fb, r.x1 + 10, r.y1 + 202, b"WS", 11, true, t.ink, clip)
+    for w: i32 in 0..3 {
+        let wr = rect_new(r.x1 + 86 + w * 22, r.y1 + 199, r.x1 + 105 + w * 22, r.y1 + 218)
+        let is_w = w == 0
+        aa_fill_rrect(mut fb, wr, 3, if is_w { t.accent } else { t.panel_alt }, clip)
+        aa_stroke_rrect(mut fb, wr, 3, if is_w { t.accent } else { t.border }, clip)
+        aa_draw_text(mut fb, wr.x1 + 3, wr.y1 + 4, if w == 0 { b"W1" } else if w == 1 { b"W2" } else { b"W3" }, 10, is_w, if is_w { t.accent_fg } else { t.ink }, clip)
+    }
+    fb_fill_rect(mut fb, rect_new(r.x1 + 8, r.y1 + 225, r.x2 - 8, r.y1 + 226), clip, t.border)
+    ui_sidebar_row(mut fb, r.x1 + 4, r.y1 + 232, 152, IC_FOLDER, b"Tracker", b"", true, t, clip)
+    ui_sidebar_row(mut fb, r.x1 + 4, r.y1 + 260, 152, IC_TERM, b"Terminal", b"", false, t, clip)
+    ui_sidebar_row(mut fb, r.x1 + 4, r.y1 + 288, 152, IC_DOCTOR, b"Olo Doctor", b"", false, t, clip)
+    ui_sidebar_row(mut fb, r.x1 + 4, r.y1 + 316, 152, IC_MEDIA, b"MediaPlayer", b"", false, t, clip)
+}
+
+// Render the full crisp 1280x800 desktop showcase (ZERO overlapping windows!).
+// mode 0 = classic-light (BeOS golden tab), 1 = tokyo-night (ModernBar dark), 2 = aqua (traffic lights).
+fn ui_render_showcase(mode: u8) -> Framebuffer {
+    let tid = if mode == 1 { 9u8 } else if mode == 2 { 4u8 } else { 0u8 }
+    let t = ui_get_theme(tid)
+    let fb = fb_new(1280, 800, t.bg_top)
+    let clip = fb_bounds(fb)
+    paint_wallpaper(mut fb, t)
+
+    if mode == 1 {
+        // ModernBar Tokyo Night: Terminal, Olo Doctor, Tracker (/data), MediaPlayer!
+        draw_app_terminal(mut fb, rect_new(18, 18, 548, 386), t, clip)
+        draw_app_doctor(mut fb, rect_new(564, 18, 1092, 386), t, clip)
+        draw_app_tracker(mut fb, rect_new(18, 404, 548, 782), t, false, true, clip)
+        draw_app_mediaplayer(mut fb, rect_new(564, 404, 1092, 782), t, clip)
+    } else {
+        // Classic BeOS / Aqua: Tracker, Preferences (15 themes!), Olo Doctor, Terminal!
+        draw_app_tracker(mut fb, rect_new(18, 14, 548, 392), t, true, false, clip)
+        draw_app_prefs(mut fb, rect_new(564, 14, 1092, 392), t, clip)
+        draw_app_doctor(mut fb, rect_new(18, 408, 548, 782), t, clip)
+        draw_app_terminal(mut fb, rect_new(564, 408, 1092, 782), t, clip)
+    }
+    draw_deskbar(mut fb, t, clip)
+    // Crisp metallic desktop Trash icon at bottom right!
+    draw_trash_icon(mut fb, 1188, 720, t.dark, clip)
+    let tw = aa_text_width(b"Trash", 12)
+    aa_draw_text(mut fb, 1202 - tw / 2, 756, b"Trash", 12, true, if t.dark { c_hex(0xe6ecf8) } else { c_hex(0x182230) }, clip)
+    fb
+}
+
+fn uids_counterexample() -> u64 {
+    // Verify theme + chrome + widget invariants fast in const eval (full 1280x800 runs in CLI).
+    let t0 = ui_get_theme(0)
+    let t9 = ui_get_theme(9)
+    let c0 = ui_content_rect(rect_new(0, 0, 500, 400), t0)
+    let c9 = ui_content_rect(rect_new(0, 0, 500, 400), t9)
+    if c0.y1 != 30 || c9.y1 != 33 { return 1 }
+    if c0.x2 <= c0.x1 || c0.y2 <= c0.y1 { return 2 }
+    if !t9.dark || t0.dark { return 3 }
+    0
+}
+
+const UIDS_OK: Verified = Verified(uids_counterexample())
+
+test "ui_desktop showcase chrome layout and themes" {
+    assert uids_counterexample() == 0
+}

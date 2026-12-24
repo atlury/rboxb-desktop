@@ -1,0 +1,167 @@
+"""Build and verify rboxb-desktop B0+B1+B2 as isolated, capability-minimal Blood packages."""
+from pathlib import Path
+import fcntl, hashlib, os, platform, shutil, subprocess as sp, sys, tempfile
+
+ROOT = Path(__file__).resolve().parent
+CORE_MODULES = ["check", "theme", "region", "layout", "scene", "font", "raster", "vector", "wire", "display", "deskcalc", "vt500", "query", "desk", "auth", "share", "pqc", "linux_abi", "pma", "kit", "tile", "atlas", "hvif", "extras", "live", "audio", "compositor", "apps2", "bfs_wal", "codec_ext", "live24", "deep", "kit_ext", "query_ext", "gfx_ext", "font_gpos", "deflate_dyn", "daemon_core", "aa_font", "ui_theme_icons", "ui_desktop", "beos_rt", "sandbox_rt", "olo_live", "enterprise_rt", "perf_rt"]
+TARGETS = {
+    "rbd-core": (CORE_MODULES + ["main"], [".Stdio"]),
+    "rbd-render": (CORE_MODULES + ["render_main"], [".Stdio", ".Env"]),
+    "olo-screen": (CORE_MODULES + ["olo_main"], [".Stdio", ".Env"]),
+    "rbd-desk": (CORE_MODULES + ["desk_main"], [".Stdio", ".Env"]),
+    "rbd-auth": (["check", "auth", "auth_main"], [".Stdio"]),
+    "rbd-share": (["check", "auth", "share", "share_main"], [".Stdio"]),
+    "rbd-pqc": (["check", "auth", "pqc", "pqc_main"], [".Stdio"]),
+    "rbd-pqc-wire": (["check", "auth", "share", "pqc", "pqc_wire", "pqc_wire_main"], [".Stdio"]),
+    "rbd-mldsa": (["check", "auth", "pqc", "mldsa", "mldsa_main"], [".Stdio"]),
+}
+SCOPES = ("THEME", "REGION", "LAYOUT", "SCENE", "FONT", "RASTER", "VECTOR", "WIRE", "DISPLAY", "DESKCALC", "VT500", "QUERY", "DESK", "AUTH", "SHARE", "PQC", "LINUX", "PMA", "KIT", "TILE", "ATLAS", "HVIF", "EXTRAS", "LIVE", "AUDIO", "COMP", "APPS2", "BFS", "CODEC", "LIVE24", "DEEP", "KITX", "QRYX", "GFXX", "GPOS", "DDYN", "DMN", "AAFN", "UIIC", "UIDS", "BRTK", "SBOX", "OLOL", "ENTP", "PERF")
+FORBIDDEN_IMPORTS = {
+    "_fork", "_execvp", "_execve", "_posix_spawn", "_posix_spawnp",
+    "_pthread_create", "_socket", "_system", "_dlopen", "_unlinkat",
+    "_renameatx_np", "_fchmod", "_fchown", "_kill", "_pwrite",
+}
+
+def package(folder: Path, target: str = "rbd-core", extra_ffi: str = ""):
+    mods, caps = TARGETS[target]
+    for mod in mods:
+        shutil.copyfile(ROOT / "src" / f"{mod}.blood", folder / f"{mod}.blood")
+    caps_str = ", ".join(caps)
+    ffi = f", ffi: Ffi {{ symbols: [\"{extra_ffi}\"] }}" if extra_ffi else ""
+    (folder / "package.blood").write_text(
+        f'Package {{ name: "rbd", entry: "rbd.main", caps: [{caps_str}]{ffi} }}\n'
+    )
+
+def replay(folder: Path, scope: str) -> int:
+    mod = scope.lower()
+    for other in SCOPES:
+        fname = {"LINUX": "linux_abi.blood", "COMP": "compositor.blood", "BFS": "bfs_wal.blood", "CODEC": "codec_ext.blood", "KITX": "kit_ext.blood", "QRYX": "query_ext.blood", "GFXX": "gfx_ext.blood", "GPOS": "font_gpos.blood", "DDYN": "deflate_dyn.blood", "DMN": "daemon_core.blood", "AAFN": "aa_font.blood", "UIIC": "ui_theme_icons.blood", "UIDS": "ui_desktop.blood", "BRTK": "beos_rt.blood", "SBOX": "sandbox_rt.blood", "OLOL": "olo_live.blood", "ENTP": "enterprise_rt.blood", "PERF": "perf_rt.blood"}.get(other, f"{other.lower()}.blood")
+        p = folder / fname
+        if p.exists():
+            p.write_text(p.read_text().split(f"const {other}_OK: Verified")[0])
+    for m in folder.glob("*_main.blood"):
+        m.unlink()
+    (folder / "main.blood").write_text(
+        "namespace rbd\n"
+        "pub fn main() -> u8 needs { std.sys.Stdio } {\n"
+        "    let b = std.bytes.Bytes.new()\n"
+        f"    b.push_u64({mod}_counterexample())\n"
+        "    try { std.sys.Stdio.write_out(b.view_of())?; 0 } catch { std.sys.IoError { .. } => 1 }\n"
+        "}\n"
+    )
+    sp.run(["blood", "build", "--release", "--opt", "z", "-o", "witness"],
+           cwd=folder, stdout=sp.DEVNULL, check=True, timeout=120)
+    return int(sp.check_output([folder / "witness"], cwd=folder, timeout=10).decode().strip())
+
+def blood(folder: Path, *args: str):
+    proc = sp.run(["blood", *args], cwd=folder, text=True, capture_output=True, timeout=180)
+    msg = proc.stdout + proc.stderr
+    if proc.returncode:
+        print(msg, file=sys.stderr)
+        for scope in SCOPES:
+            if f"{scope}_OK" in msg and "invalid_const_expression" in msg:
+                print("Counterexample", scope, replay(folder, scope), file=sys.stderr)
+                break
+        proc.check_returncode()
+    if args[0] == "test" and "failed=0 skipped=0 refused=0" not in msg:
+        raise SystemExit(msg)
+    return msg
+
+def fingerprint() -> str:
+    digest = hashlib.sha256()
+    for pat in ("src/*.blood", "proofs/*.lean", "tests/*.py", "platform/*.sh", "build.py", "verify.sh"):
+        for f in sorted(ROOT.glob(pat)):
+            digest.update(str(f.relative_to(ROOT)).encode())
+            digest.update(hashlib.sha256(f.read_bytes()).digest())
+    return digest.hexdigest()
+
+def verify():
+    out = ROOT / "bin"
+    out.mkdir(exist_ok=True)
+    if out.is_symlink():
+        raise SystemExit("Refusing symbolic output directory")
+    lock = os.open(out, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit("Another rboxb-desktop build owns bin/")
+    compiler = shutil.which("blood")
+    if not compiler or "RBOXB_DESKTOP_BLOOD_REVISION" not in os.environ:
+        raise SystemExit("Run ./verify.sh to select the pinned Blood dev compiler")
+    version = sp.check_output([compiler, "--version"], text=True).strip()
+    compiler_hash = hashlib.sha256(Path(compiler).read_bytes()).hexdigest()
+    source = fingerprint()
+    report = [
+        version,
+        "Blood dev " + os.environ["RBOXB_DESKTOP_BLOOD_REVISION"],
+        "Compiler SHA-256 " + compiler_hash,
+        platform.system() + " " + platform.release() + " " + platform.machine(),
+        "Source SHA-256 " + source,
+        "B5 targets: " + " ".join(TARGETS),
+    ]
+    lean = os.environ.get("RBD_LEAN")
+    if lean:
+        lean_files = sorted((ROOT / "proofs").glob("*.lean"))
+        for lf in lean_files:
+            print(f"Checking Lean proof {lf.name}...", flush=True)
+            sp.run([lean, "-DwarningAsError=true", str(lf)], cwd=ROOT, check=True, timeout=60)
+        lver = sp.check_output([lean, "--version"], text=True).strip()
+        report.append(f"Lean proofs: {len(lean_files)}/{len(lean_files)} passed (-DwarningAsError=true) [{lver}]")
+    with tempfile.TemporaryDirectory(dir=ROOT, prefix=".stage-") as sd:
+        stage = Path(sd)
+        for name in sorted(TARGETS):
+            with tempfile.TemporaryDirectory(prefix=f"rbd-{name}-") as bd:
+                pkg = Path(bd)
+                package(pkg, name)
+                print(f"Checking {name}...", flush=True)
+                blood(pkg, "check")
+                if name in ("rbd-core", "rbd-pqc-wire", "rbd-mldsa"):
+                    print(f"Testing {name}...", flush=True)
+                    tlog = blood(pkg, "test")
+                    print(tlog.strip(), flush=True)
+                print(f"Building {name}...", flush=True)
+                blood(pkg, "build", "--release", "--opt", "z", "-o", str(stage / name))
+            binary = stage / name
+            arch = sp.check_output(["/usr/bin/lipo", "-archs", binary], text=True).strip()
+            deps = [l.split()[0] for l in sp.check_output(["/usr/bin/otool", "-L", binary], text=True).splitlines()[1:]]
+            if arch != "arm64" or deps != ["/usr/lib/libSystem.B.dylib"]:
+                raise SystemExit(f"Unexpected arch or libs for {name}: {arch} {deps}")
+            sp.run(["/usr/bin/codesign", "--verify", binary], check=True, timeout=10)
+            imports = set(sp.check_output(["/usr/bin/nm", "-u", binary], text=True).split())
+            bad = imports & FORBIDDEN_IMPORTS
+            if bad:
+                raise SystemExit(f"Forbidden imports in {name}: {sorted(bad)}")
+        run = sp.check_output([stage / "rbd-core"], text=True, timeout=10).strip()
+        print("Run:", run, flush=True)
+        report.append("Binary run: " + run)
+        report.append("Mach-O arm64, libSystem-only, codesign verified, zero forbidden imports")
+        for other_bin in ("rbd-auth", "rbd-share", "rbd-pqc", "rbd-pqc-wire", "rbd-mldsa"):
+            out_line = sp.check_output([stage / other_bin], text=True, timeout=10).strip()
+            print("Run:", out_line, flush=True)
+            report.append("Binary run: " + out_line)
+        for label, script, args in [
+            ("golden PNG checks", "golden.py", [str(stage / "rbd-render")]),
+            ("olo-screen agent checks", "olo_test.py", [str(stage / "olo-screen")]),
+            ("rbd-desk suite checks", "desk_test.py", [str(stage / "rbd-desk")]),
+            ("negative controls", "negative.py", []),
+        ]:
+            print(f"Running {label}...", flush=True)
+            log = sp.check_output([sys.executable, "-B", str(ROOT / "tests" / script), *args],
+                                  text=True, timeout=900)
+            print(log, end="", flush=True)
+            report.append(log.rstrip())
+        if fingerprint() != source:
+            raise SystemExit("Source changed during verification")
+        for name in sorted(TARGETS):
+            b = stage / name
+            report.append(f"{name:12} {b.stat().st_size:8}  {hashlib.sha256(b.read_bytes()).hexdigest()}")
+        (stage / "RESULTS.txt").write_text("\n".join(report) + "\n")
+        for name in sorted(TARGETS):
+            (stage / name).replace(out / name)
+        (stage / "RESULTS.txt").replace(ROOT / "RESULTS.txt")
+
+if __name__ == "__main__":
+    if len(sys.argv) != 1 or not __debug__:
+        raise SystemExit("Run ./verify.sh with Python assertions enabled")
+    os.umask(0o077)
+    verify()

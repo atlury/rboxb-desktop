@@ -1,0 +1,185 @@
+namespace rbd
+
+// Linux LP64 DRM/KMS + evdev + memfd + epoll + seccomp ABI specification
+// and swappable DisplayBackend effect service (patterns R3, R6, D13).
+// NOTE: This module is pure Blood and verified by ProbeKmsBackend on macOS arm64.
+// Live Linux kernel DRM/KMS ioctl execution requires a Linux target runtime.
+
+// Canonical Linux DRM/KMS, memfd, epoll, evdev constants.
+const DRM_FORMAT_XRGB8888: u32 = 0x34325258 // 'XR24'
+const MFD_CLOEXEC: u32 = 1
+const MFD_ALLOW_SEALING: u32 = 2
+const EPOLL_CTL_ADD: u32 = 1
+const EPOLL_CTL_DEL: u32 = 2
+const EPOLL_CTL_MOD: u32 = 3
+const EV_KEY: u16 = 1
+const EV_REL: u16 = 2
+const EV_ABS: u16 = 3
+
+// Linux x86_64 syscall numbers for strict seccomp allowlist model.
+const SYS_READ: u32 = 0
+const SYS_WRITE: u32 = 1
+const SYS_OPENAT: u32 = 257
+const SYS_CLOSE: u32 = 3
+const SYS_FSTAT: u32 = 5
+const SYS_FORK: u32 = 57
+const SYS_EXECVE: u32 = 59
+const SYS_SOCKET: u32 = 41
+const SYS_PTRACE: u32 = 101
+const SYS_CLOCK_GETTIME: u32 = 228
+const SYS_EXIT_GROUP: u32 = 231
+const SYS_EPOLL_WAIT: u32 = 232
+const SYS_EVENTFD2: u32 = 290
+
+const SECCOMP_RET_KILL_PROCESS: u32 = 0x80000000
+const SECCOMP_RET_ALLOW: u32 = 0x7fff0000
+
+const SECCOMP_ALLOW_LIST: [u32; 8] = [
+    SYS_READ, SYS_WRITE, SYS_CLOSE, SYS_FSTAT,
+    SYS_CLOCK_GETTIME, SYS_EXIT_GROUP, SYS_EPOLL_WAIT, SYS_EVENTFD2,
+]
+
+// Strict default-deny seccomp allowlist evaluator (bounded, zero side effects).
+fn seccomp_decide(syscall_nr: u32) -> u32 {
+    for i: u64 in 0..8 {
+        if SECCOMP_ALLOW_LIST[i] == syscall_nr { return SECCOMP_RET_ALLOW }
+    }
+    SECCOMP_RET_KILL_PROCESS
+}
+
+// Branchless 64-bit dual-pixel SWAR RGBA8 -> XRGB8888 (0xFFRRGGBB) scanout conversion.
+fn rgba_to_xrgb8888_pixel(r: u8, g: u8, b: u8) -> u32 {
+    0xff000000 | (r.to_u32() << 16) | (g.to_u32() << 8) | b.to_u32()
+}
+
+fn swar_rgba_pair_to_xrgb8888(word: u64) -> u64 {
+    // Input LE bytes per pixel: [R, G, B, A]. Output LE XRGB8888: [B, G, R, 0xFF].
+    let r = (word & 0x000000ff000000ff) << 16
+    let g = word & 0x0000ff000000ff00
+    let b = (word & 0x00ff000000ff0000) >> 16
+    r | g | b | 0xff000000ff000000
+}
+
+// Swappable DisplayBackend effect service (rboxb pattern R3: Host* vs Probe*).
+const KMS_OK: u8 = 0
+const KMS_EBUSY: u8 = 1
+
+@derive(Copy)
+struct KmsState {
+    flips: u64 = 0,
+    pending_damage: Region = Region {},
+    busy_once: bool = false,
+    console_evdev: u64 = 0,
+    agent_evdev: u64 = 0,
+}
+
+service DisplayBackend {
+    fn page_flip(mut st: KmsState, dmg: Rect) -> u8
+}
+
+layer ProbeKmsBackend: DisplayBackend {
+    fn page_flip(mut st: KmsState, dmg: Rect) -> u8 {
+        st.pending_damage = region_union(st.pending_damage, region_from_rect(dmg))
+        if st.busy_once {
+            st.busy_once = false
+            return KMS_EBUSY
+        }
+        st.flips += 1
+        st.pending_damage = region_empty()
+        KMS_OK
+    }
+}
+
+fn kms_commit_and_route(mut st: KmsState, dmg: Rect, ev_type: u16) -> u8 needs { DisplayBackend } {
+    if ev_type == EV_KEY || ev_type == EV_REL || ev_type == EV_ABS {
+        // Hardware evdev events route strictly to Screen 0 (never leak to Agent Screens).
+        st.console_evdev += 1
+    }
+    DisplayBackend.page_flip(mut st, dmg)
+}
+
+// 4-tier defense-in-depth seccomp policy (matches rustbox-desktop SandboxTier).
+const SANDBOX_PURE_COMPUTE: u8 = 0
+const SANDBOX_READONLY_FS: u8 = 1
+const SANDBOX_EDITOR_FS: u8 = 2
+const SANDBOX_SHELL_HOST: u8 = 3
+
+const SYS_IO_URING_SETUP: u32 = 425
+const SYS_PIDFD_GETFD: u32 = 438
+const SYS_USERFAULTFD: u32 = 323
+const SYS_KEXEC_FILE_LOAD: u32 = 320
+const SYS_CLONE3: u32 = 435
+
+// Linux x86_64 audit arch & openat write flags mask (O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND).
+const AUDIT_ARCH_X86_64: u32 = 0xc000003e
+const OPENAT_WRITE_MASK: u32 = 0x643
+
+// Strict 4-tier default-deny evaluator enforcing AUDIT_ARCH_X86_64, x32 ban,
+// io_uring/pidfd_getfd/userfaultfd/kexec/clone3 ban, and openat write-flag gating!
+fn seccomp_tier_decide_ex(tier: u8, arch: u32, syscall_nr: u32, openat_flags: u32) -> u32 {
+    if arch != AUDIT_ARCH_X86_64 { return SECCOMP_RET_KILL_PROCESS }
+    if syscall_nr >= 0x40000000 { return SECCOMP_RET_KILL_PROCESS } // block x32 ABI!
+    if syscall_nr == SYS_IO_URING_SETUP || syscall_nr == SYS_PIDFD_GETFD
+        || syscall_nr == SYS_USERFAULTFD || syscall_nr == SYS_KEXEC_FILE_LOAD
+        || syscall_nr == SYS_CLONE3 || syscall_nr == SYS_PTRACE {
+        return SECCOMP_RET_KILL_PROCESS
+    }
+    if seccomp_decide(syscall_nr) == SECCOMP_RET_ALLOW { return SECCOMP_RET_ALLOW }
+    if syscall_nr == SYS_OPENAT {
+        if tier >= SANDBOX_EDITOR_FS { return SECCOMP_RET_ALLOW }
+        if tier == SANDBOX_READONLY_FS && (openat_flags & OPENAT_WRITE_MASK) == 0 {
+            return SECCOMP_RET_ALLOW
+        }
+        return SECCOMP_RET_KILL_PROCESS
+    }
+    if tier >= SANDBOX_SHELL_HOST && (syscall_nr == SYS_FORK || syscall_nr == SYS_EXECVE) { return SECCOMP_RET_ALLOW }
+    SECCOMP_RET_KILL_PROCESS
+}
+
+fn seccomp_tier_decide(tier: u8, syscall_nr: u32) -> u32 {
+    seccomp_tier_decide_ex(tier, AUDIT_ARCH_X86_64, syscall_nr, 0)
+}
+
+fn linux_counterexample() -> u64 {
+    // 1..20: Seccomp allowlist admits ONLY allowed syscalls and kills forbidden ones.
+    for i: u64 in 0..8 {
+        if seccomp_decide(SECCOMP_ALLOW_LIST[i]) != SECCOMP_RET_ALLOW { return 1 + i }
+    }
+    let denied: [u32; 5] = [SYS_OPENAT, SYS_FORK, SYS_EXECVE, SYS_SOCKET, SYS_PTRACE]
+    for i: u64 in 0..5 {
+        if seccomp_decide(denied[i]) != SECCOMP_RET_KILL_PROCESS { return 10 + i }
+    }
+    // 20..25: SWAR RGBA8 -> XRGB8888 exact match against scalar pixel oracle.
+    // Pixel 0: (R=0x12, G=0x34, B=0x56, A=0x78) LE = 0x78563412 -> XRGB 0xff123456
+    // Pixel 1: (R=0xab, G=0xcd, B=0xef, A=0x00) LE = 0x00efcdab -> XRGB 0xffabcdef
+    let in_word = 0x00efcdab78563412u64
+    let got = swar_rgba_pair_to_xrgb8888(in_word)
+    let exp_lo = rgba_to_xrgb8888_pixel(0x12, 0x34, 0x56).to_u64()
+    let exp_hi = rgba_to_xrgb8888_pixel(0xab, 0xcd, 0xef).to_u64()
+    if got != (exp_lo | (exp_hi << 32)) { return 20 }
+    // 30..40: ProbeKmsBackend EBUSY preserves pending damage; next commit drains cleanly; evdev isolated.
+    let st = KmsState { busy_once: true }
+    let r1 = provide { ProbeKmsBackend } { kms_commit_and_route(mut st, rect_new(0, 0, 32, 32), EV_KEY) }
+    if r1 != KMS_EBUSY || st.flips != 0 || region_area_i64(st.pending_damage) != 1024 { return 30 }
+    let r2 = provide { ProbeKmsBackend } { kms_commit_and_route(mut st, rect_new(32, 0, 64, 32), EV_REL) }
+    if r2 != KMS_OK || st.flips != 1 || !region_eq(st.pending_damage, region_empty()) { return 31 }
+    if st.console_evdev != 2 || st.agent_evdev != 0 { return 32 }
+    // 40+: 4-tier seccomp policy strictly enforces monotonic tier containment & bans io_uring/x32!
+    if seccomp_tier_decide(SANDBOX_PURE_COMPUTE, SYS_OPENAT) != SECCOMP_RET_KILL_PROCESS { return 40 }
+    if seccomp_tier_decide(SANDBOX_READONLY_FS, SYS_OPENAT) != SECCOMP_RET_ALLOW { return 41 }
+    if seccomp_tier_decide(SANDBOX_EDITOR_FS, SYS_EXECVE) != SECCOMP_RET_KILL_PROCESS { return 42 }
+    if seccomp_tier_decide(SANDBOX_SHELL_HOST, SYS_EXECVE) != SECCOMP_RET_ALLOW { return 43 }
+    if seccomp_tier_decide(SANDBOX_SHELL_HOST, SYS_IO_URING_SETUP) != SECCOMP_RET_KILL_PROCESS { return 44 }
+    if seccomp_tier_decide(SANDBOX_SHELL_HOST, 0x40000001) != SECCOMP_RET_KILL_PROCESS { return 45 }
+    if seccomp_tier_decide_ex(SANDBOX_SHELL_HOST, 0x40000003, SYS_READ, 0) != SECCOMP_RET_KILL_PROCESS { return 46 }
+    if seccomp_tier_decide_ex(SANDBOX_READONLY_FS, AUDIT_ARCH_X86_64, SYS_OPENAT, OPENAT_WRITE_MASK) != SECCOMP_RET_KILL_PROCESS { return 47 }
+    if seccomp_tier_decide_ex(SANDBOX_READONLY_FS, AUDIT_ARCH_X86_64, SYS_OPENAT, 0) != SECCOMP_RET_ALLOW { return 48 }
+    if seccomp_tier_decide_ex(SANDBOX_EDITOR_FS, AUDIT_ARCH_X86_64, SYS_OPENAT, OPENAT_WRITE_MASK) != SECCOMP_RET_ALLOW { return 49 }
+    0
+}
+
+const LINUX_OK: Verified = Verified(linux_counterexample())
+
+test "linux abi seccomp swar and kms backend" {
+    assert linux_counterexample() == 0
+}

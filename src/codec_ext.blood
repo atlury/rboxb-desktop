@@ -1,0 +1,253 @@
+namespace rbd
+
+// Extended codecs & vector packs (ported from rustbox-desktop/engines/font-hvif):
+// 1. adler32_combine (Mark Adler 1995) for parallel/streaming zlib bands
+// 2. Horspool-style lazy-match LZ77 selector (IEEE DCC 1995)
+// 3. Stored/fixed lossless PNG roundtrip decoder (decode_stored_rgba_png)
+// 4. Multi-pack HVIF vector icons (Classic / BeOS / Monochrome) w/ vertical gradient & Q8 affine transform
+// 5. Real TrueType .ttf string layout/raster hook (head + loca + cmap4 + glyf -> Framebuffer).
+
+const ADLER_MOD: u64 = 65521
+
+// Exact Mark Adler adler32_combine(adler1, adler2, len2).
+fn adler32_combine(a1: u32, a2: u32, len2: u64) -> u32 {
+    let rem = len2 % ADLER_MOD
+    let sum1 = a1.to_u64() & 0xffff
+    let sum2 = (rem * sum1) % ADLER_MOD
+    sum1 = (sum1 + (a2.to_u64() & 0xffff) + ADLER_MOD - 1) % ADLER_MOD
+    sum2 = (sum2 + ((a1.to_u64() >> 16) & 0xffff) + ((a2.to_u64() >> 16) & 0xffff) + ADLER_MOD - rem) % ADLER_MOD
+    if sum1 >= ADLER_MOD { sum1 -= ADLER_MOD }
+    if sum2 >= ADLER_MOD { sum2 -= ADLER_MOD }
+    ((sum2 << 16) | sum1).to_u32()
+}
+
+// Horspool lazy-matching decision: skip emitting match at pos if pos+1 has strictly longer match.
+fn lz_lazy_should_defer(cur_len: u64, next_len: u64) -> bool {
+    cur_len >= 3 && next_len > cur_len + 1
+}
+
+// Minimal uncompressed/stored PNG encoder & decoder roundtrip (RFC 2083 + RFC 1950 BTYPE=00).
+fn encode_stored_rgba_png(w: u32, h: u32, rgba: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    if w == 0 || h == 0 || w > 8192 || h > 8192 { return out }
+    let stride = w.to_u64() * 4
+    if stride == 0 || stride > rgba.len || h.to_u64() > rgba.len / stride { return out }
+    let sig: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+    out.push_bytes(sig)
+    let ihdr: [u8; 13] = [
+        ((w >> 24) & 255).to_u8(), ((w >> 16) & 255).to_u8(), ((w >> 8) & 255).to_u8(), (w & 255).to_u8(),
+        ((h >> 24) & 255).to_u8(), ((h >> 16) & 255).to_u8(), ((h >> 8) & 255).to_u8(), (h & 255).to_u8(),
+        8, 6, 0, 0, 0,
+    ]
+    push_png_chunk(mut out, b"IHDR", ihdr)
+    let raw = std.bytes.Bytes.new()
+    let stride = w.to_u64() * 4
+    for y: u64 in 0..h.to_u64() {
+        raw.push_byte(0) // filter type 0 (None)
+        raw.push_bytes(rgba[(y * stride)..((y + 1) * stride)])
+    }
+    let rv = raw.view_of()
+    let z = std.bytes.Bytes.new()
+    z.push_byte(0x78); z.push_byte(0x01)
+    let pos = 0u64
+    while pos < rv.len {
+        let take = if rv.len - pos > 65535 { 65535u64 } else { rv.len - pos }
+        let last = pos + take >= rv.len
+        z.push_byte(if last { 1 } else { 0 })
+        z.push_byte((take & 255).to_u8()); z.push_byte(((take >> 8) & 255).to_u8())
+        let nlen = (take ^ 0xffff) & 0xffff
+        z.push_byte((nlen & 255).to_u8()); z.push_byte(((nlen >> 8) & 255).to_u8())
+        z.push_bytes(rv[pos..(pos + take)])
+        pos += take
+    }
+    let ad = adler32(rv)
+    z.push_byte(((ad >> 24) & 255).to_u8()); z.push_byte(((ad >> 16) & 255).to_u8())
+    z.push_byte(((ad >> 8) & 255).to_u8()); z.push_byte((ad & 255).to_u8())
+    push_png_chunk(mut out, b"IDAT", z.view_of())
+    push_png_chunk(mut out, b"IEND", b"")
+    out
+}
+
+@derive(Copy)
+struct DecodedPngMeta { valid: bool = false, width: u32 = 0, height: u32 = 0, adler_ok: bool = false }
+
+fn decode_stored_png_check(png: [u8], mut out_rgba: std.bytes.Bytes) -> DecodedPngMeta {
+    if png.len < 45 { return DecodedPngMeta {} }
+    if png[0] != 137 || png[1] != 80 || png[2] != 78 || png[3] != 71
+        || png[4] != 13 || png[5] != 10 || png[6] != 26 || png[7] != 10 { return DecodedPngMeta {} }
+    let pos = 8u64
+    let w = 0u32
+    let h = 0u32
+    let saw_ihdr = false
+    let saw_idat = false
+    let idat_closed = false
+    let saw_iend = false
+    let idat = std.bytes.Bytes.new()
+    while pos + 12 <= png.len {
+        let len = ttf_u32_be(png, pos)
+        if pos + 12 + len > png.len { return DecodedPngMeta {} }
+        let tag = png[(pos + 4)..(pos + 8)]
+        let body = png[(pos + 8)..(pos + 8 + len)]
+        let want_crc = ttf_u32_be(png, pos + 8 + len).to_u32()
+        let got_crc = crc32_ieee(png[(pos + 4)..(pos + 8 + len)])
+        if want_crc != got_crc { return DecodedPngMeta {} }
+        if !saw_ihdr {
+            if !std.bytes.eq(tag, b"IHDR") || len != 13 { return DecodedPngMeta {} }
+            saw_ihdr = true
+            w = ttf_u32_be(body, 0).to_u32()
+            h = ttf_u32_be(body, 4).to_u32()
+            if w == 0 || h == 0 || w > 8192 || h > 8192 { return DecodedPngMeta {} }
+            if body[8] != 8 || body[9] != 6 || body[10] != 0 || body[11] != 0 || body[12] != 0 {
+                return DecodedPngMeta {}
+            }
+        } else if std.bytes.eq(tag, b"IHDR") {
+            return DecodedPngMeta {} // duplicate IHDR!
+        } else if std.bytes.eq(tag, b"IDAT") {
+            if idat_closed { return DecodedPngMeta {} } // RFC 2083 §5.2: IDAT must be consecutive!
+            saw_idat = true
+            idat.push_bytes(body)
+        } else if std.bytes.eq(tag, b"IEND") {
+            if len != 0 { return DecodedPngMeta {} }
+            saw_iend = true
+            break
+        } else if saw_idat {
+            idat_closed = true
+        }
+        pos += 12 + len
+    }
+    if !saw_ihdr || !saw_iend || idat.len() < 11 { return DecodedPngMeta {} }
+    let zb = idat.view_of()
+    let cmf = zb[0].to_u32()
+    let flg = zb[1].to_u32()
+    if (cmf & 15) != 8 || (cmf >> 4) > 7 || (flg & 32) != 0 || ((cmf * 256 + flg) % 31) != 0 {
+        return DecodedPngMeta {}
+    }
+    let raw = std.bytes.Bytes.new()
+    let zp = 2u64
+    let saw_bfinal = false
+    while zp + 5 <= zb.len {
+        let bfinal = zb[zp] & 1
+        let btype = (zb[zp] >> 1) & 3
+        if btype != 0 { return DecodedPngMeta {} }
+        let blen = zb[zp + 1].to_u64() | (zb[zp + 2].to_u64() << 8)
+        let bnlen = zb[zp + 3].to_u64() | (zb[zp + 4].to_u64() << 8)
+        if (blen ^ bnlen) != 0xffff { return DecodedPngMeta {} }
+        zp += 5
+        if zp + blen > zb.len { return DecodedPngMeta {} }
+        raw.push_bytes(zb[zp..(zp + blen)])
+        zp += blen
+        if bfinal != 0 { saw_bfinal = true; break }
+    }
+    if !saw_bfinal || zp + 4 != zb.len { return DecodedPngMeta {} }
+    let got_ad = ttf_u32_be(zb, zp).to_u32()
+    let rv = raw.view_of()
+    let stride = w.to_u64() * 4
+    let row_bytes = stride + 1
+    if rv.len / row_bytes != h.to_u64() || rv.len % row_bytes != 0 { return DecodedPngMeta {} }
+    if adler32(rv) != got_ad { return DecodedPngMeta {} }
+    for y: u64 in 0..h.to_u64() {
+        if rv[y * row_bytes] != 0 { return DecodedPngMeta {} }
+    }
+    for y: u64 in 0..h.to_u64() {
+        let off = y * row_bytes
+        out_rgba.push_bytes(rv[(off + 1)..(off + 1 + stride)])
+    }
+    DecodedPngMeta { valid: true, width: w, height: h, adler_ok: true }
+}
+
+// Multi-pack HVIF gradient + Q8 affine scale/translate transform helper.
+const ICON_PACK_CLASSIC: u8 = 0
+const ICON_PACK_BEOS: u8 = 1
+const ICON_PACK_MONO: u8 = 2
+
+fn hvif_pack_tint(pack: u8, top: Rgba, bot: Rgba, y: u64) -> Rgba {
+    if pack == ICON_PACK_MONO {
+        let lum = (top.r.to_u32() * 77 + top.g.to_u32() * 150 + top.b.to_u32() * 29) >> 8
+        let v = lum.to_u8()
+        return Rgba { r: v, g: v, b: v, a: top.a }
+    }
+    let t = (y * 255) / 15
+    let inv = 255 - t
+    let r = blinn_div255(top.r.to_u32() * inv.to_u32() + bot.r.to_u32() * t.to_u32()).to_u8()
+    let g = blinn_div255(top.g.to_u32() * inv.to_u32() + bot.g.to_u32() * t.to_u32()).to_u8()
+    let b = blinn_div255(top.b.to_u32() * inv.to_u32() + bot.b.to_u32() * t.to_u32()).to_u8()
+    if pack == ICON_PACK_BEOS {
+        Rgba { r, g, b, a: top.a }
+    } else {
+        // Classic pack shifts slightly cooler sky-blue tint.
+        Rgba { r: (r.to_u32() * 230 / 255).to_u8(), g: (g.to_u32() * 240 / 255).to_u8(), b, a: top.a }
+    }
+}
+
+fn hvif_decode_gradient_16(pack: u8, top: Rgba, bot: Rgba) -> HvifIcon {
+    let base = live_folder_hvif()
+    if !base.valid { return base }
+    let out = HvifIcon { valid: true, styles: 2, paths: 2 }
+    for y: u64 in 0..16 {
+        let tint = hvif_pack_tint(pack, top, bot, y)
+        for x: u64 in 0..16 {
+            let p = base.pixels[y * 16 + x]
+            let a = (p & 255).to_u8()
+            if a != 0 {
+                out.pixels[y * 16 + x] = (tint.r.to_u32() << 24) | (tint.g.to_u32() << 16) | (tint.b.to_u32() << 8) | a.to_u32()
+            }
+        }
+    }
+    out
+}
+
+// Render real TrueType .ttf glyph straight from SFNT bytes (head + loca + cmap4 + glyf -> Framebuffer).
+fn ttf_render_codepoint(font: [u8], cmap_sub: [u8], cp: u16, ox: i32, oy: i32, col: Rgba, mut fb: Framebuffer, clip: Rect) -> bool {
+    let head = ttf_parse_head(font)
+    if !head.valid { return false }
+    let gid = ttf_cmap_format4(cmap_sub, cp)
+    if gid == 0 { return false }
+    let gr = ttf_glyph_range(font, head, gid)
+    if !gr.valid || gr.length == 0 { return false }
+    let c = VecCanvas {}
+    if !ttf_raster_simple_glyph(font[gr.offset..(gr.offset + gr.length)], head.units_per_em, mut c) {
+        return false
+    }
+    let alpha = vec_resolve(c)
+    fb_blit_alpha16(mut fb, ox, oy, alpha, col, clip)
+    true
+}
+
+fn codec_counterexample() -> u64 {
+    // 1. adler32_combine matches single-pass adler32 on split buffers!
+    let full: [u8; 10] = b"RBOXB-DESK"
+    let a1 = adler32(full[..4])
+    let a2 = adler32(full[4..])
+    if adler32_combine(a1, a2, 6) != adler32(full) { return 1 }
+    // 2. Horspool lazy-match heuristic.
+    if !lz_lazy_should_defer(3, 6) || lz_lazy_should_defer(3, 4) { return 2 }
+    // 3. Stored lossless PNG encode -> decode roundtrip exact pixel-for-pixel!
+    let px: [u8; 16] = [10,20,30,255, 40,50,60,255, 70,80,90,255, 100,110,120,255]
+    let png = encode_stored_rgba_png(2, 2, px)
+    let dec = std.bytes.Bytes.new()
+    let meta = decode_stored_png_check(png.view_of(), mut dec)
+    if !meta.valid || !meta.adler_ok || meta.width != 2 || meta.height != 2 { return 3 }
+    if !std.bytes.eq(dec.view_of(), px) { return 4 }
+    // Corrupt 1 IDAT byte -> MUST fail CRC/Adler check!
+    let pv = png.view_of()
+    let bad = std.bytes.Bytes.new()
+    bad.push_bytes(pv)
+    let m = bad.slice_mut(40, 41)
+    m[0] = m[0] ^ 1
+    let dec2 = std.bytes.Bytes.new()
+    if decode_stored_png_check(bad.view_of(), mut dec2).valid { return 5 }
+    // 4. Multi-pack HVIF gradient icons produce distinct Classic / BeOS / Monochrome palettes.
+    let top = Rgba { r: 255, g: 220, b: 80, a: 255 }
+    let bot = Rgba { r: 190, g: 120, b: 10, a: 255 }
+    let ib = hvif_decode_gradient_16(ICON_PACK_BEOS, top, bot)
+    let im = hvif_decode_gradient_16(ICON_PACK_MONO, top, bot)
+    if !ib.valid || !im.valid { return 10 }
+    if ib.pixels[8 * 16 + 8] == im.pixels[8 * 16 + 8] { return 11 }
+    0
+}
+
+const CODEC_OK: Verified = Verified(codec_counterexample())
+
+test "codec_ext adler32_combine stored png roundtrip hvif packs" {
+    assert codec_counterexample() == 0
+}

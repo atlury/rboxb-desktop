@@ -1,0 +1,20 @@
+namespace rbd
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let gate = THEME_OK.to_u8() + REGION_OK.to_u8() + LAYOUT_OK.to_u8() + SCENE_OK.to_u8()
+        + FONT_OK.to_u8() + RASTER_OK.to_u8() + VECTOR_OK.to_u8()
+        + WIRE_OK.to_u8() + DISPLAY_OK.to_u8()
+        + DESKCALC_OK.to_u8() + VT500_OK.to_u8() + QUERY_OK.to_u8() + DESK_OK.to_u8()
+        + AUTH_OK.to_u8() + SHARE_OK.to_u8() + PQC_OK.to_u8() + LINUX_OK.to_u8()
+        + PMA_OK.to_u8() + KIT_OK.to_u8() + TILE_OK.to_u8()
+        + ATLAS_OK.to_u8() + HVIF_OK.to_u8() + EXTRAS_OK.to_u8() + LIVE_OK.to_u8()
+        + AUDIO_OK.to_u8() + COMP_OK.to_u8() + APPS2_OK.to_u8() + BFS_OK.to_u8()
+        + CODEC_OK.to_u8() + LIVE24_OK.to_u8() + DEEP_OK.to_u8()
+        + KITX_OK.to_u8() + QRYX_OK.to_u8() + GFXX_OK.to_u8()
+        + GPOS_OK.to_u8() + DDYN_OK.to_u8() + DMN_OK.to_u8()
+        + AAFN_OK.to_u8() + UIIC_OK.to_u8() + UIDS_OK.to_u8()
+        + BRTK_OK.to_u8() + SBOX_OK.to_u8() + OLOL_OK.to_u8()
+        + ENTP_OK.to_u8() + PERF_OK.to_u8()
+    let msg = "rboxb-desktop FULL verified (45 gates): theme region layout scene font raster vector wire display deskcalc vt500 query desk auth share pqc linux pma kit tile atlas hvif extras live audio comp apps2 bfs codec live24 deep kitx qryx gfxx gpos ddyn dmn aafn uiic uids brtk sbox olol entp perf\n"
+    try { std.sys.Stdio.write_out(msg)?; gate } catch { std.sys.IoError { .. } => 1 }
+}

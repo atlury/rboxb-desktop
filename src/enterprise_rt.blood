@@ -1,0 +1,354 @@
+namespace rbd
+
+// Pillar 5: Next-gen remote desktop, enterprise USB policy, E2E PQC chat & scheduled windows (Gate #44 — ENTP_OK).
+// Pure float-free Blood, zero .Fs, zero FFI.
+
+// ---------- 1. Next-Gen Remote Desktop Damage-Tile + Semantic-Tree Frame Header ----------
+const RDP_MAGIC_0: u8 = 82 // 'R'
+const RDP_MAGIC_1: u8 = 68 // 'D'
+const RDP_MAGIC_2: u8 = 80 // 'P'
+const RDP_MAGIC_3: u8 = 49 // '1'
+const RDP_HDR_LEN: u64 = 28 // magic(4) + pts_us(8) + x,y,w,h(8) + tree_epoch(4) + payload_len(4)
+
+@derive(Copy)
+struct RdpTileHdr {
+    pts_us: u64 = 0,
+    x: u16 = 0,
+    y: u16 = 0,
+    w: u16 = 0,
+    h: u16 = 0,
+    tree_epoch: u32 = 0,
+    payload_len: u32 = 0,
+}
+
+fn rdp_encode_hdr(h: RdpTileHdr, mut out: [u8; 28]) {
+    out[0] = RDP_MAGIC_0; out[1] = RDP_MAGIC_1; out[2] = RDP_MAGIC_2; out[3] = RDP_MAGIC_3
+    for i: u64 in 0..8 { out[4 + i] = ((h.pts_us >> (i * 8).to_u32()) & 255).to_u8() }
+    out[12] = (h.x & 255).to_u8(); out[13] = (h.x >> 8).to_u8()
+    out[14] = (h.y & 255).to_u8(); out[15] = (h.y >> 8).to_u8()
+    out[16] = (h.w & 255).to_u8(); out[17] = (h.w >> 8).to_u8()
+    out[18] = (h.h & 255).to_u8(); out[19] = (h.h >> 8).to_u8()
+    for i: u64 in 0..4 {
+        out[20 + i] = ((h.tree_epoch >> (i * 8).to_u32()) & 255).to_u8()
+        out[24 + i] = ((h.payload_len >> (i * 8).to_u32()) & 255).to_u8()
+    }
+}
+
+fn rdp_decode_hdr(buf: [u8], mut out: RdpTileHdr) -> bool {
+    if buf.len < RDP_HDR_LEN { return false }
+    if buf[0] != RDP_MAGIC_0 || buf[1] != RDP_MAGIC_1 || buf[2] != RDP_MAGIC_2 || buf[3] != RDP_MAGIC_3 { return false }
+    let pts = 0u64
+    for i: u64 in 0..8 { pts = pts | (buf[4 + i].to_u64() << (i * 8).to_u32()) }
+    let te = 0u32; let pl = 0u32
+    for i: u64 in 0..4 {
+        te = te | (buf[20 + i].to_u32() << (i * 8).to_u32())
+        pl = pl | (buf[24 + i].to_u32() << (i * 8).to_u32())
+    }
+    let w = buf[16].to_u16() | (buf[17].to_u16() << 8)
+    let h = buf[18].to_u16() | (buf[19].to_u16() << 8)
+    if w == 0 || h == 0 { return false }
+    out = RdpTileHdr {
+        pts_us: pts,
+        x: buf[12].to_u16() | (buf[13].to_u16() << 8),
+        y: buf[14].to_u16() | (buf[15].to_u16() << 8),
+        w, h, tree_epoch: te, payload_len: pl,
+    }
+    true
+}
+
+// ---------- 2. Enterprise Zero-Trust USB Device Policy (deny-by-default!) ----------
+const USB_CLASS_HID: u8 = 0x03
+const USB_CLASS_MASS_STORAGE: u8 = 0x08
+const USB_CLASS_HUB: u8 = 0x09
+
+const USB_VERDICT_DENY: u8 = 0
+const USB_VERDICT_ALLOW: u8 = 1
+
+@derive(Copy)
+struct UsbRule { active: bool = false, vid: u16 = 0, pid: u16 = 0, usb_class: u8 = 0 }
+
+@derive(Copy)
+struct DevicePolicy {
+    block_mass_storage: bool = true,
+    allow_hubs: bool = true,
+    rules: [UsbRule; 8] = [UsbRule {}; 8],
+    denied_count: u64 = 0,
+    allowed_count: u64 = 0,
+}
+
+fn usb_eval_policy(mut pol: DevicePolicy, vid: u16, pid: u16, usb_class: u8) -> u8 {
+    // Explicit policy: Mass Storage (0x08) blocked unless explicitly allowlisted by (vid, pid, class)!
+    for i: u64 in 0..8 {
+        let r = pol.rules[i]
+        if r.active && r.vid == vid && r.pid == pid && r.usb_class == usb_class {
+            pol.allowed_count += 1
+            return USB_VERDICT_ALLOW
+        }
+    }
+    if usb_class == USB_CLASS_MASS_STORAGE && pol.block_mass_storage {
+        pol.denied_count += 1
+        return USB_VERDICT_DENY
+    }
+    if usb_class == USB_CLASS_HUB && pol.allow_hubs {
+        pol.allowed_count += 1
+        return USB_VERDICT_ALLOW
+    }
+    pol.denied_count += 1 // deny-by-default (blocks spoofed HID BadUSB & unknown devices!)
+    USB_VERDICT_DENY
+}
+
+// Hardened USBGuard / BadUSB (Nohl & Lell 2014) descriptor-hash + port-pinning + behavioral policy.
+@derive(Copy)
+struct UsbRuleHard {
+    active: bool = false,
+    vid: u16 = 0,
+    pid: u16 = 0,
+    usb_class: u8 = 0,
+    port_path_hash: u32 = 0,
+    desc_hash: u32 = 0,
+    max_key_eps: u16 = 40, // human max typing/repeat rate ceiling (blocks Teensy injection bursts!)
+}
+
+@derive(Copy)
+struct UsbProbe {
+    vid: u16 = 0,
+    pid: u16 = 0,
+    usb_class: u8 = 0,
+    port_path_hash: u32 = 0,
+    desc_hash: u32 = 0,
+    composite_hid_storage: bool = false,
+    key_events_per_s: u16 = 0,
+}
+
+fn usb_eval_hardened(rule: UsbRuleHard, p: UsbProbe) -> u8 {
+    if !rule.active { return USB_VERDICT_DENY }
+    // Reject composite HID+MassStorage (classic BadUSB dual-personality payload!).
+    if p.composite_hid_storage { return USB_VERDICT_DENY }
+    // Reject impossible keystroke burst rates (Rubber Ducky / Teensy injection).
+    if p.usb_class == USB_CLASS_HID && p.key_events_per_s > rule.max_key_eps { return USB_VERDICT_DENY }
+    if rule.vid != p.vid || rule.pid != p.pid || rule.usb_class != p.usb_class { return USB_VERDICT_DENY }
+    // Require descriptor hash & physical port-topology match (defeats bare VID:PID spoofing!).
+    if rule.desc_hash != p.desc_hash || rule.port_path_hash != p.port_path_hash { return USB_VERDICT_DENY }
+    USB_VERDICT_ALLOW
+}
+
+// ---------- 3. Authenticated Anti-Replay Enterprise Chat Channel + RFC 6479 + PQC Ratchet ----------
+@derive(Copy)
+struct ChatState {
+    last_seq: u64 = 0,
+    // RFC 6479 64-bit sliding-window replay bitmap (handles out-of-order packets!).
+    window_bits: u64 = 0,
+    msg_count: u64 = 0,
+    unread: u64 = 0,
+    rejected: u64 = 0,
+    ratchet_epoch: u64 = 0,
+    chain_key: [u8; 32] = [0u8; 32],
+}
+
+fn chat_accept_msg(mut c: ChatState, sender_id: u64, seq: u64, authenticated: bool) -> bool {
+    if !authenticated || sender_id == 0 || seq <= c.last_seq {
+        c.rejected += 1
+        return false
+    }
+    c.last_seq = seq
+    c.msg_count += 1
+    c.unread += 1
+    true
+}
+
+// RFC 6479 sliding-window replay protection (window = 64 packets, supports out-of-order delivery).
+fn chat_accept_ooo(mut c: ChatState, sender_id: u64, seq: u64, authenticated: bool) -> bool {
+    if !authenticated || sender_id == 0 || seq == 0 {
+        c.rejected += 1
+        return false
+    }
+    if seq > c.last_seq {
+        let shift = seq - c.last_seq
+        c.window_bits = if shift >= 64 { 1u64 } else { (c.window_bits << shift.to_u32()) | 1u64 }
+        c.last_seq = seq
+    } else {
+        let diff = c.last_seq - seq
+        if diff >= 64 {
+            c.rejected += 1
+            return false // too old (outside window)
+        }
+        let bit = 1u64 << diff.to_u32()
+        if (c.window_bits & bit) != 0 {
+            c.rejected += 1
+            return false // duplicate replay!
+        }
+        c.window_bits = c.window_bits | bit
+    }
+    c.msg_count += 1
+    c.unread += 1
+    true
+}
+
+// Pure-PQC symmetric/KEM ratchet step (SHA3-256 domain-separated KDF — zero classical DH!).
+// Forward secrecy & post-compromise recovery when fed fresh ML-KEM-768 shared secret `kem_ss`.
+fn chat_ratchet_step(mut c: ChatState, kem_ss: [u8; 32]) -> [u8; 32] {
+    let buf: [u8; 80] = [0u8; 80]
+    let tag: [u8; 8] = [82, 66, 68, 80, 81, 82, 84, 49] // "RBDPQRT1"
+    for i: u64 in 0..8 { buf[i] = tag[i] }
+    for i: u64 in 0..8 { buf[8 + i] = ((c.ratchet_epoch >> (i * 8).to_u32()) & 255).to_u8() }
+    for i: u64 in 0..32 {
+        buf[16 + i] = c.chain_key[i]
+        buf[48 + i] = kem_ss[i]
+    }
+    let next_ck = sha3_256(buf)
+    c.chain_key = next_ck
+    c.ratchet_epoch += 1
+    next_ck
+}
+
+// ---------- 4. Scheduled Windows / Agent-Screen Auto-Runner (zero polling!) ----------
+@derive(Copy)
+struct SchedJob {
+    active: bool = false,
+    job_id: u16 = 0,
+    app_id: u16 = 0,
+    next_fire_s: u64 = 0,
+    interval_s: u64 = 0, // 0 = one-shot
+    sleep_when_done: bool = true,
+    runs: u64 = 0,
+}
+
+@derive(Copy)
+struct ScheduleTable {
+    jobs: [SchedJob; 8] = [SchedJob {}; 8],
+}
+
+fn sched_add(mut t: ScheduleTable, job_id: u16, app_id: u16, first_fire_s: u64, interval_s: u64) -> bool {
+    if first_fire_s == 0 { return false }
+    for i: u64 in 0..8 {
+        if !t.jobs[i].active {
+            t.jobs[i] = SchedJob { active: true, job_id, app_id, next_fire_s: first_fire_s, interval_s, sleep_when_done: true }
+            return true
+        }
+    }
+    false
+}
+
+// Returns next earliest timerfd deadline (0 = completely dormant, zero wakeups!).
+fn sched_next_wakeup_s(t: ScheduleTable) -> u64 {
+    let best = 0u64
+    for i: u64 in 0..8 {
+        if t.jobs[i].active {
+            if best == 0 || t.jobs[i].next_fire_s < best { best = t.jobs[i].next_fire_s }
+        }
+    }
+    best
+}
+
+const MISSED_SKIP: u8 = 0
+const MISSED_COALESCE_ONE: u8 = 1
+const MISSED_CATCH_UP: u8 = 2
+
+fn sched_fire_due_policy(mut t: ScheduleTable, now_s: u64, policy: u8) -> u64 {
+    let fired = 0u64
+    for i: u64 in 0..8 {
+        if t.jobs[i].active && now_s >= t.jobs[i].next_fire_s {
+            if t.jobs[i].interval_s == 0 {
+                t.jobs[i].runs += 1
+                fired += 1
+                t.jobs[i].active = false
+            } else {
+                let overdue = now_s - t.jobs[i].next_fire_s
+                let missed = overdue / t.jobs[i].interval_s
+                if policy == MISSED_CATCH_UP {
+                    let count = missed + 1
+                    t.jobs[i].runs += count
+                    fired += count
+                } else if policy == MISSED_COALESCE_ONE {
+                    t.jobs[i].runs += 1
+                    fired += 1
+                } else {
+                    // MISSED_SKIP: fire only if not stale past one full interval
+                    if missed == 0 {
+                        t.jobs[i].runs += 1
+                        fired += 1
+                    }
+                }
+                // Phase-preserving advance strictly beyond now_s (no suspend/resume catch-up loop!).
+                t.jobs[i].next_fire_s += (missed + 1) * t.jobs[i].interval_s
+            }
+        }
+    }
+    fired
+}
+
+fn sched_fire_due(mut t: ScheduleTable, now_s: u64) -> u64 {
+    sched_fire_due_policy(mut t, now_s, MISSED_COALESCE_ONE)
+}
+
+fn entp_counterexample() -> u64 {
+    // 1. Remote desktop damage tile + semantic tree epoch header roundtrip.
+    let h = RdpTileHdr { pts_us: 16667, x: 120, y: 80, w: 320, h: 200, tree_epoch: 42, payload_len: 1024 }
+    let wire: [u8; 28] = [0u8; 28]
+    rdp_encode_hdr(h, mut wire)
+    let h2 = RdpTileHdr {}
+    if !rdp_decode_hdr(wire, mut h2) || h2.pts_us != 16667 || h2.tree_epoch != 42 || h2.w != 320 { return 1 }
+    let bad_w = wire; bad_w[16] = 0; bad_w[17] = 0 // w == 0 rejected!
+    if rdp_decode_hdr(bad_w, mut h2) { return 2 }
+
+    // 2. Enterprise USB policy: blocks mass storage & unknown HID BadUSB; allows explicit allowlist!
+    let pol = DevicePolicy {}
+    pol.rules[0] = UsbRule { active: true, vid: 0x05ac, pid: 0x024f, usb_class: USB_CLASS_HID } // approved keyboard
+    if usb_eval_policy(mut pol, 0x0781, 0x5583, USB_CLASS_MASS_STORAGE) != USB_VERDICT_DENY { return 3 }
+    if usb_eval_policy(mut pol, 0xfeed, 0xbad0, USB_CLASS_HID) != USB_VERDICT_DENY { return 4 } // BadUSB!
+    if usb_eval_policy(mut pol, 0x05ac, 0x024f, USB_CLASS_HID) != USB_VERDICT_ALLOW { return 5 }
+    if usb_eval_policy(mut pol, 0x1d6b, 0x0003, USB_CLASS_HUB) != USB_VERDICT_ALLOW { return 6 }
+
+    // 3. Authenticated chat anti-replay rejects unauthenticated & replayed messages!
+    let cs = ChatState {}
+    if chat_accept_msg(mut cs, 7, 1, false) { return 7 }
+    if !chat_accept_msg(mut cs, 7, 1, true) || cs.unread != 1 { return 8 }
+    if chat_accept_msg(mut cs, 7, 1, true) || cs.rejected != 2 { return 9 }
+
+    // 4. Zero-polling scheduled windows: exact earliest wakeup & one-shot auto-deactivation!
+    let st = ScheduleTable {}
+    if sched_next_wakeup_s(st) != 0 { return 10 } // dormant!
+    if !sched_add(mut st, 1, 10, 1000, 300) { return 11 }
+    if !sched_add(mut st, 2, 11, 500, 0) { return 12 }
+    if sched_next_wakeup_s(st) != 500 { return 13 }
+    if sched_fire_due(mut st, 500) != 1 { return 14 }
+    if sched_next_wakeup_s(st) != 1000 { return 15 } // one-shot job 2 deactivated!
+    if sched_fire_due(mut st, 1000) != 1 || st.jobs[0].next_fire_s != 1300 { return 16 }
+
+    // 5. Hardened USBGuard/BadUSB checks: blocks spoofed descriptor/port, composite HID+Storage, and key burst!
+    let rule = UsbRuleHard { active: true, vid: 0x05ac, pid: 0x024f, usb_class: USB_CLASS_HID, port_path_hash: 0x1234, desc_hash: 0xabcd, max_key_eps: 40 }
+    let good = UsbProbe { vid: 0x05ac, pid: 0x024f, usb_class: USB_CLASS_HID, port_path_hash: 0x1234, desc_hash: 0xabcd, composite_hid_storage: false, key_events_per_s: 12 }
+    if usb_eval_hardened(rule, good) != USB_VERDICT_ALLOW { return 17 }
+    let spoof_desc = good; spoof_desc.desc_hash = 0xdead
+    if usb_eval_hardened(rule, spoof_desc) != USB_VERDICT_DENY { return 18 }
+    let bad_comp = good; bad_comp.composite_hid_storage = true
+    if usb_eval_hardened(rule, bad_comp) != USB_VERDICT_DENY { return 19 }
+    let ducky = good; ducky.key_events_per_s = 250
+    if usb_eval_hardened(rule, ducky) != USB_VERDICT_DENY { return 20 }
+
+    // 6. RFC 6479 sliding-window out-of-order replay + pure-PQC SHA3-256 ratchet step!
+    let cs2 = ChatState {}
+    if !chat_accept_ooo(mut cs2, 7, 10, true) { return 21 }
+    if !chat_accept_ooo(mut cs2, 7, 8, true) { return 22 } // out-of-order accepted!
+    if chat_accept_ooo(mut cs2, 7, 8, true) { return 23 }  // duplicate rejected!
+    if !chat_accept_ooo(mut cs2, 7, 80, true) { return 24 }
+    if chat_accept_ooo(mut cs2, 7, 16, true) { return 25 } // 80 - 16 == 64 -> outside window!
+    let ss1: [u8; 32] = [1u8; 32]
+    let ss2: [u8; 32] = [2u8; 32]
+    let k1 = chat_ratchet_step(mut cs2, ss1)
+    let k2 = chat_ratchet_step(mut cs2, ss2)
+    if digest_eq(k1, k2) || cs2.ratchet_epoch != 2 { return 26 }
+
+    // 7. Suspend/resume missed-run coalesce skips storm while preserving phase (1000 + 3*300 = 1900 -> next 2200).
+    let st2 = ScheduleTable {}
+    let _ = sched_add(mut st2, 5, 12, 1000, 300)
+    if sched_fire_due_policy(mut st2, 1950, MISSED_COALESCE_ONE) != 1 { return 27 }
+    if st2.jobs[0].next_fire_s != 2200 { return 28 }
+    0
+}
+
+const ENTP_OK: Verified = Verified(entp_counterexample())
+
+test "enterprise_rt rdp tile usb deny-default pqc chat and scheduled windows" {
+    assert entp_counterexample() == 0
+}

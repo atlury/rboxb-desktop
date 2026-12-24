@@ -1,0 +1,8 @@
+namespace rbd
+
+// Standalone rbd-pqc self-verification CLI (caps: [.Stdio], zero .Fs, zero classical crypto).
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let gate = AUTH_OK.to_u8() + PQC_OK.to_u8()
+    let msg = "rbd-pqc fips203_mlkem768=ntt_roundtrip+mul_comm+cbd2_ok fips204_mldsa65=ntt_roundtrip+p2r_ok\n"
+    try { std.sys.Stdio.write_out(msg)?; gate } catch { std.sys.IoError { .. } => 1 }
+}

@@ -1,0 +1,440 @@
+namespace rbd
+
+// Three-process pure Blood desktop IPC peer (rbd-mp-peer, caps: [.Stdio, .Env, .Fs]).
+// Launched as 3 separate real Linux OS processes by tests/rbd_mp_desktop_test.py:
+//   - "daemon":      cli_fd, agt_fd, mem_fd (passed explicitly on argv)
+//   - "desk-client": cli_fd, mem_fd
+//   - "olo-agent":   agt_fd
+//
+// Proves real multi-process separation end-to-end:
+//   1. Kernel epoll multiplexing two live AF_UNIX client processes + real SO_PEERCRED UID auth
+//   2. Real 32x16 RGBA framebuffer rendered by desk-client into sealed memfd (crc32 verified + EPERM)
+//   3. Keyed LiveTreeBroker reorder diff preserving opaque node_id=101 + FLAG_UNTRUSTED_LABEL JSON
+//   4. FIPS 203 ML-KEM-768 + "RBP2" v2 transcript-bound encrypted agent channel + ML-DSA-65 SsoToken
+//   5. Live enforcement of unsealed attach, cross-client hijack, raw XY denial, stale tree_epoch=1,
+//      routed named click ("Save", epoch=2) -> desk-client commit -> parked waiter woken ->
+//      dmn_retire_credit + dmn_detach_shm + Nygard HalfOpen recovery!
+
+@repr(C)
+@derive(Copy)
+struct EpollEvM { events: u32 = 0, data_lo: u32 = 0, data_hi: u32 = 0 } // packed 12B on Linux x86_64
+
+@repr(C)
+@derive(Copy)
+struct UCredM { pid: i32 = 0, uid: u32 = 0, gid: u32 = 0 } // Linux struct ucred (12B)
+
+extern service MpSys {
+    fn fcntl_i(fd: i32, cmd: i32, arg: i32) -> i32 fails { std.os.Errno } = "fcntl"
+    fn getsockopt_cred(fd: i32, level: i32, opt: i32, mut cred: UCredM, mut len: u32) -> i32 fails { std.os.Errno } = "getsockopt"
+    fn read_fd(fd: i32, mut buf: [u8], len: u64) -> i64 fails { std.os.Errno } = "read"
+    fn write_fd(fd: i32, buf: [u8], len: u64) -> i64 fails { std.os.Errno } = "write"
+    fn lseek_fd(fd: i32, off: i64, whence: i32) -> i64 fails { std.os.Errno } = "lseek"
+    fn close_fd(fd: i32) -> i32 = "close"
+    fn epoll_new(flags: i32) -> i32 fails { std.os.Errno } = "epoll_create1"
+    fn epoll_add(ep: i32, op: i32, fd: i32, mut ev: EpollEvM) -> i32 fails { std.os.Errno } = "epoll_ctl"
+    fn epoll_wt(ep: i32, mut ev: EpollEvM, maxev: i32, ms: i32) -> i32 fails { std.os.Errno } = "epoll_wait"
+}
+
+const MP_SEALS: i32 = 1 | 2 | 4 | 8 // F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE
+const MP_F_ADD_SEALS: i32 = 1033
+const MP_F_GET_SEALS: i32 = 1034
+const MP_SOL_SOCKET: i32 = 1
+const MP_SO_PEERCRED: i32 = 17
+const MP_FB_W: u32 = 32
+const MP_FB_H: u32 = 16
+const MP_FB_BYTES: u64 = 32 * 16 * 4 // 2048B real RGBA surface
+
+const MP_OP_ATTACH_UNSEALED: u8 = 1
+const MP_OP_HIJACK_COMMIT: u8 = 2
+const MP_OP_RAW_XY: u8 = 3
+const MP_OP_CLICK_NAMED: u8 = 4
+const MP_OP_INSPECT_JSON: u8 = 5
+
+const MP_DC_ATTACH: u8 = 10
+const MP_DC_TREE: u8 = 11
+const MP_DC_CLICK: u8 = 12
+const MP_DC_COMMIT: u8 = 13
+
+fn mp_write_exact(fd: i32, buf: [u8]) needs { MpSys } fails { std.os.Errno } {
+    let off = 0u64
+    while off < buf.len {
+        let rem = buf.len - off
+        let n = MpSys.write_fd(fd, buf[off..], rem)?
+        if n <= 0 { fail std.os.Errno { code: 5 } }
+        off += n.to_u64()
+    }
+}
+
+fn mp_read_exact(fd: i32, mut buf: [u8]) needs { MpSys } fails { std.os.Errno } {
+    let off = 0u64
+    while off < buf.len {
+        let rem = buf.len - off
+        let n = MpSys.read_fd(fd, mut buf[off..], rem)?
+        if n <= 0 { fail std.os.Errno { code: 5 } }
+        off += n.to_u64()
+    }
+}
+
+fn mp_send_frame(fd: i32, buf: [u8]) needs { MpSys } fails { std.os.Errno } {
+    let len_b: [u8; 4] = [0u8; 4]
+    let n = buf.len.to_u32()
+    len_b[0] = (n & 255).to_u8()
+    len_b[1] = ((n >> 8) & 255).to_u8()
+    len_b[2] = ((n >> 16) & 255).to_u8()
+    len_b[3] = ((n >> 24) & 255).to_u8()
+    mp_write_exact(fd, len_b)?
+    mp_write_exact(fd, buf)?
+}
+
+fn mp_recv_frame(fd: i32, mut out: std.bytes.Bytes) needs { MpSys } fails { std.os.Errno } {
+    let len_b: [u8; 4] = [0u8; 4]
+    mp_read_exact(fd, mut len_b)?
+    let n = len_b[0].to_u64() | (len_b[1].to_u64() << 8) | (len_b[2].to_u64() << 16) | (len_b[3].to_u64() << 24)
+    if n > 16384 { fail std.os.Errno { code: 22 } }
+    let chunk: [u8; 256] = [0u8; 256]
+    let rem = n
+    while rem > 0 {
+        let take = if rem > 256 { 256u64 } else { rem }
+        mp_read_exact(fd, mut chunk[..take])?
+        out.push_bytes(chunk[..take])
+        rem -= take
+    }
+}
+
+fn mp_make_agent_token(root_key: [u8; 32]) -> SsoToken {
+    let tok = token_issue(root_key, 9, PERM_ALL, 0xffffffff, 999999, b"/")
+    let _ = token_attenuate(mut tok, PERM_READ, 2, 500, b"/screen1")
+    tok
+}
+
+fn mp_build_agent_req(op: u8, win_id: u16, name_id: u16, expected_epoch: u64, sig: [u8; 3309]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(op)
+    b.push_byte((win_id & 255).to_u8())
+    b.push_byte(((win_id >> 8) & 255).to_u8())
+    b.push_byte((name_id & 255).to_u8())
+    b.push_byte(((name_id >> 8) & 255).to_u8())
+    b.push_byte((expected_epoch & 255).to_u8())
+    b.push_byte(((expected_epoch >> 8) & 255).to_u8())
+    b.push_bytes(sig)
+    b
+}
+
+fn mp_wait_fd(ep: i32, want_tag: u32) needs { MpSys } fails { std.os.Errno } {
+    let out = EpollEvM {}
+    let n = MpSys.epoll_wt(ep, mut out, 1, 5000)?
+    if n != 1 || out.data_lo != want_tag { fail std.os.Errno { code: 5 } }
+}
+
+fn mp_verify_sealed_eperm(mfd: i32) -> bool needs { MpSys } fails { std.os.Errno } {
+    let got = MpSys.fcntl_i(mfd, MP_F_GET_SEALS, 0)?
+    if (got & MP_SEALS) != MP_SEALS { return false }
+    let bad: [u8; 1] = [0x99]
+    try {
+        let _ = MpSys.write_fd(mfd, bad, 1)?
+        false
+    } catch {
+        std.os.Errno { code } => code == 1, // EPERM
+    }
+}
+
+fn mp_peer_cred(fd: i32) -> UCredM needs { MpSys } fails { std.os.Errno } {
+    let cred = UCredM {}
+    let len = 12u32
+    let _ = MpSys.getsockopt_cred(fd, MP_SOL_SOCKET, MP_SO_PEERCRED, mut cred, mut len)?
+    if cred.pid <= 0 || len != 12 { fail std.os.Errno { code: 22 } }
+    cred
+}
+
+fn mp_bytes_contains(hay: [u8], needle: [u8]) -> bool {
+    if needle.len > hay.len { return false }
+    for i: u64 in 0..(hay.len - needle.len + 1) {
+        if std.bytes.eq(hay[i..(i + needle.len)], needle) { return true }
+    }
+    false
+}
+
+fn mp_render_button_surface() -> Framebuffer {
+    let fb = fb_new(MP_FB_W, MP_FB_H, rgba_rgb(0xe2e6ec))
+    let clip = fb_bounds(fb)
+    fb_fill_rect(mut fb, rect_new(2, 2, 30, 14), clip, rgba_rgb(0x2f7cf6))
+    fb_draw_circle(mut fb, 8, 8, 3, clip, rgba_white())
+    fb
+}
+
+fn run_mp_daemon(cli_fd: i32, agt_fd: i32, mem_fd: i32) -> u8 needs { MpSys, std.sys.Stdio } fails { std.os.Errno } {
+    let ep = MpSys.epoll_new(524288)?
+    let ev_c = EpollEvM { events: 1, data_lo: 1, data_hi: 0 }
+    let ev_a = EpollEvM { events: 1, data_lo: 2, data_hi: 0 }
+    let _ = MpSys.epoll_add(ep, EPOLL_CTL_ADD.to_i32(), cli_fd, mut ev_c)?
+    let _ = MpSys.epoll_add(ep, EPOLL_CTL_ADD.to_i32(), agt_fd, mut ev_a)?
+
+    // Authenticate BOTH peer processes via real Linux kernel SO_PEERCRED!
+    let cli_cred = mp_peer_cred(cli_fd)?
+    let agt_cred = mp_peer_cred(agt_fd)?
+
+    // 1. Wait for desk-client ATTACH carrying crc32_ieee of the real 32x16 rendered RGBA surface!
+    mp_wait_fd(ep, 1)?
+    let msg: [u8; 8] = [0u8; 8]
+    mp_read_exact(cli_fd, mut msg)?
+    if msg[0] != MP_DC_ATTACH { return 1 }
+    let want_crc = msg[4].to_u32() | (msg[5].to_u32() << 8) | (msg[6].to_u32() << 16) | (msg[7].to_u32() << 24)
+
+    // Independently verify all 4 kernel memfd seals + EPERM + full 2048B pixel crc32!
+    if !mp_verify_sealed_eperm(mem_fd)? { return 2 }
+    let _ = MpSys.lseek_fd(mem_fd, 0, 0)?
+    let px: [u8; 2048] = [0u8; 2048]
+    mp_read_exact(mem_fd, mut px)?
+    if crc32_ieee(px) != want_crc { return 3 }
+
+    let broker = DaemonBroker {}
+    let c_desk = dmn_connect(mut broker, 1, PERM_READ | PERM_WRITE)
+    let c_agent = dmn_connect(mut broker, 1, PERM_READ)
+    if dmn_attach_shm(mut broker, c_desk, 10, MP_FB_W.to_u16(), MP_FB_H.to_u16(), true) != DMN_OK_CODE { return 4 }
+
+    // Initial TREE publish (node_id=101, name_id=7 "Save").
+    mp_wait_fd(ep, 1)?
+    mp_read_exact(cli_fd, mut msg)?
+    if msg[0] != MP_DC_TREE { return 5 }
+    let app_id = msg[1].to_u16() | (msg[2].to_u16() << 8)
+    let nid = msg[3].to_u16() | (msg[4].to_u16() << 8)
+    let name_id = msg[5].to_u16() | (msg[6].to_u16() << 8)
+    let screen_id = msg[7]
+
+    let tree = LiveTreeBroker {}
+    let slot = LiveAppSlot {}
+    slot.node_count = 1
+    slot.node_ids[0] = nid
+    slot.node_names[0] = name_id
+    slot.node_roles[0] = ROLE_BUTTON
+    slot.node_flags[0] = FLAG_VISIBLE | FLAG_ENABLED
+    slot.node_x1[0] = 2; slot.node_y1[0] = 2; slot.node_x2[0] = 30; slot.node_y2[0] = 14
+    if olo_publish_tree(mut tree, screen_id, app_id, slot) != 1 { return 6 }
+    // Drain initial EV_ADDED.
+    let ev = SemanticEvent {}
+    if !olo_pop_ev(mut tree, mut ev) || ev.kind != EV_ADDED { return 6 }
+
+    // Second live TREE update: keyed reorder inserting untrusted node_id=102 (name=9) BEFORE node_id=101!
+    mp_wait_fd(ep, 1)?
+    mp_read_exact(cli_fd, mut msg)?
+    if msg[0] != MP_DC_TREE { return 7 }
+    let u_nid = msg[3].to_u16() | (msg[4].to_u16() << 8)
+    let u_name = msg[5].to_u16() | (msg[6].to_u16() << 8)
+    let slot2 = LiveAppSlot {}
+    slot2.node_count = 2
+    slot2.node_ids[0] = u_nid; slot2.node_names[0] = u_name; slot2.node_roles[0] = ROLE_BUTTON
+    slot2.node_flags[0] = FLAG_VISIBLE | FLAG_ENABLED | FLAG_UNTRUSTED_LABEL
+    slot2.node_x1[0] = 0; slot2.node_y1[0] = 0; slot2.node_x2[0] = 16; slot2.node_y2[0] = 10
+    slot2.node_ids[1] = nid; slot2.node_names[1] = name_id; slot2.node_roles[1] = ROLE_BUTTON
+    slot2.node_flags[1] = FLAG_VISIBLE | FLAG_ENABLED
+    slot2.node_x1[1] = 2; slot2.node_y1[1] = 2; slot2.node_x2[1] = 30; slot2.node_y2[1] = 14
+    if olo_publish_tree(mut tree, screen_id, app_id, slot2) != 2 { return 7 }
+    // Keyed diff MUST emit EXACTLY 1 EV_ADDED (for u_name), ZERO false diffs on preserved nid=101!
+    if !olo_pop_ev(mut tree, mut ev) || ev.kind != EV_ADDED || ev.name_id != u_name { return 7 }
+    if olo_pop_ev(mut tree, mut ev) { return 7 }
+
+    // Park agent waiter on win 10 epoch 2 so desk-client commit wakes it!
+    if dmn_park_waiter(mut broker, c_agent, 10, 2) != DMN_OK_CODE { return 8 }
+
+    // 2. ML-KEM-768 + RBP2 v2 transcript-bound handshake with olo-agent.
+    let idp = DsaKeyPair {}
+    mldsa65_keygen([0x33u8; 32], mut idp)
+    let kkp = kem_keygen([0x11u8; 32], [0x22u8; 32])
+    mp_send_frame(agt_fd, kkp.ek)?
+    mp_wait_fd(ep, 2)?
+    let ct_b = std.bytes.Bytes.new()
+    mp_recv_frame(agt_fd, mut ct_b)?
+    if ct_b.len() != 1088 { return 9 }
+    let ct: [u8; 1088] = [0u8; 1088]
+    let cv = ct_b.view_of()
+    for i: u64 in 0..1088 { ct[i] = cv[i] }
+    let ss = kem_decaps(kkp.dk, ct)
+    let tr_buf = std.bytes.Bytes.new()
+    tr_buf.push_bytes(kkp.ek)
+    tr_buf.push_bytes(ct)
+    let tr_h = sha3_256(tr_buf.view_of())
+    let k_ad = pqc_wire_derive_keys(ss, tr_h, 0)
+    let k_da = pqc_wire_derive_keys(ss, tr_h, 1)
+
+    let root_key: [u8; 32] = [0x42u8; 32]
+    let tok_digest = sso_token_digest(mp_make_agent_token(root_key))
+    let last_seq = 0u64
+    let out_seq = 0u64
+    let frame_epoch = 1u8
+
+    // 3. Process 6 encrypted agent requests multiplexed via epoll!
+    for round: u64 in 0..6 {
+        mp_wait_fd(ep, 2)?
+        let pkt = std.bytes.Bytes.new()
+        mp_recv_frame(agt_fd, mut pkt)?
+        let plain = std.bytes.Bytes.new()
+        if pqc_wire_open_v2(k_ad, pkt.view_of(), last_seq, mut plain) != PQCW_OK { return 10 }
+        let pv = plain.view_of()
+        if pv.len != 3316 { return 11 }
+        let op = pv[0]
+        let win_id = pv[1].to_u16() | (pv[2].to_u16() << 8)
+        let req_name = pv[3].to_u16() | (pv[4].to_u16() << 8)
+        let req_ep = pv[5].to_u64() | (pv[6].to_u64() << 8)
+        let sig: [u8; 3309] = [0u8; 3309]
+        for i: u64 in 0..3309 { sig[i] = pv[7 + i] }
+        if !mldsa65_verify(idp.pk, tok_digest, sig) { return 12 }
+        last_seq = rd_u64_le(pkt.view_of(), 6)
+
+        if op == MP_OP_INSPECT_JSON {
+            let j = olo_format_node_json_ex(app_id, ROLE_BUTTON, u_name, 0, 0, 16, 10, true)
+            out_seq += 1
+            let rpkt = pqc_wire_seal_v2(k_da, op, out_seq, j.view_of())
+            mp_send_frame(agt_fd, rpkt.view_of())?
+            continue
+        }
+        let rc = 0u8
+        let woken = 0u64
+        if op == MP_OP_ATTACH_UNSEALED {
+            rc = dmn_attach_shm(mut broker, c_agent, win_id, MP_FB_W.to_u16(), MP_FB_H.to_u16(), false)
+        } else if op == MP_OP_HIJACK_COMMIT {
+            rc = dmn_commit_frame(mut broker, c_agent, win_id, mut woken)
+        } else if op == MP_OP_RAW_XY {
+            rc = olo_live_drive_epoch(tree, SOCK_CLASS_AGENT, agt_cred.uid, cli_cred.uid, app_id, ROLE_BUTTON, req_name, true, req_ep)
+        } else if op == MP_OP_CLICK_NAMED {
+            rc = olo_live_drive_epoch(tree, SOCK_CLASS_AGENT, agt_cred.uid, cli_cred.uid, app_id, ROLE_BUTTON, req_name, false, req_ep)
+            if rc == OLO_OK {
+                let clk: [u8; 8] = [MP_DC_CLICK, (win_id & 255).to_u8(), ((win_id >> 8) & 255).to_u8(), (req_name & 255).to_u8(), ((req_name >> 8) & 255).to_u8(), 0, 0, 0]
+                mp_write_exact(cli_fd, clk)?
+                mp_wait_fd(ep, 1)?
+                mp_read_exact(cli_fd, mut msg)?
+                if msg[0] != MP_DC_COMMIT || msg[1] != 2 { return 13 }
+                let crc = dmn_commit_frame(mut broker, c_desk, win_id, mut woken)
+                if crc != DMN_OK_CODE || woken != 1 { return 14 }
+                frame_epoch = msg[1]
+            }
+        } else {
+            return 15
+        }
+        let resp: [u8; 3] = [rc, frame_epoch, woken.to_u8()]
+        out_seq += 1
+        let rpkt = pqc_wire_seal_v2(k_da, op, out_seq, resp)
+        mp_send_frame(agt_fd, rpkt.view_of())?
+        let _ = round
+    }
+
+    // Exercise full broker teardown + Nygard HalfOpen recovery lifecycle!
+    let _ = dmn_retire_credit(mut broker, c_desk)
+    if dmn_detach_shm(mut broker, c_desk, 10) != 1 { return 16 }
+    let _ = dmn_disconnect(mut broker, c_desk)
+    if !dmn_spawn_child(mut broker, 1, 1) { return 17 }
+    if !dmn_child_crashed_at(mut broker, 1, 1000) || dmn_child_crashed_at(mut broker, 1, 2000) { return 18 }
+    if !dmn_try_half_open(mut broker, 1, 65000, 60000) || !dmn_probe_succeeded(mut broker, 1) { return 19 }
+    let _ = MpSys.close_fd(ep)
+    std.sys.Stdio.eprintln("rbd-mp-daemon procs=3 epoll_mux=ok peercred=ok fb_crc=ok memfd_sealed=ok mfd_eperm=ok reorder_diff=ok taint_json=ok mlkem768=ok rbp2_v2=ok mldsa65=ok checks=6/6 half_open=ok named_click=Save frame_epoch=2")
+    0
+}
+
+fn run_mp_client(cli_fd: i32, mem_fd: i32) -> u8 needs { MpSys, std.sys.Stdio } fails { std.os.Errno } {
+    // 1. Render REAL 32x16 RGBA button framebuffer, compute crc32_ieee, write to memfd & seal!
+    let fb = mp_render_button_surface()
+    let px = fb.pixels.view_of()
+    if px.len != MP_FB_BYTES { return 20 }
+    let crc = crc32_ieee(px)
+    mp_write_exact(mem_fd, px)?
+    let _ = MpSys.fcntl_i(mem_fd, MP_F_ADD_SEALS, MP_SEALS)?
+    if !mp_verify_sealed_eperm(mem_fd)? { return 21 }
+
+    // 2. Send ATTACH (with surface crc32) + TREE #1 (nid=101, "Save") + TREE #2 (reordered w/ untrusted nid=102).
+    let att: [u8; 8] = [
+        MP_DC_ATTACH, 10, 0, 0,
+        (crc & 255).to_u8(), ((crc >> 8) & 255).to_u8(), ((crc >> 16) & 255).to_u8(), ((crc >> 24) & 255).to_u8(),
+    ]
+    mp_write_exact(cli_fd, att)?
+    let tree1: [u8; 8] = [MP_DC_TREE, 44, 1, 101, 0, 7, 0, 1] // app_id=300, nid=101, name_id=7, screen=1
+    mp_write_exact(cli_fd, tree1)?
+    let tree2: [u8; 8] = [MP_DC_TREE, 44, 1, 102, 0, 9, 0, 1] // untrusted nid=102, name_id=9 inserted first
+    mp_write_exact(cli_fd, tree2)?
+
+    // 3. Block for routed named CLICK(Save) from daemon, reply COMMIT(epoch=2).
+    let cmd: [u8; 8] = [0u8; 8]
+    mp_read_exact(cli_fd, mut cmd)?
+    if cmd[0] != MP_DC_CLICK || cmd[1] != 10 || cmd[3] != 7 { return 22 }
+    let cmt: [u8; 8] = [MP_DC_COMMIT, 2, 10, 0, 0, 0, 0, 0]
+    mp_write_exact(cli_fd, cmt)?
+    std.sys.Stdio.eprintln("rbd-mp-client fb=32x16 sealed=ok eperm=ok reorder=ok clicked=Save committed=2")
+    0
+}
+
+fn run_mp_agent(agt_fd: i32) -> u8 needs { MpSys, std.sys.Stdio } fails { std.os.Errno } {
+    let ek_b = std.bytes.Bytes.new()
+    mp_recv_frame(agt_fd, mut ek_b)?
+    if ek_b.len() != 1184 { return 30 }
+    let ek: [u8; 1184] = [0u8; 1184]
+    let ev = ek_b.view_of()
+    for i: u64 in 0..1184 { ek[i] = ev[i] }
+    let cap = kem_encaps(ek, [0x5au8; 32])
+    if !cap.ok { return 31 }
+    mp_send_frame(agt_fd, cap.ct)?
+    let tr_buf = std.bytes.Bytes.new()
+    tr_buf.push_bytes(ek)
+    tr_buf.push_bytes(cap.ct)
+    let tr_h = sha3_256(tr_buf.view_of())
+    let k_ad = pqc_wire_derive_keys(cap.ss, tr_h, 0)
+    let k_da = pqc_wire_derive_keys(cap.ss, tr_h, 1)
+
+    let idp = DsaKeyPair {}
+    mldsa65_keygen([0x33u8; 32], mut idp)
+    let root_key: [u8; 32] = [0x42u8; 32]
+    let sig: [u8; 3309] = [0u8; 3309]
+    if !mldsa65_sign(idp.sk, sso_token_digest(mp_make_agent_token(root_key)), [0x77u8; 32], mut sig) { return 32 }
+
+    let ops: [u8; 6] = [MP_OP_INSPECT_JSON, MP_OP_ATTACH_UNSEALED, MP_OP_HIJACK_COMMIT, MP_OP_RAW_XY, MP_OP_CLICK_NAMED, MP_OP_CLICK_NAMED]
+    let wins: [u16; 6] = [10, 12, 10, 10, 10, 10]
+    let eps: [u64; 6] = [0, 0, 0, 2, 1, 2] // epoch=1 is now stale after live reorder bumped tree_epoch to 2!
+    let want: [u8; 6] = [0, DMN_ERR_UNSEALED, DMN_ERR_DENIED, OLO_ERR_HUMAN_CTRL, OLO_ERR_STALE_EPOCH, OLO_OK]
+    let last_rx = 0u64
+
+    for i: u64 in 0..6 {
+        let req = mp_build_agent_req(ops[i], wins[i], 7, eps[i], sig)
+        let pkt = pqc_wire_seal_v2(k_ad, ops[i], i + 1, req.view_of())
+        mp_send_frame(agt_fd, pkt.view_of())?
+        let rpkt = std.bytes.Bytes.new()
+        mp_recv_frame(agt_fd, mut rpkt)?
+        let rplain = std.bytes.Bytes.new()
+        if pqc_wire_open_v2(k_da, rpkt.view_of(), last_rx, mut rplain) != PQCW_OK { return 33 }
+        last_rx = rd_u64_le(rpkt.view_of(), 6)
+        let rv = rplain.view_of()
+        if i == 0 {
+            let want_j: [u8; 16] = [34, 117, 110, 116, 114, 117, 115, 116, 101, 100, 34, 58, 116, 114, 117, 101] // "untrusted":true
+            if !mp_bytes_contains(rv, want_j) { return 39 }
+        } else {
+            if rv.len != 3 || rv[0] != want[i] { return 40 + i.to_u8() }
+            if i == 5 && (rv[1] != 2 || rv[2] != 1) { return 50 }
+        }
+    }
+    std.sys.Stdio.eprintln("rbd-mp-agent rbp2_v2=ok taint_json=ok mlkem768=ok mldsa65=ok checks=6/6")
+    0
+}
+
+fn mp_parse_fd(b: [u8]) -> i32 {
+    let v = 0i32
+    for i: u64 in 0..b.len {
+        let c = b[i]
+        if c >= 48 && c <= 57 { v = v * 10 + (c - 48).to_i32() }
+    }
+    v
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {
+    let args = std.os.args_bytes()
+    if args.len() < 2 { return 2 }
+    let role = args[0].view_of()
+    try {
+        provide { MpSys, std.mem.Arena } {
+            if std.bytes.eq(role, b"daemon") && args.len() >= 4 {
+                run_mp_daemon(mp_parse_fd(args[1].view_of()), mp_parse_fd(args[2].view_of()), mp_parse_fd(args[3].view_of()))?
+            } else if std.bytes.eq(role, b"client") && args.len() >= 3 {
+                run_mp_client(mp_parse_fd(args[1].view_of()), mp_parse_fd(args[2].view_of()))?
+            } else if std.bytes.eq(role, b"agent") {
+                run_mp_agent(mp_parse_fd(args[1].view_of()))?
+            } else { 3 }
+        }
+    } catch {
+        std.os.Errno { code } => { std.sys.Stdio.eprintln("rbd-mp-peer errno=$code"); 99 },
+    }
+}

@@ -1,0 +1,650 @@
+namespace rbd
+
+// Complete pure-integer DSP & audio codec suite (ported from rustbox-desktop/engines/audio):
+// - Minsky rotation oscillator (zero trig/floats)
+// - Chamberlin state-variable filter (low/band/high/notch)
+// - Q15 ADSR envelope generator
+// - 2-operator integer FM synthesizer
+// - Karplus-Strong plucked-string waveguide
+// - Schroeder comb + allpass reverb
+// - IMA-ADPCM 4-bit codec (exact step-index table)
+// - Q16 linear-phase PCM resampler & SPSC ring buffer
+// - RIFF/WAVE s16le encoder/decoder & 16-band stereo VU/spectrum analyzer.
+
+const FILT_LOW: u8 = 0
+const FILT_BAND: u8 = 1
+const FILT_HIGH: u8 = 2
+const FILT_NOTCH: u8 = 3
+
+const ADSR_IDLE: u8 = 0
+const ADSR_ATTACK: u8 = 1
+const ADSR_DECAY: u8 = 2
+const ADSR_SUSTAIN: u8 = 3
+const ADSR_RELEASE: u8 = 4
+
+fn clamp_i16(v: i64) -> i16 {
+    if v > 32767 { 32767i16 } else if v < -32767 { -32767i16 } else { v.to_i16() }
+}
+
+fn abs_i64_a(v: i64) -> i64 { if v < 0 { -v } else { v } }
+
+// Integer isqrt for radius-stabilized coupled-form quadrature oscillator (Lyons DSP).
+fn isqrt_u64_a(n: u64) -> u64 {
+    if n == 0 { return 0 }
+    let x = n
+    let y = (x + 1) / 2
+    while y < x { x = y; y = (x + n / x) / 2 }
+    x
+}
+
+// Radius-stabilized coupled-form oscillator (zero amplitude drift over arbitrary duration!).
+@derive(Copy)
+struct CoupledOsc {
+    c_q15: i64 = 32713, // cos(2*pi*440/48000) in Q15
+    s_q15: i64 = 1887,  // sin(2*pi*440/48000) in Q15
+    x: i64 = 16384,
+    y: i64 = 0,
+    target_r: i64 = 16384,
+}
+
+fn osc_coupled_next(mut o: CoupledOsc) -> i16 {
+    let nx = (o.c_q15 * o.x - o.s_q15 * o.y) / 32768
+    let ny = (o.s_q15 * o.x + o.c_q15 * o.y) / 32768
+    // Periodically/cheaply pull radius back to target_r using integer isqrt (zero long-term drift!).
+    let r2 = (nx * nx + ny * ny).to_u64()
+    let r = isqrt_u64_a(r2).to_i64()
+    if r > 0 {
+        nx = (nx * o.target_r) / r
+        ny = (ny * o.target_r) / r
+    } else {
+        nx = o.target_r; ny = 0
+    }
+    o.x = nx; o.y = ny
+    clamp_i16(ny)
+}
+
+// 1. Minsky (1972) pure-integer circle rotation oscillator (Q15 coeff).
+@derive(Copy)
+struct MinskyOsc { x: i64 = 16384, y: i64 = 0, eps_q15: i64 = 1888 }
+
+fn minsky_next(mut o: MinskyOsc) -> i16 {
+    let nx = o.x - (o.eps_q15 * o.y) / 32768
+    let ny = o.y + (o.eps_q15 * nx) / 32768
+    o.x = if nx > 32767 { 32767 } else if nx < -32767 { -32767 } else { nx }
+    o.y = if ny > 32767 { 32767 } else if ny < -32767 { -32767 } else { ny }
+    clamp_i16(o.y)
+}
+
+// 2. Chamberlin (1980) integer state-variable filter.
+@derive(Copy)
+struct ChamberlinSvf { lp: i64 = 0, bp: i64 = 0, f_q15: i64 = 4096, q_q15: i64 = 16384 }
+
+fn svf_step(mut s: ChamberlinSvf, inp: i16, mode: u8) -> i16 {
+    let x = inp.to_i64()
+    s.lp += (s.f_q15 * s.bp) / 32768
+    let hp = x - s.lp - (s.q_q15 * s.bp) / 32768
+    s.bp += (s.f_q15 * hp) / 32768
+    // Soft state clamp guarantees BIBO stability under arbitrary input!
+    if s.lp > 65535 { s.lp = 65535 } else if s.lp < -65535 { s.lp = -65535 }
+    if s.bp > 65535 { s.bp = 65535 } else if s.bp < -65535 { s.bp = -65535 }
+    if mode == FILT_LOW { clamp_i16(s.lp) }
+    else if mode == FILT_BAND { clamp_i16(s.bp) }
+    else if mode == FILT_HIGH { clamp_i16(hp) }
+    else { clamp_i16(hp + s.lp) }
+}
+
+// 3. Q15 ADSR envelope generator.
+@derive(Copy)
+struct AdsrQ15 {
+    phase: u8 = 0,
+    level: i64 = 0,
+    atk_step: i64 = 4096,
+    dec_step: i64 = 1024,
+    sus_lvl: i64 = 20000,
+    rel_step: i64 = 2048,
+}
+
+fn adsr_gate_on(mut e: AdsrQ15) { e.phase = ADSR_ATTACK }
+fn adsr_gate_off(mut e: AdsrQ15) { if e.phase != ADSR_IDLE { e.phase = ADSR_RELEASE } }
+
+fn adsr_step(mut e: AdsrQ15) -> i64 {
+    if e.phase == ADSR_ATTACK {
+        e.level += e.atk_step
+        if e.level >= 32767 { e.level = 32767; e.phase = ADSR_DECAY }
+    } else if e.phase == ADSR_DECAY {
+        e.level -= e.dec_step
+        if e.level <= e.sus_lvl { e.level = e.sus_lvl; e.phase = ADSR_SUSTAIN }
+    } else if e.phase == ADSR_RELEASE {
+        e.level -= e.rel_step
+        if e.level <= 0 { e.level = 0; e.phase = ADSR_IDLE }
+    }
+    e.level
+}
+
+// Pure-integer quarter-wave sine LUT (33 entries, 0..pi/2 in Q15) for Chowning (1973) FM synthesis!
+const SIN_Q15_TAB: [i16; 33] = [
+    0, 1608, 3212, 4808, 6393, 7962, 9512, 11039, 12539, 14010, 15446, 16846,
+    18204, 19519, 20787, 22005, 23170, 24279, 25329, 26319, 27245, 28105, 28898, 29621,
+    30273, 30852, 31356, 31785, 32137, 32412, 32609, 32728, 32767,
+]
+
+fn sin_q15_u32(phase: u64) -> i64 {
+    let p = (phase >> 16) & 0xffff
+    let quad = p >> 14 // 0..3
+    let pos = p & 0x3fff
+    let idx = if quad == 0 || quad == 2 { pos } else { 0x3fff - pos }
+    let i0 = (idx >> 9) & 31
+    let frac = (idx & 511).to_i64()
+    let a = SIN_Q15_TAB[i0].to_i64()
+    let b = SIN_Q15_TAB[i0 + 1].to_i64()
+    let mag = a + ((b - a) * frac) / 512
+    if quad < 2 { mag } else { -mag }
+}
+
+fn fm_next_sine(mut f: FmOpPair) -> i16 {
+    let m = sin_q15_u32(f.mod_p)
+    let scaled_mod = (m * f.mod_idx_q15) / 32768
+    let pm = ((f.carrier.to_i64() + scaled_mod * 16384) & 0xffffffff).to_u64()
+    let out = sin_q15_u32(pm)
+    f.carrier = (f.carrier + f.c_inc) & 0xffffffff
+    f.mod_p = (f.mod_p + f.m_inc) & 0xffffffff
+    clamp_i16(out)
+}
+
+// Zavalishin (2012) Zero-Delay-Feedback (TPT) SVF — unconditionally stable up to Nyquist!
+@derive(Copy)
+struct ZdfSvf { ic1eq: i64 = 0, ic2eq: i64 = 0, g_q15: i64 = 4096, k_q15: i64 = 23170 }
+
+fn zdf_svf_step(mut s: ZdfSvf, inp: i16, mode: u8) -> i16 {
+    // g = tan(pi*fc/fs) in Q15 (clamped to [64, 32767]); k = 1/Q in Q15 (>= 4096).
+    let g = if s.g_q15 < 64 { 64i64 } else if s.g_q15 > 32767 { 32767i64 } else { s.g_q15 }
+    let k = if s.k_q15 < 4096 { 4096i64 } else if s.k_q15 > 65536 { 65536i64 } else { s.k_q15 }
+    let denom = 32768 + (g * (g + k)) / 32768
+    let a1 = (32768 * 32768) / denom
+    let a2 = (g * a1) / 32768
+    let a3 = (g * a2) / 32768
+    let v3 = inp.to_i64() - s.ic2eq
+    let v1 = (a1 * s.ic1eq + a2 * v3) / 32768
+    let v2 = s.ic2eq + (a2 * s.ic1eq + a3 * v3) / 32768
+    s.ic1eq = 2 * v1 - s.ic1eq
+    s.ic2eq = 2 * v2 - s.ic2eq
+    if s.ic1eq > 65535 { s.ic1eq = 65535 } else if s.ic1eq < -65535 { s.ic1eq = -65535 }
+    if s.ic2eq > 65535 { s.ic2eq = 65535 } else if s.ic2eq < -65535 { s.ic2eq = -65535 }
+    if mode == FILT_LOW { clamp_i16(v2) }
+    else if mode == FILT_BAND { clamp_i16(v1) }
+    else { clamp_i16(inp.to_i64() - (k * v1) / 32768 - v2) }
+}
+
+// 4-point Catmull-Rom / Hermite cubic resampler (Smith 2002 — drastically lower aliasing than linear!).
+fn resample_hermite_q16(mut r: PcmResamplerQ16, inp: [i16], mut out: [i16]) -> u64 {
+    if inp.len == 0 { return 0 }
+    let w = 0u64
+    let span_q16 = inp.len << 16
+    while w < out.len {
+        let i1 = r.pos_q16 >> 16
+        if i1 >= inp.len { r.pos_q16 -= span_q16; break }
+        let i0 = if i1 > 0 { i1 - 1 } else { 0 }
+        let i2 = if i1 + 1 < inp.len { i1 + 1 } else { inp.len - 1 }
+        let i3 = if i1 + 2 < inp.len { i1 + 2 } else { inp.len - 1 }
+        let y0 = inp[i0].to_i64()
+        let y1 = inp[i1].to_i64()
+        let y2 = inp[i2].to_i64()
+        let y3 = inp[i3].to_i64()
+        let t = (r.pos_q16 & 0xffff).to_i64() >> 4 // Q12 [0..4095] to avoid overflow!
+        // Catmull-Rom coefficients scaled in Q12.
+        let c0 = y1
+        let c1 = (y2 - y0) / 2
+        let c2 = y0 - (5 * y1) / 2 + 2 * y2 - y3 / 2
+        let c3 = (y3 - y0) / 2 + (3 * (y1 - y2)) / 2
+        let v = c0 + (t * (c1 + (t * (c2 + (t * c3) / 4096)) / 4096)) / 4096
+        out[w] = clamp_i16(v)
+        r.pos_q16 += r.ratio_q16
+        w += 1
+    }
+    w
+}
+
+// 4. 2-operator integer FM synthesis pair.
+@derive(Copy)
+struct FmOpPair {
+    carrier: u64 = 0,
+    mod_p: u64 = 0,
+    c_inc: u64 = 39370533, // ~440 Hz @ 48 kHz
+    m_inc: u64 = 78741066, // 2:1 ratio
+    mod_idx_q15: i64 = 12000,
+}
+
+fn tri_lut_u32(phase: u64) -> i64 {
+    let p = (phase >> 16) & 0xffff
+    if p < 32768 { (p.to_i64() - 16384) * 2 } else { (49152 - p.to_i64()) * 2 }
+}
+
+fn fm_next(mut f: FmOpPair) -> i16 {
+    let m = tri_lut_u32(f.mod_p)
+    // Scale (m * mod_idx_q15) >> 15 before shifting into Q16 phase (matches Rust, prevents u32 wrap!).
+    let scaled_mod = (m * f.mod_idx_q15) / 32768
+    let pm = ((f.carrier.to_i64() + scaled_mod * 16384) & 0xffffffff).to_u64()
+    let out = tri_lut_u32(pm)
+    f.carrier = (f.carrier + f.c_inc) & 0xffffffff
+    f.mod_p = (f.mod_p + f.m_inc) & 0xffffffff
+    clamp_i16(out)
+}
+
+// 5. Karplus-Strong (1983) plucked-string waveguide (bounded 64-sample delay line).
+@derive(Copy)
+struct KarplusString { buf: [i16; 64] = [0i16; 64], pos: u64 = 0, len: u64 = 32 }
+
+fn ks_pluck(mut k: KarplusString) {
+    let n = if k.len == 0 { 1u64 } else if k.len > 64 { 64u64 } else { k.len }
+    k.len = n
+    let seed = 0x13579bdfu64
+    for i: u64 in 0..n {
+        seed = (seed * 1103515245 + 12345) & 0x7fffffff
+        k.buf[i] = ((seed % 40000).to_i64() - 20000).to_i16()
+    }
+    k.pos = 0
+}
+
+fn ks_next(mut k: KarplusString) -> i16 {
+    if k.len == 0 || k.len > 64 { return 0 }
+    let p = k.pos % k.len
+    let cur = k.buf[p]
+    let nxt_i = (p + 1) % k.len
+    let nxt = k.buf[nxt_i]
+    // Damped 0.996 average filter: ((cur + nxt) / 2) * 255 / 256.
+    let avg = ((cur.to_i64() + nxt.to_i64()) * 255) / 512
+    k.buf[p] = clamp_i16(avg)
+    k.pos = nxt_i
+    cur
+}
+
+// 6. Schroeder comb + allpass reverb (compact integer delay line).
+@derive(Copy)
+struct SchroederReverb { buf: [i16; 64] = [0i16; 64], pos: u64 = 0, fb_q15: i64 = 16384 }
+
+fn reverb_step(mut r: SchroederReverb, inp: i16) -> i16 {
+    let fb = if r.fb_q15 > 26214 { 26214i64 } else if r.fb_q15 < 0 { 0i64 } else { r.fb_q15 }
+    let d = r.buf[r.pos].to_i64()
+    let y = inp.to_i64() + (d * fb) / 32768
+    r.buf[r.pos] = clamp_i16(y)
+    r.pos = (r.pos + 1) & 63
+    clamp_i16((inp.to_i64() + d) / 2)
+}
+
+// 7. Standard IMA-ADPCM 4-bit codec (exact 89-entry step table & 16-entry index table).
+const IMA_STEPS: [i32; 89] = [
+    7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,97,107,118,
+    130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,724,796,876,963,
+    1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,3327,3660,4026,4428,4871,5358,
+    5894,6484,7132,7845,8630,9493,10442,11487,12635,13899,15289,16818,18500,20350,22385,24623,
+    27086,29794,32767,
+]
+const IMA_IDX_TAB: [i32; 16] = [-1,-1,-1,-1,2,4,6,8,-1,-1,-1,-1,2,4,6,8]
+
+@derive(Copy)
+struct ImaAdpcm { pred: i32 = 0, index: i32 = 0 }
+
+fn ima_clamp_idx(i: i32) -> i32 { if i < 0 { 0 } else if i > 88 { 88 } else { i } }
+fn ima_clamp_p(p: i32) -> i32 { if p < -32768 { -32768 } else if p > 32767 { 32767 } else { p } }
+
+fn ima_encode_sample(mut st: ImaAdpcm, pcm: i16) -> u8 {
+    let idx = ima_clamp_idx(st.index)
+    st.index = idx
+    let step = IMA_STEPS[idx.to_u64()]
+    let diff = pcm.to_i32() - st.pred
+    let code = 0i32
+    if diff < 0 { code = 8; diff = -diff }
+    let vpdiff = step >> 3
+    if diff >= step { code = code | 4; diff -= step; vpdiff += step }
+    if diff >= (step >> 1) { code = code | 2; diff -= step >> 1; vpdiff += step >> 1 }
+    if diff >= (step >> 2) { code = code | 1; vpdiff += step >> 2 }
+    st.pred = ima_clamp_p(if (code & 8) != 0 { st.pred - vpdiff } else { st.pred + vpdiff })
+    st.index = ima_clamp_idx(st.index + IMA_IDX_TAB[code.to_u64()])
+    code.to_u8()
+}
+
+fn ima_decode_nibble(mut st: ImaAdpcm, code0: u8) -> i16 {
+    let code = (code0 & 15).to_i32()
+    let idx = ima_clamp_idx(st.index)
+    st.index = idx
+    let step = IMA_STEPS[idx.to_u64()]
+    let vpdiff = step >> 3
+    if (code & 4) != 0 { vpdiff += step }
+    if (code & 2) != 0 { vpdiff += step >> 1 }
+    if (code & 1) != 0 { vpdiff += step >> 2 }
+    st.pred = ima_clamp_p(if (code & 8) != 0 { st.pred - vpdiff } else { st.pred + vpdiff })
+    st.index = ima_clamp_idx(st.index + IMA_IDX_TAB[code.to_u64()])
+    st.pred.to_i16()
+}
+
+// 8. Q16 Linear-Phase PCM Resampler + 9. SPSC Ring Buffer.
+@derive(Copy)
+struct PcmResamplerQ16 { ratio_q16: u64 = 65536, pos_q16: u64 = 0 }
+
+fn resample_q16(mut r: PcmResamplerQ16, inp: [i16], mut out: [i16]) -> u64 {
+    if inp.len == 0 { return 0 }
+    let w = 0u64
+    let span_q16 = inp.len << 16
+    while w < out.len {
+        let i0 = r.pos_q16 >> 16
+        if i0 >= inp.len { r.pos_q16 -= span_q16; break } // preserve fractional phase across streaming chunks!
+        let i1 = if i0 + 1 < inp.len { i0 + 1 } else { i0 }
+        let frac = (r.pos_q16 & 0xffff).to_i64()
+        let a = inp[i0].to_i64()
+        let b = inp[i1].to_i64()
+        out[w] = clamp_i16(a + ((b - a) * frac) / 65536)
+        r.pos_q16 += r.ratio_q16
+        w += 1
+    }
+    w
+}
+
+@derive(Copy)
+struct PcmRing { buf: [i16; 64] = [0i16; 64], head: u64 = 0, tail: u64 = 0 }
+
+fn pcm_ring_push(mut r: PcmRing, s: i16) -> bool {
+    if r.head - r.tail >= 64 { return false }
+    r.buf[r.head & 63] = s
+    r.head += 1
+    true
+}
+
+fn pcm_ring_pop(mut r: PcmRing) -> i16 {
+    if r.head == r.tail { return 0 }
+    let v = r.buf[r.tail & 63]
+    r.tail += 1
+    v
+}
+
+// 10. RIFF/WAVE PCM s16le encoder & bounds-checked decoder.
+fn push_u16_le_w(mut b: std.bytes.Bytes, v: u16) {
+    b.push_byte((v & 255).to_u8())
+    b.push_byte(((v >> 8) & 255).to_u8())
+}
+fn push_u32_le_w(mut b: std.bytes.Bytes, v: u32) {
+    for i: u64 in 0..4 { b.push_byte(((v >> (i * 8).to_u32()) & 255).to_u8()) }
+}
+
+fn encode_wav_s16_le(channels: u16, sample_rate: u32, samples: [i16]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let ch = if channels == 0 { 1u16 } else { channels }
+    if samples.len > (4294967295u64 - 36) / 2 { return out }
+    let data_bytes = (samples.len * 2).to_u32()
+    let ba_u64 = ch.to_u64() * 2
+    let block_align = (if ba_u64 > 65535 { 65535u64 } else { ba_u64 }).to_u16()
+    let br_u64 = sample_rate.to_u64() * ba_u64
+    let byte_rate = (if br_u64 > 4294967295u64 { 4294967295u64 } else { br_u64 }).to_u32()
+    out.push_str("RIFF")
+    push_u32_le_w(mut out, 36 + data_bytes)
+    out.push_str("WAVEfmt ")
+    push_u32_le_w(mut out, 16)
+    push_u16_le_w(mut out, 1) // PCM
+    push_u16_le_w(mut out, ch)
+    push_u32_le_w(mut out, sample_rate)
+    push_u32_le_w(mut out, byte_rate)
+    push_u16_le_w(mut out, block_align)
+    push_u16_le_w(mut out, 16)
+    out.push_str("data")
+    push_u32_le_w(mut out, data_bytes)
+    for i: u64 in 0..samples.len {
+        let u = samples[i].to_u16()
+        push_u16_le_w(mut out, u)
+    }
+    out
+}
+
+fn wav_rd_u32_le(bs: [u8], off: u64) -> u64 {
+    bs[off].to_u64() | (bs[off + 1].to_u64() << 8) | (bs[off + 2].to_u64() << 16) | (bs[off + 3].to_u64() << 24)
+}
+
+fn decode_wav_sample_count(wav: [u8]) -> u64 {
+    if wav.len < 12 { return 0 }
+    if wav[0] != 82 || wav[1] != 73 || wav[2] != 70 || wav[3] != 70 { return 0 } // RIFF
+    if wav[8] != 87 || wav[9] != 65 || wav[10] != 86 || wav[11] != 69 { return 0 } // WAVE
+    let pos = 12u64
+    let got_fmt = false
+    let fmt_tag = 0u16; let ch = 0u16; let bps = 0u16
+    let data_len = 0u64; let got_data = false
+    while pos + 8 <= wav.len {
+        let c0 = wav[pos]; let c1 = wav[pos + 1]; let c2 = wav[pos + 2]; let c3 = wav[pos + 3]
+        let csz = wav_rd_u32_le(wav, pos + 4)
+        let body = pos + 8
+        if body + csz > wav.len { break }
+        if c0 == 102 && c1 == 109 && c2 == 116 && c3 == 32 && csz >= 16 {
+            fmt_tag = wav_rd_u16_le(wav, body)
+            ch = wav_rd_u16_le(wav, body + 2)
+            bps = wav_rd_u16_le(wav, body + 14)
+            got_fmt = true
+        } else if c0 == 100 && c1 == 97 && c2 == 116 && c3 == 97 {
+            data_len = csz; got_data = true
+        }
+        pos = body + csz + (csz & 1)
+    }
+    if !got_fmt || !got_data || fmt_tag != 1 || bps != 16 || (ch != 1 && ch != 2) { return 0 }
+    data_len / 2
+}
+
+fn wav_rd_u16_le(bs: [u8], off: u64) -> u16 {
+    bs[off].to_u16() | (bs[off + 1].to_u16() << 8)
+}
+
+@derive(Copy)
+struct WavMeta { valid: bool = false, channels: u16 = 0, sample_rate: u32 = 0, frames: u64 = 0 }
+
+// Parse arbitrary RIFF/WAVE PCM s16le (mono upmixed to stereo or native stereo) into interleaved L,R i16.
+fn decode_wav_s16_stereo(wav: [u8], mut out_lr: [i16]) -> WavMeta {
+    let m = WavMeta {}
+    if wav.len < 12 { return m }
+    if wav[0] != 82 || wav[1] != 73 || wav[2] != 70 || wav[3] != 70 { return m }
+    if wav[8] != 87 || wav[9] != 65 || wav[10] != 86 || wav[11] != 69 { return m }
+    let pos = 12u64
+    let got_fmt = false
+    let fmt_tag = 0u16; let ch = 0u16; let sr = 0u32; let bps = 0u16
+    let data_off = 0u64; let data_len = 0u64; let got_data = false
+    while pos + 8 <= wav.len {
+        let c0 = wav[pos]; let c1 = wav[pos + 1]; let c2 = wav[pos + 2]; let c3 = wav[pos + 3]
+        let csz = wav_rd_u32_le(wav, pos + 4)
+        let body = pos + 8
+        if body + csz > wav.len { break }
+        if c0 == 102 && c1 == 109 && c2 == 116 && c3 == 32 && csz >= 16 { // "fmt "
+            fmt_tag = wav_rd_u16_le(wav, body)
+            ch = wav_rd_u16_le(wav, body + 2)
+            sr = wav_rd_u32_le(wav, body + 4).to_u32()
+            bps = wav_rd_u16_le(wav, body + 14)
+            got_fmt = true
+        } else if c0 == 100 && c1 == 97 && c2 == 116 && c3 == 97 { // "data"
+            data_off = body; data_len = csz; got_data = true
+        }
+        pos = body + csz + (csz & 1)
+    }
+    if !got_fmt || !got_data || fmt_tag != 1 || bps != 16 || (ch != 1 && ch != 2) || sr < 4000 || sr > 192000 { return m }
+    let frame_bytes = (ch * 2).to_u64()
+    let total_frames = data_len / frame_bytes
+    let cap_frames = out_lr.len / 2
+    let n = if total_frames < cap_frames { total_frames } else { cap_frames }
+    for f: u64 in 0..n {
+        let off = data_off + f * frame_bytes
+        let l = wav_rd_u16_le(wav, off).to_i16()
+        let r = if ch == 2 { wav_rd_u16_le(wav, off + 2).to_i16() } else { l }
+        out_lr[f * 2] = l
+        out_lr[f * 2 + 1] = r
+    }
+    WavMeta { valid: true, channels: ch, sample_rate: sr, frames: n }
+}
+
+// Multi-voice stereo synthesizer pipeline: FM + Karplus-Strong + ADSR + Chamberlin SVF + Schroeder Reverb.
+fn synthesize_track_chunk(frames: u64, mut out_lr: [i16]) -> u64 {
+    let n = if frames * 2 <= out_lr.len { frames } else { out_lr.len / 2 }
+    let fm = FmOpPair {}
+    let ks = KarplusString {}
+    ks_pluck(mut ks)
+    let env = AdsrQ15 {}
+    adsr_gate_on(mut env)
+    let svf_l = ChamberlinSvf {}
+    let rv_l = SchroederReverb {}
+    let rv_r = SchroederReverb {}
+    for f: u64 in 0..n {
+        if f == n / 2 { adsr_gate_off(mut env) }
+        let e = adsr_step(mut env)
+        let dry_fm = (fm_next(mut fm).to_i64() * e) >> 15
+        let dry_ks = ks_next(mut ks).to_i64()
+        let filt = svf_step(mut svf_l, clamp_i16((dry_fm + dry_ks) / 2), FILT_LOW)
+        let wet_l = reverb_step(mut rv_l, filt)
+        let wet_r = reverb_step(mut rv_r, clamp_i16((dry_fm - dry_ks / 2)))
+        out_lr[f * 2] = clamp_i16((filt.to_i64() * 3 + wet_l.to_i64()) / 4)
+        out_lr[f * 2 + 1] = clamp_i16((filt.to_i64() * 2 + wet_r.to_i64() * 2) / 4)
+    }
+    n
+}
+
+// 11. 16-band stereo VU + energy spectrum analyzer.
+fn analyze_vu_bands(samples: [i16], mut bands: [u8; 16]) -> u8 {
+    let peak = 0i64
+    for b: u64 in 0..16 { bands[b] = 0 }
+    for i: u64 in 0..samples.len {
+        let mag = abs_i64_a(samples[i].to_i64())
+        if mag > peak { peak = mag }
+        let bi = i & 15
+        let lvl = (mag * 255) / 32768
+        if lvl.to_u8() > bands[bi] { bands[bi] = lvl.to_u8() }
+    }
+    ((peak * 255) / 32768).to_u8()
+}
+
+// 11b. Real 64-point Radix-2 Fast Walsh-Hadamard Transform (FWHT) -> 16 spectral bands [0..=100] (DC excluded!).
+fn analyze_spectrum_fwht(samples: [i16], mut bands: [u8; 16]) -> u8 {
+    let w: [i64; 64] = [0i64; 64]
+    let peak = 0i64
+    for i: u64 in 0..samples.len {
+        let a = abs_i64_a(samples[i].to_i64())
+        if a > peak { peak = a }
+    }
+    // Use a contiguous 64-sample window (ending at samples.len) so Nyquist never aliases to DC!
+    let start = if samples.len > 64 { samples.len - 64 } else { 0u64 }
+    let n = if samples.len > 64 { 64u64 } else { samples.len }
+    for i: u64 in 0..n { w[i] = samples[start + i].to_i64() }
+    let step = 1u64
+    while step < 64 {
+        let i = 0u64
+        while i < 64 {
+            for j: u64 in 0..step {
+                let u = w[i + j]
+                let v = w[i + j + step]
+                w[i + j] = u + v
+                w[i + j + step] = u - v
+            }
+            i += step * 2
+        }
+        step = step << 1
+    }
+    for b: u64 in 0..16 { bands[b] = 0 }
+    // Bin Sylvester-order FWHT coefficients by true Walsh sequency (bit-reverse + inverse Gray).
+    let acc: [i64; 16] = [0i64; 16]
+    for idx: u64 in 1..64 { // exclude DC bin (idx == 0, sequency == 0)
+        let r = ((idx & 1) << 5) | ((idx & 2) << 3) | ((idx & 4) << 1)
+            | ((idx & 8) >> 1) | ((idx & 16) >> 3) | ((idx & 32) >> 5)
+        let seq = r
+        seq = seq ^ (seq >> 1)
+        seq = seq ^ (seq >> 2)
+        seq = seq ^ (seq >> 4)
+        acc[seq / 4] += abs_i64_a(w[idx])
+    }
+    for b: u64 in 0..16 {
+        let scaled = acc[b] / 16000
+        bands[b] = (if scaled > 100 { 100i64 } else { scaled }).to_u8()
+    }
+    let vu = (peak * 100) / 32768
+    (if vu > 100 { 100i64 } else { vu }).to_u8()
+}
+
+fn audio_counterexample() -> u64 {
+    // 1. Minsky oscillator stays non-zero and bounded.
+    let osc = MinskyOsc {}
+    let max_m = 0i64
+    for _: u64 in 0..32 {
+        let s = abs_i64_a(minsky_next(mut osc).to_i64())
+        if s > max_m { max_m = s }
+    }
+    if max_m < 1000 || max_m > 32767 { return 1 }
+    // 2. Chamberlin SVF + ADSR + FM + Karplus-Strong + Schroeder reverb produce bounded energy.
+    let svf = ChamberlinSvf {}
+    if abs_i64_a(svf_step(mut svf, 16000, FILT_LOW).to_i64()) > 32767 { return 2 }
+    let env = AdsrQ15 {}
+    adsr_gate_on(mut env)
+    for _: u64 in 0..10 { let _ = adsr_step(mut env) }
+    if env.phase != ADSR_DECAY && env.phase != ADSR_SUSTAIN { return 3 }
+    let fm = FmOpPair {}
+    let _ = fm_next(mut fm)
+    let ks = KarplusString {}
+    ks_pluck(mut ks)
+    let ks_e = 0i64
+    for _: u64 in 0..16 { ks_e += abs_i64_a(ks_next(mut ks).to_i64()) }
+    if ks_e == 0 { return 4 }
+    let rv = SchroederReverb {}
+    if reverb_step(mut rv, 10000) == 0 { return 5 }
+    // 3. IMA-ADPCM encode -> decode tracks signal closely & preserves sign.
+    let enc = ImaAdpcm {}
+    let dec = ImaAdpcm {}
+    let src: [i16; 8] = [0, 4000, 8000, 12000, 8000, 0, -6000, -10000]
+    let last_dec = 0i16
+    for i: u64 in 0..8 {
+        let code = ima_encode_sample(mut enc, src[i])
+        last_dec = ima_decode_nibble(mut dec, code)
+    }
+    if last_dec >= 0 { return 10 }
+    // 4. Q16 resampler + SPSC ring + RIFF/WAVE encode/decode + VU spectrum.
+    let rs = PcmResamplerQ16 { ratio_q16: 32768, pos_q16: 0 } // 2x upsample
+    let out_r: [i16; 12] = [0i16; 12]
+    if resample_q16(mut rs, src, mut out_r) != 12 { return 11 }
+    let ring = PcmRing {}
+    if !pcm_ring_push(mut ring, 1234) || pcm_ring_pop(mut ring) != 1234 { return 12 }
+    let wav = encode_wav_s16_le(1, 48000, src)
+    if wav.len() != 60 || decode_wav_sample_count(wav.view_of()) != 8 { return 13 }
+    let bands: [u8; 16] = [0u8; 16]
+    if analyze_vu_bands(src, mut bands) < 90 { return 14 }
+    // Verify real 64-pt FWHT spectrum analyzer on alternating high-frequency signal!
+    let hf: [i16; 64] = [0i16; 64]
+    for i: u64 in 0..64 { hf[i] = if (i & 1) == 0 { 16000 } else { -16000 } }
+    let fbands: [u8; 16] = [0u8; 16]
+    let fvu = analyze_spectrum_fwht(hf, mut fbands)
+    if fvu < 40 || fbands[0] > 10 { return 19 } // energy sits in Nyquist sequency, not DC/band 0!
+    if fbands[15] < 50 { return 19 } // Nyquist sequency bin 63 lands in top band 15!
+    // 5. Stereo synthesizer pipeline + full RIFF/WAVE subchunk stereo decoder roundtrip!
+    let st_buf: [i16; 32] = [0i16; 32]
+    if synthesize_track_chunk(16, mut st_buf) != 16 { return 15 }
+    let st_wav = encode_wav_s16_le(2, 48000, st_buf)
+    let st_dec: [i16; 32] = [0i16; 32]
+    let meta = decode_wav_s16_stereo(st_wav.view_of(), mut st_dec)
+    if !meta.valid || meta.channels != 2 || meta.sample_rate != 48000 || meta.frames != 16 { return 16 }
+    if st_dec[0] != st_buf[0] || st_dec[31] != st_buf[31] { return 17 }
+    // Mono WAV upmixes cleanly to stereo (L == R):
+    let mono_dec: [i16; 16] = [0i16; 16]
+    let mm = decode_wav_s16_stereo(wav.view_of(), mut mono_dec)
+    if !mm.valid || mm.channels != 1 || mono_dec[2] != mono_dec[3] { return 18 }
+    // 6. Chowning quarter-wave sine LUT, Zavalishin TPT ZDF SVF stability & Catmull-Rom Hermite resampler!
+    if sin_q15_u32(0) != 0 || sin_q15_u32(0x40000000) < 32700 || sin_q15_u32(0xc0000000) > -32700 { return 20 }
+    let zdf = ZdfSvf { g_q15: 32767, k_q15: 4096 } // right at Nyquist corner!
+    let z_max = 0i64
+    for _: u64 in 0..32 {
+        let s = abs_i64_a(zdf_svf_step(mut zdf, 16000, FILT_LOW).to_i64())
+        if s > z_max { z_max = s }
+    }
+    if z_max == 0 || z_max > 32767 { return 21 }
+    let rsh = PcmResamplerQ16 { ratio_q16: 32768, pos_q16: 0 }
+    let out_h: [i16; 12] = [0i16; 12]
+    if resample_hermite_q16(mut rsh, src, mut out_h) != 12 { return 22 }
+    if out_h[0] != src[0] || out_h[2] != src[1] { return 23 } // interpolates exact knot samples!
+    let _ = fm_next_sine(mut fm)
+    // 7. Radius-stabilized coupled-form oscillator holds amplitude within 1% across 1024 samples!
+    let co = CoupledOsc {}
+    for _: u64 in 0..1024 { let _ = osc_coupled_next(mut co) }
+    let co_r = isqrt_u64_a((co.x * co.x + co.y * co.y).to_u64()).to_i64()
+    if co_r < 16200 || co_r > 16500 { return 24 }
+    0
+}
+
+const AUDIO_OK: Verified = Verified(audio_counterexample())
+
+test "dsp audio suite minsky svf adsr fm ks reverb adpcm wav" {
+    assert audio_counterexample() == 0
+}

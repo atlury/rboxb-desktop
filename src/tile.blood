@@ -1,0 +1,181 @@
+namespace rbd
+
+// 2-pass CSR 32x32 L1-resident tile binning rasterizer (pattern D13):
+// - Pass 1: count primitives intersecting each 32x32 tile -> prefix sum offsets
+// - Pass 2: scatter primitive indices into flat CSR indices[] (0 per-tile heap alloc)
+// - Opaque-interior fast skip: stops descending behind topmost opaque covering rect.
+
+const CSR_TILE: i32 = 32
+const CSR_TX: u64 = 4
+const CSR_TY: u64 = 4
+const CSR_NTILES: u64 = 16
+const CSR_MAX_PRIMS: u64 = 16
+const CSR_MAX_REFS: u64 = 128
+
+@derive(Copy)
+struct TilePrim {
+    x1: i32 = 0,
+    y1: i32 = 0,
+    x2: i32 = 0,
+    y2: i32 = 0,
+    color: Rgba = Rgba { r: 0, g: 0, b: 0, a: 255 },
+}
+
+@derive(Copy)
+struct CsrBins {
+    offsets: [u16; 17] = [0u16; 17],
+    indices: [u16; 128] = [0u16; 128],
+    total: u64 = 0,
+    overflow: bool = false,
+}
+
+fn prim_touches_tile(p: TilePrim, tx: u64, ty: u64) -> bool {
+    let bx1 = tx.to_i32() * CSR_TILE
+    let by1 = ty.to_i32() * CSR_TILE
+    let bx2 = bx1 + CSR_TILE
+    let by2 = by1 + CSR_TILE
+    p.x1 < p.x2 && p.y1 < p.y2 && p.x1 < bx2 && p.x2 > bx1 && p.y1 < by2 && p.y2 > by1
+}
+
+fn tile_fully_covered(p: TilePrim, tx: u64, ty: u64) -> bool {
+    let bx1 = tx.to_i32() * CSR_TILE
+    let by1 = ty.to_i32() * CSR_TILE
+    p.color.a == 255 && p.x1 <= bx1 && p.y1 <= by1 && p.x2 >= bx1 + CSR_TILE && p.y2 >= by1 + CSR_TILE
+}
+
+fn csr_bin_prims(prims: [TilePrim], count: u64) -> CsrBins {
+    let b = CsrBins {}
+    let counts: [u16; 16] = [0u16; 16]
+    // Pass 1: exact per-tile counts using bounding-box tile range clipping (>> 5, Laine & Karras 2011!).
+    for i: u64 in 0..count {
+        let p = prims[i]
+        if p.x1 >= p.x2 || p.y1 >= p.y2 || p.x2 <= 0 || p.y2 <= 0 { continue }
+        let tx1 = (if p.x1 < 0 { 0i32 } else { p.x1 }) >> 5
+        let ty1 = (if p.y1 < 0 { 0i32 } else { p.y1 }) >> 5
+        let tx2 = (p.x2 - 1) >> 5
+        let ty2 = (p.y2 - 1) >> 5
+        if tx1 >= CSR_TX.to_i32() || ty1 >= CSR_TY.to_i32() { continue }
+        if tx2 >= CSR_TX.to_i32() { tx2 = CSR_TX.to_i32() - 1 }
+        if ty2 >= CSR_TY.to_i32() { ty2 = CSR_TY.to_i32() - 1 }
+        for ty: i32 in ty1..(ty2 + 1) {
+            for tx: i32 in tx1..(tx2 + 1) {
+                counts[ty.to_u64() * CSR_TX + tx.to_u64()] += 1
+            }
+        }
+    }
+    // Exclusive prefix sum into CSR offsets[0..17].
+    let acc = 0u64
+    for t: u64 in 0..CSR_NTILES {
+        b.offsets[t] = acc.to_u16()
+        acc += counts[t].to_u64()
+    }
+    b.offsets[CSR_NTILES] = acc.to_u16()
+    b.total = acc
+    if acc > CSR_MAX_REFS { b.overflow = true; return b }
+    // Pass 2: scatter primitive indices into flat CSR array (clipped tile bounds!).
+    let cursors: [u16; 16] = [0u16; 16]
+    for t: u64 in 0..CSR_NTILES { cursors[t] = b.offsets[t] }
+    for i: u64 in 0..count {
+        let p = prims[i]
+        if p.x1 >= p.x2 || p.y1 >= p.y2 || p.x2 <= 0 || p.y2 <= 0 { continue }
+        let tx1 = (if p.x1 < 0 { 0i32 } else { p.x1 }) >> 5
+        let ty1 = (if p.y1 < 0 { 0i32 } else { p.y1 }) >> 5
+        let tx2 = (p.x2 - 1) >> 5
+        let ty2 = (p.y2 - 1) >> 5
+        if tx1 >= CSR_TX.to_i32() || ty1 >= CSR_TY.to_i32() { continue }
+        if tx2 >= CSR_TX.to_i32() { tx2 = CSR_TX.to_i32() - 1 }
+        if ty2 >= CSR_TY.to_i32() { ty2 = CSR_TY.to_i32() - 1 }
+        for ty: i32 in ty1..(ty2 + 1) {
+            for tx: i32 in tx1..(tx2 + 1) {
+                let tid = ty.to_u64() * CSR_TX + tx.to_u64()
+                b.indices[cursors[tid].to_u64()] = i.to_u16()
+                cursors[tid] += 1
+            }
+        }
+    }
+    b
+}
+
+// Rasterize all binned tiles into a 128x128 RGBA8 buffer, returning count of skipped occluded prims.
+fn csr_raster_128(prims: [TilePrim], count: u64, mut out_px: [u32; 16384]) -> u64 {
+    let bins = csr_bin_prims(prims, count)
+    if bins.overflow { return 0 }
+    let skipped = 0u64
+    for ty: u64 in 0..CSR_TY {
+        for tx: u64 in 0..CSR_TX {
+            let tid = ty * CSR_TX + tx
+            let s0 = bins.offsets[tid].to_u64()
+            let s1 = bins.offsets[tid + 1].to_u64()
+            // Find topmost fully-covering opaque primitive inside this tile (skip everything below!).
+            let start = s0
+            let k = s1
+            while k > s0 {
+                k -= 1
+                let pi = bins.indices[k].to_u64()
+                if tile_fully_covered(prims[pi], tx, ty) {
+                    skipped += k - s0
+                    start = k
+                    break
+                }
+            }
+            let bx1 = tx.to_i32() * CSR_TILE
+            let by1 = ty.to_i32() * CSR_TILE
+            for idx: u64 in start..s1 {
+                let p = prims[bins.indices[idx].to_u64()]
+                let rx1 = if p.x1 > bx1 { p.x1 } else { bx1 }
+                let ry1 = if p.y1 > by1 { p.y1 } else { by1 }
+                let rx2 = if p.x2 < bx1 + CSR_TILE { p.x2 } else { bx1 + CSR_TILE }
+                let ry2 = if p.y2 < by1 + CSR_TILE { p.y2 } else { by1 + CSR_TILE }
+                let opaque_word = (p.color.r.to_u32() << 24) | (p.color.g.to_u32() << 16) | (p.color.b.to_u32() << 8) | 255
+                for y: i32 in ry1..ry2 {
+                    for x: i32 in rx1..rx2 {
+                        let off = y.to_u64() * 128 + x.to_u64()
+                        if p.color.a == 255 {
+                            out_px[off] = opaque_word // fast opaque write (skip dst read!)
+                        } else if p.color.a > 0 {
+                            let dst = out_px[off]
+                            let dr = ((dst >> 24) & 255).to_u8()
+                            let dg = ((dst >> 16) & 255).to_u8()
+                            let db = ((dst >> 8) & 255).to_u8()
+                            let bl = blend_over(Rgba { r: dr, g: dg, b: db, a: 255 }, p.color)
+                            out_px[off] = (bl.r.to_u32() << 24) | (bl.g.to_u32() << 16) | (bl.b.to_u32() << 8) | 255
+                        }
+                    }
+                }
+            }
+        }
+    }
+    skipped
+}
+
+fn tile_counterexample() -> u64 {
+    let prims: [TilePrim; 3] = [
+        TilePrim { x1: 0, y1: 0, x2: 128, y2: 128, color: Rgba { r: 10, g: 20, b: 30, a: 255 } },
+        TilePrim { x1: 0, y1: 0, x2: 64, y2: 64, color: Rgba { r: 200, g: 100, b: 50, a: 255 } },
+        TilePrim { x1: 16, y1: 16, x2: 48, y2: 48, color: Rgba { r: 255, g: 255, b: 255, a: 128 } },
+    ]
+    let bins = csr_bin_prims(prims, 3)
+    if bins.overflow { return 1 }
+    // prim0 touches 16 tiles, prim1 touches 4 tiles, prim2 touches 4 tiles => 24 refs exact!
+    if bins.total != 24 || bins.offsets[16] != 24 { return 2 }
+    // Tile (0,0) has all 3 prims; opaque prim1 covers tile (0,0) so prim0 MUST be skipped!
+    let px: [u32; 16384] = [0u32; 16384]
+    let skipped = csr_raster_128(prims, 3, mut px)
+    if skipped != 4 { return 3 } // 4 tiles covered by opaque prim1 skip prim0!
+    // Uncovered pixel (100,100) has exact prim0 color.
+    let c0 = px[100 * 128 + 100]
+    if (c0 >> 24) != 10 || ((c0 >> 16) & 255) != 20 || ((c0 >> 8) & 255) != 30 { return 4 }
+    // Pixel (5,5) has exact prim1 color.
+    let c1 = px[5 * 128 + 5]
+    if (c1 >> 24) != 200 || ((c1 >> 16) & 255) != 100 || ((c1 >> 8) & 255) != 50 { return 5 }
+    // Pixel (20,20) has blended prim2 over prim1 (strictly brighter than prim1).
+    let c2 = px[20 * 128 + 20]
+    if (c2 >> 24) <= 200 || ((c2 >> 8) & 255) <= 50 { return 6 }
+    0
+}
+
+const TILE_OK: Verified = Verified(tile_counterexample())
+
+test "csr 32x32 tile binning and opaque interior skip" {
+    assert tile_counterexample() == 0
+}

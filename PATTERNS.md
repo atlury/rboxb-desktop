@@ -1,0 +1,65 @@
+# Good Patterns from `rboxb` and `rustbox-desktop`
+
+Catalog of concrete, code-verified patterns we are carrying into **rboxb-desktop**, plus the anti-patterns we explicitly leave behind. Every entry cites the source file where the pattern lives today.
+
+---
+
+## 1. Engineering & Verification Patterns from `rboxb` (Blood)
+
+These govern **how we build, isolate, check, and prove** every module in `rboxb-desktop`.
+
+| # | Pattern | Source in `rboxb` | How `rboxb-desktop` applies it |
+|---|---|---|---|
+| **R1** | **Compile-time zero-only refinement gate** | `src/check.blood` (`type Verified = u64 where self == 0`, `OUTPUT_OK`, `COMMAND_OK`) folded into `main()` | Every engine exposes `*_counterexample() -> u64` over an explicit finite domain. `Verified(...)` fails compilation on any nonzero Case ID. No runtime bypass. |
+| **R2** | **Deterministic negative controls with Case ID replay** | `build.py:replay()`, `tests/negative.py` | Every invariant gets a disposable-copy mutation test. The pinned Blood dev compiler (`3118b9b4`, fix #833) must reject each fault at **both** `blood check` and `blood build`, then replay the exact predicted Case ID. |
+| **R3** | **Injectable effect services (`Host*` vs `Probe*`)** | `src/io.blood` (`service Output`, `layer Host`, `deliver()`), `src/mv.blood` (`service Move`, `layer HostMove`, `layer ProbeMove`) | Pure engines declare empty `needs`. Side-effecting layers (surface commit, clock, input, IPC, storage) go behind typed `service` interfaces so model tests and real runtime execute the **exact same decision function**. |
+| **R4** | **Linear ownership & identity-checked `defer` cleanup** | `src/publication.blood` (`DirFd`, `defer clean(...)`, `remove_data=false` on identity mismatch), `src/spool.blood` (unlink-before-write anonymous descriptor) | Owned buffers, descriptors, surfaces, and lock/credit tokens are linear handles with single checked release. Abort cleanup refuses to delete objects whose identity changed. |
+| **R5** | **Per-binary isolated packages & `ffi.symbols` allowlists** | `build.py` (`SYMBOLS`, `package.blood` with explicit `caps` and `ffi: Ffi { symbols: [...] }`), `nm -u` / `otool -L` / `codesign --verify` | Each executable (`rboxb-display`, `olo-screen`, `deskcalc`, etc.) builds in its own isolated package with minimal `caps` and an explicit C symbol allowlist checked against final binary imports. Pure tools get zero spawn/network/FS-write imports. |
+| **R6** | **Named ABI constants verified against C headers** | `src/darwin.blood` + `tests/abi.py` (`_Static_assert` on constants, struct sizes, and field offsets compiled with `cc -std=c11 -Wall -Werror -fsyntax-only`) | Keep all platform flags, struct layouts, and pixel-format enums in one named ABI module checked against real SDK headers before building. Separate policy limits from OS constants. |
+| **R7** | **Lossless raw-byte interfaces** | `src/options.blood`, `src/io.blood`, `std.os.args_bytes()` | Treat paths, command arguments, clipboard payloads, and terminal streams as raw `[u8]` (`LC_ALL=C` semantics where applicable). Never silently substitute `U+FFFD` on arbitrary byte inputs. |
+| **R8** | **Atomic staging, post-commit phase separation & alias refusal** | `src/publication.blood`, `src/io.blood:unsafe_pair()`, `src/mv.blood` (`EXDEV` refusal, multi-source `-f` refusal) | Never overwrite a live file in place or alias input with output (`unsafe_pair`). Stage privately, verify, commit atomically, and report post-commit sync/diagnostic errors separately from pre-commit failures. |
+| **R9** | **Data-driven compact option & command parser** | `src/options.blood` (1-byte key + `.`/`:`/`?` arity, long-only keys `< 32`, exact-before-unique-prefix lookup) + `PARSER_OK` refinement | Reuse one small, refinement-checked parser for `olo-screen` and desktop CLI tools instead of ad-hoc string branching. |
+| **R10** | **Pinned compiler, source fingerprint & lockfile publication** | `build.py` (`fingerprint()`, `flock` on `bin/`, atomic `replace()` from `.stage-*`, `RESULTS.txt` with SHA-256 hashes) | Pin Blood dev `3118b9b4` (`#f331e353`), lock output directory during verification, stage builds separately, and publish only after every gate passes. |
+| **R11** | **Runtime confinement & role-refusal tests** | `tests/confinement.py` (macOS `sandbox-exec` temporary subtree policy), `tests/abi.py` (unauthorized symbol injection refusal) | Verify both static import-policy refusals and sandboxed execution checks where applicable. |
+| **R12** | **Honest evidence boundaries** | `DESIGN.md`, `STATUS.md` | State exact finite domain bounds per `Verified` check. Separate finite Blood models, abstract Lean 4 / TLA+ theorems, golden PNG hashes, and OS runtime tests. Never claim universal race/deadlock freedom or crash survival from passing builds. |
+| **R13** | **Doc-first contract before code** | `DESIGN.md` written before Wave 1, `APPLETS.md` register | Write invariants, bounds, failure states, and deliberate deviations in `DESIGN.md` before implementing each engine or app. |
+| **R14** | **Internal feedback/cycle prevention** | `src/pipeline.blood` (`feedback()` via `PROC_PIDFDPIPEINFO`), `tests/Progress.lean` (rank-descent acyclicity) | Reject self-feeding pipe/surface graphs and circular IPC dependencies before spawning or blocking. |
+
+---
+
+## 2. Scientific & Architectural Patterns from `rustbox-desktop`
+
+These govern **what we build and how every desktop algorithm works** — 100% integer, float-free, bounded, and literature-backed.
+
+| # | Pattern | Source in `rustbox-desktop` | Why it matters |
+|---|---|---|---|
+| **D1** | **100% float-free integer stack (`0` `f32`/`f64`)** | All `engines/*` (`theme`, `region`, `layout`, `scene`, `font-hvif`, `raster`, `query`) | Bit-identical rendering across CPUs and toolchains; no `NaN`, no rounding drift, no `libm`/`powf` dependency. |
+| **D2** | **Perceptual `Q18` Oklab + Warren `icbrt_u64` + 4 KiB inverse-sRGB LUT** | `engines/theme/src/lib.rs` (Ottosson 2020; *Hacker's Delight* §11-3; `SRGB_LIN_U24`, `LIN_U24_LUT_4K`) | Power-of-two normalized matrix rows guarantee neutral greys have exact `a == b == 0`; `icbrt_u64` is 22 fixed overflow-free iterations; `O(1)` inverse sRGB lookup with 1-step neighbor refine. |
+| **D3** | **16-step monotone WCAG 2.1 contrast solver** | `engines/theme/src/lib.rs` (`meets_contrast` cross-multiplied integer formula, `ensure_contrast`, `ensure_elevated_over`) | Guarantees `>= 4.5:1` UI text, `>= 7.0:1` terminal text, `>= 3.0:1` status marks, and dark-surface elevation mathematically — no hand-tuned hex guesswork. |
+| **D4** | **Single `2 px` logical rhythm + `O(1)` seed LUT + `ChromeStyle` separation** | `engines/theme/src/lib.rs` (`metrics`, `SEED_LUT`, `ChromeStyle`, `Face`) | One metric table drives layout, chrome, and hit-testing. Window chrome geometry (`BeosTab`, `PlatinumBar`, etc.) is decoupled from color seeds. |
+| **D5** | **Canonical YX-banded planar `Region` algebra** | `engines/region/src/lib.rs` (Steinhart 1987; Scheifler & Gettys, ACM TOG 1986) | Strict non-overlapping, coalesced bands + spans mean `pixel_set(A) == pixel_set(B)` iff `repr(A) == repr(B)`. `union`/`intersect`/`subtract` run in `O(|A|+|B|)` with zero recursion; powers opaque-interior clipping and exact occlusion. |
+| **D6** | **Knuth Box-and-Glue + Balinski-Young integer allotment + `Q4` HiDPI** | `engines/layout/src/lib.rs` (`ScaleFactor` `4/4..8/4`, Euclidean `.div_euclid`, `clamp_to_work_area`) | Exact `sum(share_i) == delta` and `< 1 px` quota error at `1×, 1.25×, 1.5×, 1.75×, 2×`. **Zero 1-pixel seams**, zero recursion, bounded `N <= 4096`. |
+| **D7** | **Fixed 32-byte POD scene primitives & pre-order `ControlNode` arena** | `engines/scene/src/lib.rs` (`Primitive` = 32 B exact, `ControlNode` with `subtree_len` for `O(1)` skip, `MAX_*` caps) | Two primitives per 64-byte cache line; pointer-free arena copies safely across trust boundaries; **visual rendering and agent hit-testing share one single `LayoutTree` source of truth** (zero coordinate drift). |
+| **D8** | **Deterministic `olo-screen` agent control + YX occlusion truth** | `engines/scene/src/lib.rs` (`resolve_selector`, `review_scene`), `applets/display/src/lib.rs` | Exact rank-ordered selectors with explicit ambiguity errors (no fuzzy clicking or OCR); exact `under="WindowTitle"` occlusion derived from `Region`; automated layout/contrast/overlap `review`. |
+| **D9** | **Disjoint capability-isolated `ScreenId` domains & lazy Agent Screens** | `applets/display/src/lib.rs` (Nitpicker, ACSAC 2005; `IDLE_TRIM_DELAY_MS = 30_000`) | Each screen owns isolated windows, focus, pointer, clipboard, and controller (`Human | Agent`). Unviewed virtual Agent Screens do zero pixel rasterization and trim idle framebuffers to `0 B`. |
+| **D10** | **Anti-TOCTOU SPSC ring + Kung-Morris 1-credit + `Take Control` mutex** | `crates/wire/src/lib.rs` (Lamport 1977; Ståhl SHMIF; Kung & Morris 1995; `FrameCredit.tla`) | Copy untrusted payload once into private memory *before* parsing/validating (zero TOCTOU). 1-frame credit prevents queue bloat; burst resizes coalesce to latest epoch; human `Take Control` strictly blocks agent input. |
+| **D11** | **Non-recursive Wang Béziers + row-bucketed sparse strips + two-bank Skyline atlas** | `engines/font-hvif/src/lib.rs` (Wang 1985; Stampfl/Jung/Levien 2025; Jylänki 2010; Celis 1986; Corbató 1968) | Exact `isqrt_u64` closed-form flattening in `[1, 64]` steps; `O(C)` per-row boundary cells (no global sort); bounded `256 KiB` atlas with flat Robin-Hood lookup and semi-space hot-bank eviction. |
+| **D12** | **Lossless deterministic PNG encoder (Paeth + LZ77 + RFC 1951)** | `engines/font-hvif/src/lib.rs` (`encode_rgba_png`) | Zero `libpng`/`zlib` dependency; byte-deterministic golden frames for visual and automated hash verification. |
+| **D13** | **2-pass CSR tile binning + Blinn `div255` + integer `Q15 erf` shadows + SWAR scanout** | `engines/raster/src/lib.rs` (`TILE_SIZE = 32`, `ERF_Q15_LUT`, `apply_night_warmth_lut`, `swar_rgba_to_xrgb8888`) | Zero per-tile heap allocations; `32×32` (`4 KiB`) L1-resident tiles; exact branchless Porter-Duff blending; closed-form separable Gaussian shadows with zero blur passes or floats; zero-float night warmth LUT. |
+| **D14** | **Cache-contiguous 16-byte POD normalized-key PMA** | `engines/query/src/lib.rs` (Bender-Demaine-Farach-Colton FOCS 2000; Graefe 2006) | `PmaSlot` = 16 B (`attr_prefix: u32`, `val_prefix: u64`, `arena_off: u32`) — 4 slots per cache line, flat string arena, zero per-node heap pointers, `O(log N)` lookup, amortized `O(log^2 N)` incremental updates. |
+| **D15** | **Structural-digest idle skip & UTF-8-boundary `GapBuffer`** | `crates/kit/src/lib.rs` (Levien Xilem/Masonry diff; Crowley 1998; BeOS `BLooper`) | Per-window isolated state machine skips layout, primitive emission, and IPC completely when view digest is unchanged (`O(1)` idle). `GapBuffer` moves strictly on UTF-8 codepoint boundaries. |
+| **D16** | **Hashed timing wheel + integer EWMA VSync pacing** | `applets/display/src/lib.rs` (Varghese & Lauck, SOSP 1987; Jacobson & Karels, SIGCOMM 1988) | `O(1)` timer arm/cancel in a fixed 64-slot ring; `O(1)` integer render-duration + jitter EWMA with zero timers when idle. |
+| **D17** | **Exact, total core apps** | `applets/desk/src/apps.rs` | `DeskCalc`: Pratt precedence parser (POPL 1973) over exact rational + Stein binary GCD (1967). `Terminal`: Paul Flo Williams total 14-state DEC VT500 automaton (2002). `Tracker`: PMA + trigram Bloom + Two-Way exact matching (JACM 1991). |
+| **D18** | **Zero-drift `View → Layout → (Primitive + ControlNode)` single pass** | `crates/kit/src/lib.rs` | Controls emit both draw primitives and agent-inspectable `ControlNode`s from the exact same `LayoutTree` rectangle — making visual/semantic desync structurally impossible. |
+
+---
+
+## 3. Anti-patterns we explicitly leave behind
+
+| From | Anti-pattern | Replacement in `rboxb-desktop` |
+|---|---|---|
+| Earlier `rboxb` | Magic numeric OS literals scattered across logic (`33188`, `2129924`, `4095`, ...) | Single named ABI module checked against real C headers via `_Static_assert` (pattern **R6**, already fixed in newer `rboxb/src/darwin.blood`). |
+| Earlier `rboxb` | Generic catch-all error messages hiding post-commit `sync()` failures | Typed phase tracking (`PreCommit` vs `CommittedSyncFailed`) on every mutating operation (pattern **R8**). |
+| `rustbox-desktop` | Growth from `~18.5K` design to `61,508` LoC (`display` 13.9K, `desk` 14.3K) and 36 wave-numbered Lean files | Strict module budget (`~12K–16K` LoC target) and a small, 1-to-1 `proofs/` set with zero wave-log duplication. |
+| `rustbox-desktop` | Premature bundling of `audio`, `qt6-qpa`, `BFS`/`ext4`, `virtio-net`, `QMP`, and `Vulkan` | Defer all secondary subsystems until headless core + `olo-screen` + golden PNG frames + core apps are completely verified. |
+| Both | Silent unverified fallback or placeholder implementations | Fail closed on unsupported operations; never ship stubs or fall back to external binaries. |

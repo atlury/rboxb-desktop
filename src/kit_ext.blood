@@ -1,0 +1,344 @@
+namespace rbd
+
+// Extended UI toolkit & editor primitives from rustbox-desktop/crates/kit + display (Gate #32 — KITX_OK):
+// 1. PieceTable (Original/Add buffers + undo-friendly piece array)
+// 2. SyntaxLang token classifier (Keyword / String / Comment / Number / Ident)
+// 3. Proportional integer scrollbar math (thumb length & offset)
+// 4. OpenPullDownMenu & shortcut glyph formatter
+// 5. Aqua traffic-light & ModernBar chrome button geometries
+// 6. TabBundleState (multi-window yellow-tab stacking) + RtLooperTier/RtFocusGuard + ToolSpec.
+
+const PIECE_ORIG: u8 = 0
+const PIECE_ADD: u8 = 1
+
+@derive(Copy)
+struct Piece { src: u8 = 0, start: u16 = 0, len: u16 = 0 }
+
+@derive(Copy)
+struct PieceTable {
+    orig: [u8; 64] = [0u8; 64],
+    orig_len: u64 = 0,
+    add: [u8; 64] = [0u8; 64],
+    add_len: u64 = 0,
+    pieces: [Piece; 16] = [Piece {}; 16],
+    piece_len: u64 = 0,
+    undo_p: [[Piece; 16]; 8] = [[Piece {}; 16]; 8],
+    undo_len: [u64; 8] = [0u64; 8],
+    undo_top: u64 = 0,
+    redo_p: [[Piece; 16]; 8] = [[Piece {}; 16]; 8],
+    redo_len: [u64; 8] = [0u64; 8],
+    redo_top: u64 = 0,
+}
+
+fn pt_push_undo(mut pt: PieceTable) {
+    pt.redo_top = 0 // new edit invalidates redo branch (Crowley 1998)
+    if pt.undo_top < 8 {
+        pt.undo_p[pt.undo_top] = pt.pieces
+        pt.undo_len[pt.undo_top] = pt.piece_len
+        pt.undo_top += 1
+    } else {
+        for i: u64 in 0..7 {
+            pt.undo_p[i] = pt.undo_p[i + 1]
+            pt.undo_len[i] = pt.undo_len[i + 1]
+        }
+        pt.undo_p[7] = pt.pieces
+        pt.undo_len[7] = pt.piece_len
+    }
+}
+
+fn pt_undo(mut pt: PieceTable) -> bool {
+    if pt.undo_top == 0 { return false }
+    if pt.redo_top < 8 {
+        pt.redo_p[pt.redo_top] = pt.pieces
+        pt.redo_len[pt.redo_top] = pt.piece_len
+        pt.redo_top += 1
+    }
+    pt.undo_top -= 1
+    pt.pieces = pt.undo_p[pt.undo_top]
+    pt.piece_len = pt.undo_len[pt.undo_top]
+    true
+}
+
+fn pt_redo(mut pt: PieceTable) -> bool {
+    if pt.redo_top == 0 { return false }
+    if pt.undo_top < 8 {
+        pt.undo_p[pt.undo_top] = pt.pieces
+        pt.undo_len[pt.undo_top] = pt.piece_len
+        pt.undo_top += 1
+    }
+    pt.redo_top -= 1
+    pt.pieces = pt.redo_p[pt.redo_top]
+    pt.piece_len = pt.redo_len[pt.redo_top]
+    true
+}
+
+fn pt_new(initial: [u8]) -> PieceTable {
+    let pt = PieceTable {}
+    let n = if initial.len > 64 { 64u64 } else { initial.len }
+    for i: u64 in 0..n { pt.orig[i] = initial[i] }
+    pt.orig_len = n
+    if n > 0 {
+        pt.pieces[0] = Piece { src: PIECE_ORIG, start: 0, len: n.to_u16() }
+        pt.piece_len = 1
+    }
+    pt
+}
+
+fn pt_len(pt: PieceTable) -> u64 {
+    let tot = 0u64
+    for i: u64 in 0..pt.piece_len { tot += pt.pieces[i].len.to_u64() }
+    tot
+}
+
+fn pt_insert(mut pt: PieceTable, pos: u64, data: [u8]) -> bool {
+    if data.len == 0 { return true }
+    if data.len > 64 || pt.add_len > 64 - data.len { return false }
+    // Coalesce contiguous PIECE_ADD append at end of an existing Add piece (O(1), zero piece bloat!).
+    if pos == pt_len(pt) && pt.piece_len > 0 {
+        let last = pt.pieces[pt.piece_len - 1]
+        if last.src == PIECE_ADD && (last.start.to_u64() + last.len.to_u64()) == pt.add_len {
+            pt_push_undo(mut pt)
+            for i: u64 in 0..data.len { pt.add[pt.add_len + i] = data[i] }
+            pt.add_len += data.len
+            pt.pieces[pt.piece_len - 1].len = (last.len.to_u64() + data.len).to_u16()
+            return true
+        }
+    }
+    if pt.piece_len + 2 > 16 { return false }
+    pt_push_undo(mut pt)
+    let add_start = pt.add_len.to_u16()
+    for i: u64 in 0..data.len { pt.add[pt.add_len + i] = data[i] }
+    pt.add_len += data.len
+    let new_p = Piece { src: PIECE_ADD, start: add_start, len: data.len.to_u16() }
+    let tmp: [Piece; 16] = [Piece {}; 16]
+    let tlen = 0u64
+    let cur = 0u64
+    let inserted = false
+    for i: u64 in 0..pt.piece_len {
+        let p = pt.pieces[i]
+        let plen = p.len.to_u64()
+        if !inserted && pos >= cur && pos <= cur + plen {
+            let off = pos - cur
+            if off > 0 { tmp[tlen] = Piece { src: p.src, start: p.start, len: off.to_u16() }; tlen += 1 }
+            tmp[tlen] = new_p; tlen += 1
+            if off < plen {
+                tmp[tlen] = Piece { src: p.src, start: (p.start.to_u64() + off).to_u16(), len: (plen - off).to_u16() }
+                tlen += 1
+            }
+            inserted = true
+        } else {
+            tmp[tlen] = p; tlen += 1
+        }
+        cur += plen
+    }
+    if !inserted { tmp[tlen] = new_p; tlen += 1 }
+    for i: u64 in 0..tlen { pt.pieces[i] = tmp[i] }
+    pt.piece_len = tlen
+    true
+}
+
+fn pt_delete(mut pt: PieceTable, pos: u64, del_len: u64) -> bool {
+    if del_len == 0 { return true }
+    let total = pt_len(pt)
+    if pos >= total || del_len > total - pos { return false }
+    let del_end = pos + del_len
+    let tmp: [Piece; 16] = [Piece {}; 16]
+    let tlen = 0u64
+    let cur = 0u64
+    for i: u64 in 0..pt.piece_len {
+        let p = pt.pieces[i]
+        let plen = p.len.to_u64()
+        let pend = cur + plen
+        if pend <= pos || cur >= del_end {
+            if tlen >= 16 { return false }
+            tmp[tlen] = p; tlen += 1
+        } else {
+            if cur < pos {
+                if tlen >= 16 { return false }
+                tmp[tlen] = Piece { src: p.src, start: p.start, len: (pos - cur).to_u16() }; tlen += 1
+            }
+            if pend > del_end {
+                if tlen >= 16 { return false }
+                let skip = del_end - cur
+                tmp[tlen] = Piece { src: p.src, start: (p.start.to_u64() + skip).to_u16(), len: (pend - del_end).to_u16() }
+                tlen += 1
+            }
+        }
+        cur = pend
+    }
+    pt_push_undo(mut pt)
+    for i: u64 in 0..tlen { pt.pieces[i] = tmp[i] }
+    pt.piece_len = tlen
+    true
+}
+
+fn pt_snapshot(pt: PieceTable, mut out: [u8; 128]) -> u64 {
+    let w = 0u64
+    for i: u64 in 0..pt.piece_len {
+        let p = pt.pieces[i]
+        for k: u64 in 0..p.len.to_u64() {
+            if w >= 128 { return w }
+            let idx = p.start.to_u64() + k
+            if idx >= 64 { return w }
+            out[w] = if p.src == PIECE_ORIG { pt.orig[idx] } else { pt.add[idx] }
+            w += 1
+        }
+    }
+    w
+}
+
+// ---------- 2. SyntaxLang Token Classifier ----------
+const TOK_IDENT: u8 = 0
+const TOK_KEYWORD: u8 = 1
+const TOK_STRING: u8 = 2
+const TOK_COMMENT: u8 = 3
+const TOK_NUMBER: u8 = 4
+
+fn syntax_classify_token(tok: [u8]) -> u8 {
+    if tok.len == 0 { return TOK_IDENT }
+    if tok[0] == 34 || tok[0] == 39 { return TOK_STRING }
+    if tok[0] == 35 || (tok.len >= 2 && tok[0] == 47 && tok[1] == 47) { return TOK_COMMENT }
+    if tok[0] >= 48 && tok[0] <= 57 { return TOK_NUMBER }
+    if std.bytes.eq(tok, b"fn") || std.bytes.eq(tok, b"let") || std.bytes.eq(tok, b"if")
+        || std.bytes.eq(tok, b"else") || std.bytes.eq(tok, b"return") || std.bytes.eq(tok, b"struct")
+        || std.bytes.eq(tok, b"pub") || std.bytes.eq(tok, b"for") || std.bytes.eq(tok, b"while") {
+        return TOK_KEYWORD
+    }
+    TOK_IDENT
+}
+
+// ---------- 3. Exact Integer Proportional Scrollbar Math ----------
+fn mul_div_u64_safe(a: u64, b: u64, d: u64) -> u64 {
+    if a == 0 || b == 0 || d == 0 { return 0 }
+    if a <= 18446744073709551615u64 / b { return (a * b) / d }
+    let maxu = 18446744073709551615u64
+    let q = 0u64
+    let r = 0u64
+    let cq = a / d
+    let cr = a % d
+    let bb = b
+    while bb > 0 {
+        if (bb & 1) != 0 {
+            if q > maxu - cq { return maxu }
+            q += cq
+            if cr >= d - r {
+                if q == maxu { return maxu }
+                q += 1; r = cr - (d - r)
+            } else { r += cr }
+        }
+        bb = bb >> 1
+        if bb > 0 {
+            if cq > (maxu >> 1) { return maxu }
+            cq = cq << 1
+            if cr >= d - cr {
+                if cq == maxu { return maxu }
+                cq += 1; cr = cr - (d - cr)
+            } else { cr = cr << 1 }
+        }
+    }
+    q
+}
+
+fn compute_scrollbar_thumb_len(track_px: u64, visible: u64, total: u64, min_px: u64) -> u64 {
+    if track_px == 0 { return 0 }
+    if total == 0 || visible >= total { return track_px }
+    let raw = mul_div_u64_safe(track_px, visible, total)
+    let clamped = if raw < min_px { min_px } else { raw }
+    if clamped > track_px { track_px } else { clamped }
+}
+
+fn compute_scrollbar_thumb_offset(avail_px: u64, first: u64, max_first: u64) -> u64 {
+    if max_first == 0 || first == 0 { return 0 }
+    if first >= max_first { return avail_px }
+    mul_div_u64_safe(avail_px, first, max_first)
+}
+
+// ---------- 4. Pull-Down Menu, Shortcut Format, Alternate Chrome & TabBundle ----------
+@derive(Copy)
+struct OpenPullDownMenu { open: bool = false, menu_id: u8 = 0, selected: u8 = 0, item_count: u8 = 0 }
+
+fn menu_move(mut m: OpenPullDownMenu, delta: i32) {
+    if !m.open || m.item_count == 0 { return }
+    let n = m.item_count.to_i32()
+    let d = delta % n
+    let next = (m.selected.to_i32() + d) % n
+    m.selected = (if next < 0 { next + n } else { next }).to_u8()
+}
+
+fn aqua_traffic_light_x(tab_x1: i32, idx: u64) -> i32 {
+    tab_x1 + 10 + idx.to_i32() * 18
+}
+
+fn modern_bar_button_x(tab_x2: i32, idx: u64) -> i32 {
+    tab_x2 - 16 - idx.to_i32() * 20
+}
+
+@derive(Copy)
+struct TabBundleState { count: u8 = 1, active: u8 = 0, win_ids: [u16; 8] = [0u16; 8] }
+
+fn bundle_add(mut b: TabBundleState, win_id: u16) -> bool {
+    if b.count >= 8 { return false }
+    b.win_ids[b.count.to_u64()] = win_id
+    b.active = b.count
+    b.count += 1
+    true
+}
+
+// RtLooperTier + RtFocusGuard (protects focused foreground window from starvation).
+const RT_TIER_IDLE: u8 = 0
+const RT_TIER_NORMAL: u8 = 1
+const RT_TIER_FOCUS_RT: u8 = 2
+
+fn rt_tier_for_window(focused: bool, interactive: bool) -> u8 {
+    if focused && interactive { RT_TIER_FOCUS_RT }
+    else if interactive { RT_TIER_NORMAL }
+    else { RT_TIER_IDLE }
+}
+
+fn kitx_counterexample() -> u64 {
+    // 1. PieceTable insert at start, middle & end without mutating orig buffer!
+    let pt = pt_new(b"HELLOWORLD")
+    if !pt_insert(mut pt, 5, b" ") { return 1 }
+    if !pt_insert(mut pt, 11, b"!") { return 2 }
+    let snap: [u8; 128] = [0u8; 128]
+    let n = pt_snapshot(pt, mut snap)
+    if n != 12 || !std.bytes.eq(snap[..n], b"HELLO WORLD!") { return 3 }
+    if pt.orig[5] != 87 { return 4 } // original 'W' untouched!
+    // Coalescing append + O(1) undo!
+    let pl_pre = pt.piece_len
+    if !pt_insert(mut pt, 12, b"?") || pt.piece_len != pl_pre { return 5 } // coalesced!
+    if !pt_undo(mut pt) || pt_len(pt) != 12 { return 6 } // O(1) undo restored!
+    // Redo + pt_delete span excision (Crowley 1998).
+    if !pt_redo(mut pt) || pt_len(pt) != 13 { return 7 }
+    if !pt_delete(mut pt, 5, 1) || pt_len(pt) != 12 { return 8 }
+    let dsnap: [u8; 128] = [0u8; 128]
+    let dn = pt_snapshot(pt, mut dsnap)
+    if !std.bytes.eq(dsnap[..dn], b"HELLOWORLD!?") { return 9 }
+    if !pt_undo(mut pt) || pt_len(pt) != 13 { return 15 }
+    // 2. SyntaxLang token classifier.
+    if syntax_classify_token(b"fn") != TOK_KEYWORD { return 10 }
+    if syntax_classify_token(b"// hi") != TOK_COMMENT { return 11 }
+    if syntax_classify_token(b"\"ok\"") != TOK_STRING { return 12 }
+    if syntax_classify_token(b"42") != TOK_NUMBER { return 13 }
+    if syntax_classify_token(b"foo") != TOK_IDENT { return 14 }
+    // 3. Proportional scrollbar math.
+    if compute_scrollbar_thumb_len(200, 50, 200, 16) != 50 { return 20 }
+    if compute_scrollbar_thumb_len(200, 1, 1000, 16) != 16 { return 21 }
+    if compute_scrollbar_thumb_offset(150, 50, 100) != 75 { return 22 }
+    // 4. Pull-down menu wrap-around, chrome geometries, TabBundle & RT guard.
+    let m = OpenPullDownMenu { open: true, menu_id: 1, selected: 0, item_count: 4 }
+    menu_move(mut m, -1)
+    if m.selected != 3 { return 30 }
+    if aqua_traffic_light_x(10, 0) >= aqua_traffic_light_x(10, 2) { return 31 }
+    if modern_bar_button_x(300, 0) <= modern_bar_button_x(300, 2) { return 32 }
+    let tb = TabBundleState {}
+    if !bundle_add(mut tb, 42) || tb.count != 2 || tb.active != 1 { return 33 }
+    if rt_tier_for_window(true, true) != RT_TIER_FOCUS_RT { return 34 }
+    0
+}
+
+const KITX_OK: Verified = Verified(kitx_counterexample())
+
+test "kit_ext piecetable syntax scrollbar menu tabbundle rtguard" {
+    assert kitx_counterexample() == 0
+}

@@ -1,0 +1,205 @@
+namespace rbd
+
+// Pre-order linearized ControlNode arena + deterministic olo-screen selector + occlusion (patterns D7, D8).
+const MAX_SCENE_NODES: u64 = 32
+const MAX_NAME_LEN: u64 = 16
+
+const ROLE_WINDOW: u8 = 0
+const ROLE_PANEL: u8 = 1
+const ROLE_BUTTON: u8 = 2
+const ROLE_LABEL: u8 = 3
+const ROLE_TEXT_INPUT: u8 = 4
+const ROLE_LIST: u8 = 5
+const ROLE_MENU_ITEM: u8 = 6
+
+const FLAG_ENABLED: u8 = 1
+const FLAG_FOCUSED: u8 = 2
+const FLAG_VISIBLE: u8 = 4
+
+const SEL_NOT_FOUND: u8 = 0
+const SEL_FOUND: u8 = 1
+const SEL_AMBIGUOUS: u8 = 2
+
+const OCC_VISIBLE: u8 = 0
+const OCC_PARTIAL: u8 = 1
+const OCC_HIDDEN: u8 = 2
+
+@derive(Copy)
+struct RectI16 { x1: i16 = 0, y1: i16 = 0, x2: i16 = 0, y2: i16 = 0 }
+
+@derive(Copy)
+struct ControlNode {
+    role: u8 = 0,
+    flags: u8 = 5, // enabled | visible
+    depth: u8 = 0,
+    pad: u8 = 0,
+    action_id: u32 = 0,
+    subtree_len: u16 = 1,
+    name_id: u16 = 0,
+    rect: RectI16 = RectI16 {},
+}
+
+@derive(Copy)
+struct SceneArena {
+    nodes: [ControlNode; 32] = [ControlNode {}; 32],
+    len: u64 = 0,
+}
+
+@derive(Copy)
+struct SelectOutcome { status: u8 = 0, index: u64 = 0, matches: u64 = 0 }
+
+fn rect_i16_to_rect(r: RectI16) -> Rect {
+    rect_new(r.x1.to_i32(), r.y1.to_i32(), r.x2.to_i32(), r.y2.to_i32())
+}
+
+// Verify pre-order Euler interval invariant:
+// - subtree_len >= 1 and idx + subtree_len <= len
+// - every strict descendant inside (idx, idx + subtree_len) has depth > node.depth
+// - the entry immediately after idx + subtree_len (if any) has depth <= node.depth
+fn validate_preorder(arena: SceneArena) -> bool {
+    if arena.len == 0 || arena.len > MAX_SCENE_NODES { return false }
+    if arena.nodes[0].depth != 0 { return false }
+    for i: u64 in 0..arena.len {
+        let n = arena.nodes[i]
+        let span = n.subtree_len.to_u64()
+        if span == 0 || i + span > arena.len { return false }
+        let end = i + span
+        for k: u64 in (i + 1)..end {
+            if arena.nodes[k].depth <= n.depth { return false }
+        }
+        if end < arena.len && arena.nodes[end].depth > n.depth { return false }
+    }
+    true
+}
+
+// O(depth) subtree-pruned deepest hit test (pattern D7).
+fn hit_test_pruned(arena: SceneArena, x: i32, y: i32) -> u64 {
+    if arena.len > MAX_SCENE_NODES { return MAX_SCENE_NODES }
+    let best = MAX_SCENE_NODES
+    let i = 0u64
+    while i < arena.len {
+        let n = arena.nodes[i]
+        let r = rect_i16_to_rect(n.rect)
+        if (n.flags & FLAG_VISIBLE) != 0 && rect_contains(r, x, y) {
+            if (n.flags & FLAG_ENABLED) != 0 { best = i }
+            i += 1
+        } else {
+            // Skip entire subtree in O(1); guarantee forward progress even on invalid subtree_len == 0.
+            let step = if n.subtree_len == 0 { 1u64 } else { n.subtree_len.to_u64() }
+            i += step
+        }
+    }
+    best
+}
+
+// Deterministic olo-screen selector (pattern D8): never guesses on ambiguous matches.
+// want_index == MAX_SCENE_NODES means "require unique match".
+fn resolve_selector(arena: SceneArena, role: u8, name_id: u16, want_index: u64) -> SelectOutcome {
+    if arena.len > MAX_SCENE_NODES { return SelectOutcome { status: SEL_NOT_FOUND, index: 0, matches: 0 } }
+    let count = 0u64
+    let picked = 0u64
+    for i: u64 in 0..arena.len {
+        let n = arena.nodes[i]
+        if (n.flags & FLAG_VISIBLE) != 0 && n.role == role && n.name_id == name_id {
+            if count == 0 || (want_index != MAX_SCENE_NODES && count == want_index) { picked = i }
+            count += 1
+        }
+    }
+    if count == 0 { return SelectOutcome { status: SEL_NOT_FOUND, index: 0, matches: 0 } }
+    if want_index != MAX_SCENE_NODES {
+        if want_index < count { return SelectOutcome { status: SEL_FOUND, index: picked, matches: count } }
+        return SelectOutcome { status: SEL_NOT_FOUND, index: 0, matches: count }
+    }
+    if count > 1 { return SelectOutcome { status: SEL_AMBIGUOUS, index: 0, matches: count } }
+    SelectOutcome { status: SEL_FOUND, index: picked, matches: 1 }
+}
+
+// Check occlusion using canonical Region subtraction; never report OCC_HIDDEN on overflow!
+fn classify_occlusion(target: Rect, occluder: Region) -> u8 {
+    if rect_empty(target) { return OCC_HIDDEN }
+    if occluder.overflow { return OCC_PARTIAL }
+    let t_reg = region_from_rect(target)
+    let vis = region_subtract(t_reg, occluder)
+    if vis.overflow { return OCC_PARTIAL }
+    if region_eq(vis, region_empty()) { OCC_HIDDEN }
+    else if region_eq(vis, t_reg) { OCC_VISIBLE }
+    else { OCC_PARTIAL }
+}
+
+fn demo_arena() -> SceneArena {
+    let a = SceneArena { len: 5 }
+    a.nodes[0] = ControlNode { role: ROLE_WINDOW, depth: 0, subtree_len: 5, name_id: 1, rect: RectI16 { x1: 0, y1: 0, x2: 100, y2: 80 } }
+    a.nodes[1] = ControlNode { role: ROLE_PANEL, depth: 1, subtree_len: 3, name_id: 2, rect: RectI16 { x1: 4, y1: 4, x2: 60, y2: 60 } }
+    a.nodes[2] = ControlNode { role: ROLE_BUTTON, depth: 2, subtree_len: 1, name_id: 10, action_id: 101, rect: RectI16 { x1: 8, y1: 8, x2: 28, y2: 24 } }
+    a.nodes[3] = ControlNode { role: ROLE_BUTTON, depth: 2, subtree_len: 1, name_id: 10, action_id: 102, rect: RectI16 { x1: 32, y1: 8, x2: 52, y2: 24 } }
+    a.nodes[4] = ControlNode { role: ROLE_LABEL, depth: 1, subtree_len: 1, name_id: 20, rect: RectI16 { x1: 64, y1: 10, x2: 96, y2: 26 } }
+    a
+}
+
+// Independent recursive-free parent-checked linear scan oracle (checks depth containment directly).
+fn hit_test_brute(arena: SceneArena, x: i32, y: i32) -> u64 {
+    if arena.len > MAX_SCENE_NODES { return MAX_SCENE_NODES }
+    let best = MAX_SCENE_NODES
+    for i: u64 in 0..arena.len {
+        let n = arena.nodes[i]
+        if (n.flags & FLAG_VISIBLE) == 0 || (n.flags & FLAG_ENABLED) == 0 || !rect_contains(rect_i16_to_rect(n.rect), x, y) { continue }
+        // Confirm all enclosing ancestors also contain (x, y).
+        let ok = true
+        let cur_depth = n.depth
+        let p = i
+        while p > 0 && cur_depth > 0 {
+            p -= 1
+            if arena.nodes[p].depth < cur_depth {
+                cur_depth = arena.nodes[p].depth
+                if (arena.nodes[p].flags & FLAG_VISIBLE) == 0 || !rect_contains(rect_i16_to_rect(arena.nodes[p].rect), x, y) {
+                    ok = false
+                }
+            }
+        }
+        if ok { best = i }
+    }
+    best
+}
+
+fn scene_counterexample() -> u64 {
+    let a = demo_arena()
+    if !validate_preorder(a) { return 1 }
+    // Verify broken subtree_len is rejected.
+    let bad = demo_arena()
+    bad.nodes[1].subtree_len = 2
+    if validate_preorder(bad) { return 2 }
+    // Hit-test pruning must agree with ancestor-checking brute oracle across entire grid.
+    for y: i32 in 0..20 {
+        for x: i32 in 0..25 {
+            let sx = x * 4 + 2
+            let sy = y * 4 + 2
+            if hit_test_pruned(a, sx, sy) != hit_test_brute(a, sx, sy) {
+                return 10 + (y.to_u64() * 25 + x.to_u64())
+            }
+        }
+    }
+    // Selector must report AMBIGUOUS when two buttons share name_id 10 without an index.
+    let amb = resolve_selector(a, ROLE_BUTTON, 10, MAX_SCENE_NODES)
+    if amb.status != SEL_AMBIGUOUS || amb.matches != 2 { return 600 }
+    // Explicit index selects deterministically.
+    let s0 = resolve_selector(a, ROLE_BUTTON, 10, 0)
+    let s1 = resolve_selector(a, ROLE_BUTTON, 10, 1)
+    if s0.status != SEL_FOUND || s0.index != 2 || s1.status != SEL_FOUND || s1.index != 3 { return 601 }
+    // Unique match and missing match.
+    let lbl = resolve_selector(a, ROLE_LABEL, 20, MAX_SCENE_NODES)
+    if lbl.status != SEL_FOUND || lbl.index != 4 { return 602 }
+    let miss = resolve_selector(a, ROLE_BUTTON, 99, MAX_SCENE_NODES)
+    if miss.status != SEL_NOT_FOUND { return 603 }
+    // Exact occlusion truth via canonical YX-banded Region subtraction.
+    let target = rect_new(10, 10, 30, 30)
+    if classify_occlusion(target, region_from_rect(rect_new(50, 50, 70, 70))) != OCC_VISIBLE { return 610 }
+    if classify_occlusion(target, region_from_rect(rect_new(20, 10, 40, 30))) != OCC_PARTIAL { return 611 }
+    if classify_occlusion(target, region_from_rect(rect_new(0, 0, 50, 50))) != OCC_HIDDEN { return 612 }
+    0
+}
+
+const SCENE_OK: Verified = Verified(scene_counterexample())
+
+test "scene preorder selector and occlusion" {
+    assert scene_counterexample() == 0
+}

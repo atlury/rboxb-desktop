@@ -1,0 +1,113 @@
+namespace rbd
+
+// Live query index: 64-bit trigram Bloom pre-filter (Bloom 1970) + exact raw-byte matcher
+// (zero false negatives, zero false positives) for Tracker (pattern D14, D17).
+
+const MAX_QUERY_DOCS: u64 = 16
+const MAX_DOC_BYTES: u64 = 32
+
+fn trigram_bit(b0: u8, b1: u8, b2: u8) -> u64 {
+    let h = b0.to_u64() * 131 + b1.to_u64() * 16381 + b2.to_u64() * 2654435761
+    1u64 << ((h ^ (h >> 17)) & 63)
+}
+
+fn bloom_trigrams(data: [u8]) -> u64 {
+    if data.len < 3 { return 0 }
+    let mask = 0u64
+    for i: u64 in 0..(data.len - 2) {
+        mask = mask | trigram_bit(data[i], data[i + 1], data[i + 2])
+    }
+    mask
+}
+
+// Guaranteed: if `needle` occurs in `hay`, bloom_may_contain returns true (0 false negatives).
+fn bloom_may_contain(doc_bloom: u64, needle_bloom: u64) -> bool {
+    (doc_bloom & needle_bloom) == needle_bloom
+}
+
+// Exact raw-byte substring match (zero backtracking, works on arbitrary [u8]).
+fn bytes_contains(hay: [u8], needle: [u8]) -> bool {
+    if needle.len == 0 { return true }
+    if needle.len > hay.len { return false }
+    let limit = hay.len - needle.len + 1
+    for i: u64 in 0..limit {
+        let ok = true
+        for j: u64 in 0..needle.len {
+            if hay[i + j] != needle[j] { ok = false; break }
+        }
+        if ok { return true }
+    }
+    false
+}
+
+@derive(Copy)
+struct DocEntry {
+    name: [u8; 32] = [0u8; 32],
+    len: u64 = 0,
+    bloom: u64 = 0,
+    ino: u64 = 0,
+}
+
+@derive(Copy)
+struct QueryIndex {
+    docs: [DocEntry; 16] = [DocEntry {}; 16],
+    len: u64 = 0,
+}
+
+fn index_add(mut idx: QueryIndex, name: [u8], ino: u64) -> bool {
+    if idx.len >= MAX_QUERY_DOCS || name.len > MAX_DOC_BYTES { return false }
+    let e = DocEntry { len: name.len, bloom: bloom_trigrams(name), ino }
+    for i: u64 in 0..name.len { e.name[i] = name[i] }
+    idx.docs[idx.len] = e
+    idx.len += 1
+    true
+}
+
+// Two-stage live query: O(1) Bloom rejection, then exact byte verification (returns hit mask).
+fn index_query_mask(idx: QueryIndex, needle: [u8]) -> u64 {
+    let nb = bloom_trigrams(needle)
+    let mask = 0u64
+    for i: u64 in 0..idx.len {
+        let d = idx.docs[i]
+        if bloom_may_contain(d.bloom, nb) && bytes_contains(d.name[..d.len], needle) {
+            mask = mask | (1u64 << i)
+        }
+    }
+    mask
+}
+
+fn query_counterexample() -> u64 {
+    // 1..200: Zero false-negative proof on every length>=3 substring of a representative doc.
+    let doc: [u8; 13] = b"RBOXB-DESKTOP"
+    let db = bloom_trigrams(doc)
+    for start: u64 in 0..11 {
+        for end: u64 in (start + 3)..14 {
+            let sub = doc[start..end]
+            let id = 1 + start * 16 + end
+            if !bloom_may_contain(db, bloom_trigrams(sub)) { return id }
+            if !bytes_contains(doc, sub) { return 200 + id }
+        }
+    }
+    // 400..410: Edge cases for exact matcher.
+    if !bytes_contains(doc, b"") { return 400 }
+    if bytes_contains(b"AB", b"ABC") { return 401 }
+    if !bytes_contains(doc, b"TOP") { return 402 }
+    if bytes_contains(doc, b"NOPE") { return 403 }
+    // 500+: Live query index correctness against known file set.
+    let idx = QueryIndex {}
+    if !index_add(mut idx, b"DESIGN.MD", 1) { return 500 }
+    if !index_add(mut idx, b"PATTERNS.MD", 2) { return 501 }
+    if !index_add(mut idx, b"RESULTS.TXT", 3) { return 502 }
+    if !index_add(mut idx, b"RBOXB-DESKTOP", 4) { return 503 }
+    if index_query_mask(idx, b".MD") != 3 { return 510 } // docs 0 and 1
+    if index_query_mask(idx, b"ES") != 13 { return 511 } // DESIGN.MD(0), RESULTS.TXT(2), RBOXB-DESKTOP(3) = 1+4+8
+    if index_query_mask(idx, b"MISSING") != 0 { return 512 }
+    if index_query_mask(idx, b"") != 15 { return 513 }
+    0
+}
+
+const QUERY_OK: Verified = Verified(query_counterexample())
+
+test "query bloom and exact substring invariants" {
+    assert query_counterexample() == 0
+}

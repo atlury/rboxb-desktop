@@ -1,0 +1,311 @@
+namespace rbd
+
+// Real pure-PQC lattice ring arithmetic in pure Blood (zero classical crypto):
+// - NIST FIPS 203 ML-KEM-768: Z_3329[X]/(X^256+1), k=3, zeta=17, 128^-1=3303
+//   (Algorithm 8 SamplePolyCBD_2, Algorithm 9 NTT, Algorithm 10 NTT^-1, Algorithm 11 MultiplyNTTs)
+// - NIST FIPS 204 ML-DSA-65: Z_8380417[X]/(X^256+1), k=6, l=5, d=13, eta=4, zeta=1753, 256^-1=8347681
+//   (Exact Gentleman-Sande NTT/NTT^-1, Power2Round exact reconstruction, centered norm)
+// - NIST FIPS 202 SHAKE-256 XOF reusing keccak_f1600 from auth.blood.
+// Directly ported from rustbox-50k/specs/lean/exec/{ExecCryptoFull,ExecMlDsaFull}.lean.
+
+const KEM_Q: u64 = 3329
+const KEM_INV_128: u64 = 3303
+const KEM_ZETA: u64 = 17
+const KEM_EK_BYTES: u64 = 1184
+const KEM_DK_BYTES: u64 = 2400
+const KEM_CT_BYTES: u64 = 1088
+const KEM_SS_BYTES: u64 = 32
+
+const DSA_Q: u64 = 8380417
+const DSA_INV_256: u64 = 8347681
+const DSA_ZETA: u64 = 1753
+const DSA_D: u32 = 13
+const DSA_TWO_POW_D: u64 = 8192
+const DSA_PK_BYTES: u64 = 1952
+const DSA_SK_BYTES: u64 = 4032
+const DSA_SIG_BYTES: u64 = 3309
+
+fn pow_mod(b0: u64, e0: u64, m: u64) -> u64 {
+    let base = b0 % m
+    let exp = e0
+    let acc = 1u64
+    while exp > 0 {
+        if (exp & 1) != 0 { acc = (acc * base) % m }
+        base = (base * base) % m
+        exp = exp >> 1
+    }
+    acc
+}
+
+fn bit_rev_k(x: u64, bits: u64) -> u64 {
+    let acc = 0u64
+    for i: u64 in 0..bits {
+        acc = (acc << 1) | ((x >> i.to_u32()) & 1)
+    }
+    acc
+}
+
+// Generic FIPS 202 Keccak sponge XOF (SHAKE-128: rate=168, SHAKE-256: rate=136, domain pad=0x1F..0x80).
+fn keccak_xof_into(rate: u64, ds: u8, msg: [u8], mut out: [u8]) {
+    let st: [u64; 25] = [0u64; 25]
+    let words = rate / 8
+    let pos = 0u64
+    while pos + rate <= msg.len {
+        for i: u64 in 0..words {
+            let w = 0u64
+            for b: u64 in 0..8 { w = w | (msg[pos + i * 8 + b].to_u64() << (b * 8).to_u32()) }
+            st[i] = st[i] ^ w
+        }
+        keccak_f1600(mut st)
+        pos += rate
+    }
+    let block: [u8; 168] = [0u8; 168]
+    let rem = msg.len - pos
+    for i: u64 in 0..rem { block[i] = msg[pos + i] }
+    block[rem] = block[rem] ^ ds
+    block[rate - 1] = block[rate - 1] ^ 0x80
+    for i: u64 in 0..words {
+        let w = 0u64
+        for b: u64 in 0..8 { w = w | (block[i * 8 + b].to_u64() << (b * 8).to_u32()) }
+        st[i] = st[i] ^ w
+    }
+    keccak_f1600(mut st)
+    let written = 0u64
+    while written < out.len {
+        for i: u64 in 0..words {
+            for b: u64 in 0..8 {
+                if written >= out.len { return }
+                out[written] = ((st[i] >> (b * 8).to_u32()) & 255).to_u8()
+                written += 1
+            }
+        }
+        if written < out.len { keccak_f1600(mut st) }
+    }
+}
+
+// FIPS 202 SHA3-512 (rate = 72 bytes, domain pad = 0x06 .. 0x80).
+fn sha3_512(msg: [u8]) -> [u8; 64] {
+    let out: [u8; 64] = [0u8; 64]
+    keccak_xof_into(72, 0x06, msg, mut out)
+    out
+}
+
+// FIPS 202 SHAKE-128 arbitrary-length XOF.
+fn shake128_into(msg: [u8], mut out: [u8]) {
+    keccak_xof_into(168, 0x1f, msg, mut out)
+}
+
+// FIPS 202 SHAKE-256 arbitrary-length XOF.
+fn shake256_into(msg: [u8], mut out: [u8]) {
+    keccak_xof_into(136, 0x1f, msg, mut out)
+}
+
+// FIPS 202 SHAKE-256 (rate = 136 bytes, domain pad = 0x1F .. 0x80).
+fn shake256_32(msg: [u8]) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    keccak_xof_into(136, 0x1f, msg, mut out)
+    out
+}
+
+// ---------- FIPS 203 ML-KEM-768 (Z_3329[X]/(X^256+1)) ----------
+
+fn kem_zetas() -> [u64; 128] {
+    let z: [u64; 128] = [0u64; 128]
+    for i: u64 in 0..128 { z[i] = pow_mod(KEM_ZETA, bit_rev_k(i, 7), KEM_Q) }
+    z
+}
+
+fn kem_ntt(mut a: [u64; 256], zetas: [u64; 128]) {
+    let k = 1u64
+    let len = 128u64
+    while len >= 2 {
+        let start = 0u64
+        while start < 256 {
+            let zeta = zetas[k]
+            k += 1
+            for off: u64 in 0..len {
+                let j = start + off
+                let t = (zeta * a[j + len]) % KEM_Q
+                let aj = a[j]
+                a[j + len] = (aj + KEM_Q - t) % KEM_Q
+                a[j] = (aj + t) % KEM_Q
+            }
+            start += 2 * len
+        }
+        len = len / 2
+    }
+}
+
+fn kem_intt(mut a: [u64; 256], zetas: [u64; 128]) {
+    let k = 127u64
+    let len = 2u64
+    while len <= 128 {
+        let start = 0u64
+        while start < 256 {
+            let zeta = zetas[k]
+            k -= 1
+            for off: u64 in 0..len {
+                let j = start + off
+                let t = a[j]
+                let ajl = a[j + len]
+                a[j] = (t + ajl) % KEM_Q
+                a[j + len] = (zeta * ((ajl + KEM_Q - t) % KEM_Q)) % KEM_Q
+            }
+            start += 2 * len
+        }
+        len = len * 2
+    }
+    for i: u64 in 0..256 { a[i] = (a[i] * KEM_INV_128) % KEM_Q }
+}
+
+fn kem_mul_ntt(f: [u64; 256], g: [u64; 256]) -> [u64; 256] {
+    let out: [u64; 256] = [0u64; 256]
+    for i: u64 in 0..128 {
+        let a0 = f[2 * i]
+        let a1 = f[2 * i + 1]
+        let b0 = g[2 * i]
+        let b1 = g[2 * i + 1]
+        let gam = pow_mod(KEM_ZETA, 2 * bit_rev_k(i, 7) + 1, KEM_Q)
+        out[2 * i] = (a0 * b0 + ((a1 * b1) % KEM_Q) * gam) % KEM_Q
+        out[2 * i + 1] = (a0 * b1 + a1 * b0) % KEM_Q
+    }
+    out
+}
+
+// FIPS 203 Algorithm 8 SamplePolyCBD_2 (from 128 PRF bytes -> coefficients in {-2,-1,0,1,2} mod Q).
+fn kem_cbd2(prf: [u8; 32]) -> [u64; 256] {
+    let out: [u64; 256] = [0u64; 256]
+    for i: u64 in 0..64 {
+        let b = prf[i / 2].to_u64()
+        let nib = if (i & 1) == 0 { b & 15 } else { b >> 4 }
+        let a = (nib & 1) + ((nib >> 1) & 1)
+        let c = ((nib >> 2) & 1) + ((nib >> 3) & 1)
+        out[i] = (a + KEM_Q - c) % KEM_Q
+    }
+    out
+}
+
+// ---------- FIPS 204 ML-DSA-65 (Z_8380417[X]/(X^256+1)) ----------
+
+fn dsa_zetas() -> [u64; 256] {
+    let z: [u64; 256] = [0u64; 256]
+    for i: u64 in 0..256 { z[i] = pow_mod(DSA_ZETA, bit_rev_k(i, 8), DSA_Q) }
+    z
+}
+
+fn dsa_ntt(mut a: [u64; 256], zetas: [u64; 256]) {
+    let k = 1u64
+    let len = 128u64
+    while len >= 1 {
+        let start = 0u64
+        while start < 256 {
+            let zeta = zetas[k]
+            k += 1
+            for off: u64 in 0..len {
+                let j = start + off
+                let t = (zeta * a[j + len]) % DSA_Q
+                let aj = a[j]
+                a[j + len] = (aj + DSA_Q - t) % DSA_Q
+                a[j] = (aj + t) % DSA_Q
+            }
+            start += 2 * len
+        }
+        len = len / 2
+    }
+}
+
+fn dsa_intt(mut a: [u64; 256], zetas: [u64; 256]) {
+    let len = 1u64
+    while len <= 128 {
+        let kk = 128 / len
+        let start = 0u64
+        while start < 256 {
+            let z_inv = pow_mod(zetas[kk], DSA_Q - 2, DSA_Q)
+            kk += 1
+            for off: u64 in 0..len {
+                let j = start + off
+                let t = a[j]
+                let ajl = a[j + len]
+                a[j] = (t + ajl) % DSA_Q
+                a[j + len] = (z_inv * ((t + DSA_Q - ajl) % DSA_Q)) % DSA_Q
+            }
+            start += 2 * len
+        }
+        len = len * 2
+    }
+    for i: u64 in 0..256 { a[i] = (a[i] * DSA_INV_256) % DSA_Q }
+}
+
+// FIPS 204 Algorithm 35 Power2Round: returns (r1, r0_mod_q) with r1 * 2^13 + r0 == r (mod q).
+@derive(Copy)
+struct P2R { r1: u64, r0: u64 }
+
+fn dsa_power2round(r_in: u64) -> P2R {
+    let r = r_in % DSA_Q
+    let half = DSA_TWO_POW_D / 2
+    let rem = r % DSA_TWO_POW_D
+    let r0_centered = if rem > half { rem.to_i64() - DSA_TWO_POW_D.to_i64() } else { rem.to_i64() }
+    let r1 = ((r.to_i64() - r0_centered) / DSA_TWO_POW_D.to_i64()).to_u64()
+    let r0 = if r0_centered < 0 { (DSA_Q.to_i64() + r0_centered).to_u64() } else { r0_centered.to_u64() }
+    P2R { r1, r0 }
+}
+
+fn poly_eq256(a: [u64; 256], b: [u64; 256]) -> bool {
+    for i: u64 in 0..256 { if a[i] != b[i] { return false } }
+    true
+}
+
+fn pqc_counterexample() -> u64 {
+    // 1..5: Exact FIPS 203 & FIPS 204 wire parameter invariants.
+    if KEM_EK_BYTES != 1184 || KEM_DK_BYTES != 2400 || KEM_CT_BYTES != 1088 || KEM_SS_BYTES != 32 { return 1 }
+    if DSA_PK_BYTES != 1952 || DSA_SK_BYTES != 4032 || DSA_SIG_BYTES != 3309 { return 2 }
+    // 10..15: FIPS 203 ML-KEM-768 exact NTT -> INTT roundtrip + MultiplyNTTs commutativity.
+    let kz = kem_zetas()
+    let kp: [u64; 256] = [0u64; 256]
+    let kq: [u64; 256] = [0u64; 256]
+    for i: u64 in 0..256 {
+        kp[i] = (i * 19 + 7) % KEM_Q
+        kq[i] = (i * 31 + 3) % KEM_Q
+    }
+    let kp_ntt = kp
+    let kq_ntt = kq
+    kem_ntt(mut kp_ntt, kz)
+    kem_ntt(mut kq_ntt, kz)
+    let kp_back = kp_ntt
+    kem_intt(mut kp_back, kz)
+    if !poly_eq256(kp, kp_back) { return 10 }
+    let p1 = kem_mul_ntt(kp_ntt, kq_ntt)
+    let p2 = kem_mul_ntt(kq_ntt, kp_ntt)
+    if !poly_eq256(p1, p2) { return 11 }
+    // 20..25: SamplePolyCBD_2 noise bound |coeff| <= 2 mod 3329.
+    let seed = shake256_32(b"rboxb-desktop-mlkem768")
+    let noise = kem_cbd2(seed)
+    for i: u64 in 0..64 {
+        let c = noise[i]
+        let ok = c <= 2 || c >= KEM_Q - 2
+        if !ok { return 20 + i }
+    }
+    // 100..110: FIPS 204 ML-DSA-65 exact NTT -> INTT roundtrip over Z_8380417!
+    let dz = dsa_zetas()
+    let dp: [u64; 256] = [0u64; 256]
+    for i: u64 in 0..256 { dp[i] = (i * 12345 + 6789) % DSA_Q }
+    let dp_rt = dp
+    dsa_ntt(mut dp_rt, dz)
+    dsa_intt(mut dp_rt, dz)
+    if !poly_eq256(dp, dp_rt) { return 100 }
+    // 120..150: FIPS 204 Power2Round exact reconstruction across boundary values.
+    let samples: [u64; 6] = [0, 1, 4096, 4097, 8192, DSA_Q - 1]
+    for i: u64 in 0..6 {
+        let r = samples[i]
+        let pair = dsa_power2round(r)
+        let recon = (pair.r1 * DSA_TWO_POW_D + pair.r0) % DSA_Q
+        if recon != r { return 120 + i }
+    }
+    0
+}
+
+const PQC_OK: Verified = Verified(pqc_counterexample())
+
+test "fips 203 mlkem768 and fips 204 mldsa65 ring invariants" {
+    assert pqc_counterexample() == 0
+}

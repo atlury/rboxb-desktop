@@ -1,0 +1,22 @@
+#!/bin/sh
+# Thin swappable macOS host preview adapter — keeps all Blood binaries pure & libSystem-only.
+set -eu
+ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
+MODE=${1:-desk}
+RAW=$(mktemp "${TMPDIR:-/tmp}/rbd-preview.XXXXXX")
+OUT="${RAW}.png"
+mv "$RAW" "$OUT"
+case "$MODE" in
+    classic|classic-light) "$ROOT/bin/rbd-render" classic-light > "$OUT" ;;
+    classic-dark) "$ROOT/bin/rbd-render" classic-dark > "$OUT" ;;
+    beos|beos-light) "$ROOT/bin/rbd-render" beos-light > "$OUT" ;;
+    beos-dark) "$ROOT/bin/rbd-render" beos-dark > "$OUT" ;;
+    2x) "$ROOT/bin/rbd-render" classic-light 2x > "$OUT" ;;
+    agent) "$ROOT/bin/olo-screen" --look > "$OUT" ;;
+    desk) "$ROOT/bin/rbd-desk" --look > "$OUT" ;;
+    *) echo "Usage: $0 [classic-light|classic-dark|beos-light|beos-dark|2x|agent|desk]" >&2; rm -f "$OUT"; exit 2 ;;
+esac
+echo "Rendered $OUT ($(wc -c < "$OUT" | tr -d ' ') bytes)"
+if [ "$(uname -s)" = "Darwin" ] && [ "${RBD_NO_OPEN:-0}" != "1" ]; then
+    /usr/bin/open -a Preview "$OUT"
+fi

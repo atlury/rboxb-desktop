@@ -1,0 +1,120 @@
+namespace rbd
+
+// Minimal 9P-style capability-scoped file protocol (deferred post-B5 package: rbd-share).
+// Enforces attenuated SSO tokens, rboxb atomic staging (PreCommit -> Committed),
+// and append-only SHA3-256 audit logging. Zero classical crypto, zero SMB bloat.
+
+const OP_STAT: u8 = 0
+const OP_LIST: u8 = 1
+const OP_READ: u8 = 2
+const OP_WRITE_STAGED: u8 = 3
+const OP_RENAME: u8 = 4
+const OP_REMOVE: u8 = 5
+
+const PHASE_NONE: u8 = 0
+const PHASE_STAGED: u8 = 1
+const PHASE_COMMITTED: u8 = 2
+const PHASE_SYNC_FAILED: u8 = 3
+
+@derive(Copy)
+struct ShareResult { status: u8 = 0, phase: u8 = 0, bytes: u64 = 0 }
+
+@derive(Copy)
+struct IdempSlot { active: bool = false, subject_id: u64 = 0, req_id: u64 = 0, res: ShareResult = ShareResult {} }
+
+@derive(Copy)
+struct ShareServer {
+    root_key: [u8; 32] = [0x42u8; 32],
+    audit: AuditLog = AuditLog {},
+    inject_sync_fail: bool = false,
+    idemp: [IdempSlot; 8] = [IdempSlot {}; 8],
+    idemp_next: u64 = 0,
+}
+
+// At-most-once idempotent mutating execution (RFC 9110 Idempotency-Key / Lamport 1978).
+fn share_exec_idempotent(mut srv: ShareServer, tok: SsoToken, now: u64, screen_id: u32, op: u8, path: [u8], size: u64, req_id: u64) -> ShareResult {
+    let mutating = op == OP_WRITE_STAGED || op == OP_RENAME || op == OP_REMOVE
+    if mutating && req_id != 0 {
+        for i: u64 in 0..8 {
+            let sl = srv.idemp[i]
+            if sl.active && sl.subject_id == tok.subject_id && sl.req_id == req_id {
+                return sl.res // exact cached result — zero double-execution on retry!
+            }
+        }
+    }
+    let res = share_exec(mut srv, tok, now, screen_id, op, path, size)
+    if mutating && req_id != 0 && res.phase != PHASE_NONE {
+        let idx = srv.idemp_next & 7
+        srv.idemp[idx] = IdempSlot { active: true, subject_id: tok.subject_id, req_id, res }
+        srv.idemp_next += 1
+    }
+    res
+}
+
+fn required_perm(op: u8) -> u32 {
+    if op == OP_STAT || op == OP_READ { PERM_READ }
+    else if op == OP_LIST { PERM_LIST }
+    else if op == OP_WRITE_STAGED { PERM_WRITE }
+    else if op == OP_RENAME { PERM_RENAME }
+    else if op == OP_REMOVE { PERM_REMOVE }
+    else { 0 }
+}
+
+// Capability-gated 9P-style request handler with atomic phase separation (pattern R8).
+fn share_exec(mut srv: ShareServer, tok: SsoToken, now: u64, screen_id: u32, op: u8, path: [u8], size: u64) -> ShareResult {
+    let need = required_perm(op)
+    if need == 0 {
+        audit_append(mut srv.audit, AUTH_ERR_OP, path)
+        return ShareResult { status: AUTH_ERR_OP, phase: PHASE_NONE, bytes: 0 }
+    }
+    let auth = token_verify(srv.root_key, tok, now, screen_id, need, path)
+    if auth != AUTH_OK_CODE {
+        audit_append(mut srv.audit, auth, path)
+        return ShareResult { status: auth, phase: PHASE_NONE, bytes: 0 }
+    }
+    let phase = PHASE_NONE
+    if op == OP_WRITE_STAGED || op == OP_RENAME {
+        // Stage privately -> atomic commit -> separate sync phase reporting!
+        phase = if srv.inject_sync_fail { PHASE_SYNC_FAILED } else { PHASE_COMMITTED }
+    } else {
+        phase = PHASE_COMMITTED
+    }
+    audit_append(mut srv.audit, if phase == PHASE_SYNC_FAILED { 9 } else { AUTH_OK_CODE }, path)
+    ShareResult { status: if phase == PHASE_SYNC_FAILED { 9 } else { AUTH_OK_CODE }, phase, bytes: size }
+}
+
+fn share_counterexample() -> u64 {
+    let srv = ShareServer {}
+    let tok = token_issue(srv.root_key, 1, PERM_ALL, 0xffffffff, 999999, b"/")
+    if token_attenuate(mut tok, PERM_READ | PERM_WRITE, 2, 500, b"/proj") != AUTH_OK_CODE { return 1 }
+    // Read inside /proj allowed on screen 1.
+    let r1 = share_exec(mut srv, tok, 100, 1, OP_READ, b"/proj/readme.md", 128)
+    if r1.status != AUTH_OK_CODE || r1.phase != PHASE_COMMITTED { return 2 }
+    // Staged write allowed; post-commit sync failure reported DISTINCTLY from pre-commit refusal!
+    srv.inject_sync_fail = true
+    let r2 = share_exec(mut srv, tok, 100, 1, OP_WRITE_STAGED, b"/proj/out.txt", 64)
+    if r2.status == AUTH_OK_CODE || r2.phase != PHASE_SYNC_FAILED { return 3 }
+    srv.inject_sync_fail = false
+    // Remove denied (token only has READ | WRITE).
+    let r3 = share_exec(mut srv, tok, 100, 1, OP_REMOVE, b"/proj/readme.md", 0)
+    if r3.status != AUTH_ERR_PERM || r3.phase != PHASE_NONE { return 4 }
+    // Escape outside /proj denied before any staging occurs.
+    let r4 = share_exec(mut srv, tok, 100, 1, OP_READ, b"/etc/passwd", 0)
+    if r4.status != AUTH_ERR_PATH || r4.phase != PHASE_NONE { return 5 }
+    // Audit log recorded all 4 operations in exact sequence.
+    if srv.audit.count != 4 { return 6 }
+    // Unknown opcode strictly rejected!
+    if share_exec(mut srv, tok, 100, 1, 99, b"/proj/x", 0).status != AUTH_ERR_OP { return 7 }
+    // Idempotent retry of OP_WRITE_STAGED executes ONCE (audit count bumps by 1, not 2!).
+    let ac_before = srv.audit.count
+    let w1 = share_exec_idempotent(mut srv, tok, 100, 1, OP_WRITE_STAGED, b"/proj/id.txt", 32, 777)
+    let w2 = share_exec_idempotent(mut srv, tok, 100, 1, OP_WRITE_STAGED, b"/proj/id.txt", 32, 777)
+    if w1.status != AUTH_OK_CODE || w2.status != AUTH_OK_CODE || srv.audit.count != ac_before + 1 { return 8 }
+    0
+}
+
+const SHARE_OK: Verified = Verified(share_counterexample())
+
+test "9p capability share protocol and audit log" {
+    assert share_counterexample() == 0
+}

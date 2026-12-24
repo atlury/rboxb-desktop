@@ -1,0 +1,696 @@
+namespace rbd
+
+// Core desktop runtime primitives (patterns D9, D15, D16):
+// 1. UTF-8 codepoint-boundary GapBuffer (Crowley 1998)
+// 2. Structural-digest O(1) idle skip (Levien Xilem/Masonry diff)
+// 3. Varghese-Lauck 64-slot hashed timing wheel (SOSP 1987)
+// 4. Window tab roll-up, stacking/Z-order, drag clamp & lazy 0B Agent Screen trim.
+
+const GB_CAP: u64 = 128
+const WHEEL_SLOTS: u64 = 64
+const WHEEL_MAX_TIMERS: u64 = 16
+const IDLE_TRIM_DELAY_MS: u64 = 30000
+
+// ---------- 1. UTF-8-Boundary GapBuffer (Crowley 1998) ----------
+
+@derive(Copy)
+struct GapBuffer {
+    buf: [u8; 128] = [0u8; 128],
+    gap_start: u64 = 0,
+    gap_end: u64 = 128,
+}
+
+fn is_utf8_cont(b: u8) -> bool { (b & 0xc0) == 0x80 }
+
+fn gb_len(gb: GapBuffer) -> u64 { GB_CAP - (gb.gap_end - gb.gap_start) }
+
+fn gb_insert_bytes(mut gb: GapBuffer, data: [u8]) -> bool {
+    if data.len > gb.gap_end - gb.gap_start { return false }
+    for i: u64 in 0..data.len {
+        gb.buf[gb.gap_start] = data[i]
+        gb.gap_start += 1
+    }
+    true
+}
+
+// Move cursor left strictly across one whole UTF-8 codepoint.
+fn gb_move_left(mut gb: GapBuffer) -> bool {
+    if gb.gap_start == 0 { return false }
+    loop {
+        if gb.gap_start == 0 { break }
+        gb.gap_start -= 1
+        gb.gap_end -= 1
+        let ch = gb.buf[gb.gap_start]
+        gb.buf[gb.gap_end] = ch
+        if !is_utf8_cont(ch) { break }
+    }
+    true
+}
+
+// Move cursor right strictly across one whole UTF-8 codepoint.
+fn gb_move_right(mut gb: GapBuffer) -> bool {
+    if gb.gap_end >= GB_CAP { return false }
+    let first = gb.buf[gb.gap_end]
+    gb.buf[gb.gap_start] = first
+    gb.gap_start += 1
+    gb.gap_end += 1
+    while gb.gap_end < GB_CAP && is_utf8_cont(gb.buf[gb.gap_end]) {
+        gb.buf[gb.gap_start] = gb.buf[gb.gap_end]
+        gb.gap_start += 1
+        gb.gap_end += 1
+    }
+    true
+}
+
+// Backspace deletes exactly one whole UTF-8 codepoint left of cursor.
+fn gb_backspace(mut gb: GapBuffer) -> bool {
+    if gb.gap_start == 0 { return false }
+    loop {
+        if gb.gap_start == 0 { break }
+        gb.gap_start -= 1
+        if !is_utf8_cont(gb.buf[gb.gap_start]) { break }
+    }
+    true
+}
+
+fn gb_snapshot(gb: GapBuffer, mut out: [u8; 128]) -> u64 {
+    let n = 0u64
+    for i: u64 in 0..gb.gap_start { out[n] = gb.buf[i]; n += 1 }
+    for i: u64 in gb.gap_end..GB_CAP { out[n] = gb.buf[i]; n += 1 }
+    n
+}
+
+// ---------- 2. Structural-Digest Idle Skip (O(1) Unchanged View Diff) ----------
+
+@derive(Copy)
+struct IdleSkip { last_digest: u64 = 0, initialized: bool = false, skipped: u64 = 0, rendered: u64 = 0 }
+
+// Overflow-free 56-bit polynomial structural digest (Blood traps on checked u64 wrap).
+fn fnv1a_update(h0: u64, data: [u8]) -> u64 {
+    let h = h0 & 0x0000ffffffffffff
+    for i: u64 in 0..data.len {
+        h = (h * 131 + data[i].to_u64() + 17) & 0x0000ffffffffffff
+    }
+    h
+}
+
+fn idle_should_render(mut st: IdleSkip, digest: u64) -> bool {
+    if st.initialized && st.last_digest == digest {
+        st.skipped += 1
+        return false
+    }
+    st.initialized = true
+    st.last_digest = digest
+    st.rendered += 1
+    true
+}
+
+// ---------- 3. Varghese-Lauck 64-Slot Hashed Timing Wheel (SOSP 1987) ----------
+
+@derive(Copy)
+struct TimerEntry {
+    active: bool = false,
+    id: u32 = 0,
+    slot: u8 = 0,
+    rounds: u16 = 0,
+}
+
+@derive(Copy)
+struct TimingWheel {
+    cur: u8 = 0,
+    active_mask: u64 = 0,
+    entries: [TimerEntry; 16] = [TimerEntry {}; 16],
+}
+
+fn wheel_recompute_mask(mut w: TimingWheel) {
+    let m = 0u64
+    for i: u64 in 0..WHEEL_MAX_TIMERS {
+        if w.entries[i].active { m = m | (1u64 << w.entries[i].slot.to_u64()) }
+    }
+    w.active_mask = m
+}
+
+fn wheel_arm(mut w: TimingWheel, delay_ticks: u64, id: u32) -> bool {
+    if delay_ticks == 0 { return false }
+    let free = WHEEL_MAX_TIMERS
+    for i: u64 in 0..WHEEL_MAX_TIMERS {
+        if w.entries[i].active && w.entries[i].id == id { free = i; break }
+        if !w.entries[i].active && free == WHEEL_MAX_TIMERS { free = i }
+    }
+    if free == WHEEL_MAX_TIMERS { return false }
+    if delay_ticks > 4194304 { return false } // prevent u16 rounds truncation!
+    let slot = ((w.cur.to_u64() + delay_ticks) & 63).to_u8()
+    let rounds = ((delay_ticks - 1) / WHEEL_SLOTS).to_u16()
+    w.entries[free] = TimerEntry { active: true, id, slot, rounds }
+    wheel_recompute_mask(mut w)
+    true
+}
+
+fn wheel_cancel(mut w: TimingWheel, id: u32) -> bool {
+    for i: u64 in 0..WHEEL_MAX_TIMERS {
+        if w.entries[i].active && w.entries[i].id == id {
+            w.entries[i].active = false
+            wheel_recompute_mask(mut w)
+            return true
+        }
+    }
+    false
+}
+
+fn wheel_tick(mut w: TimingWheel, mut fired: [u32; 16]) -> u64 {
+    w.cur = ((w.cur.to_u64() + 1) & 63).to_u8()
+    if (w.active_mask & (1u64 << w.cur.to_u64())) == 0 { return 0 }
+    let cnt = 0u64
+    for i: u64 in 0..WHEEL_MAX_TIMERS {
+        if w.entries[i].active && w.entries[i].slot == w.cur {
+            if w.entries[i].rounds == 0 {
+                fired[cnt] = w.entries[i].id
+                cnt += 1
+                w.entries[i].active = false
+            } else {
+                w.entries[i].rounds -= 1
+            }
+        }
+    }
+    wheel_recompute_mask(mut w)
+    cnt
+}
+
+// ---------- 4. Full Desktop Window Manager State Machine + Lazy Screen Trim ----------
+
+const WIN_NORMAL: u8 = 0
+const WIN_MAXIMIZED: u8 = 1
+const WIN_MINIMIZED: u8 = 2
+const WIN_SNAPPED_L: u8 = 3
+const WIN_SNAPPED_R: u8 = 4
+const WIN_CLOSED: u8 = 5
+
+// 8-way resize edge bitmask (corners combine flags: NW=5, NE=9, SW=6, SE=10).
+const EDGE_N: u8 = 1
+const EDGE_S: u8 = 2
+const EDGE_W: u8 = 4
+const EDGE_E: u8 = 8
+
+const SNAP_NONE: u8 = 0
+const SNAP_LEFT: u8 = 1
+const SNAP_RIGHT: u8 = 2
+const SNAP_MAX: u8 = 3
+
+const HIT_NONE: u8 = 0
+const HIT_CLIENT: u8 = 1
+const HIT_TITLEBAR: u8 = 2
+const HIT_CLOSE: u8 = 3
+const HIT_ZOOM: u8 = 4
+const HIT_MINIMIZE: u8 = 5
+// Resize hit zones are 10 + edge_mask (11..20).
+
+const DBLCLICK_MS: u64 = 400
+const DBLCLICK_SLOP: i32 = 4
+
+@derive(Copy)
+struct WmWindow {
+    id: u8 = 0,
+    x: i32 = 0,
+    y: i32 = 0,
+    w: i32 = 160,
+    h: i32 = 100,
+    rolled: bool = false,
+    z: u8 = 0,
+    state: u8 = WIN_NORMAL,
+    restore_x: i32 = 0,
+    restore_y: i32 = 0,
+    restore_w: i32 = 160,
+    restore_h: i32 = 100,
+    min_w: i32 = 80,
+    min_h: i32 = 48,
+    max_w: i32 = 4096,
+    max_h: i32 = 4096,
+}
+
+fn wm_is_visible(win: WmWindow) -> bool {
+    win.state != WIN_MINIMIZED && win.state != WIN_CLOSED
+}
+
+fn wm_effective_height(win: WmWindow) -> i32 {
+    if win.rolled { 22 } else { win.h }
+}
+
+fn wm_toggle_rollup(mut win: WmWindow) {
+    if !wm_is_visible(win) { return }
+    win.rolled = !win.rolled
+}
+
+// Re-clamps bottom edge when unrolling so a dragged windowshade never hangs off-screen!
+fn wm_toggle_rollup_in(mut win: WmWindow, work: Rect) {
+    if !wm_is_visible(win) { return }
+    win.rolled = !win.rolled
+    if !win.rolled {
+        let max_y = work.y2.to_i64() - win.h.to_i64()
+        let lo_y = work.y1.to_i64()
+        if win.y.to_i64() > max_y {
+            win.y = (if max_y < lo_y { lo_y } else { max_y }).to_i32()
+        }
+    }
+}
+
+fn wm_clamp_i32_i64(v: i64, lo: i64, hi: i64) -> i32 {
+    if v < lo { lo.to_i32() } else if v > hi { hi.to_i32() } else { v.to_i32() }
+}
+
+fn wm_save_restore(mut win: WmWindow) {
+    if win.state == WIN_NORMAL {
+        win.restore_x = win.x
+        win.restore_y = win.y
+        win.restore_w = win.w
+        win.restore_h = win.h
+    }
+}
+
+fn wm_apply_restore(mut win: WmWindow) {
+    win.x = win.restore_x
+    win.y = win.restore_y
+    win.w = win.restore_w
+    win.h = win.restore_h
+    win.state = WIN_NORMAL
+}
+
+fn wm_clamp_unrolled_y(mut win: WmWindow, work: Rect) {
+    if !win.rolled {
+        let max_y = work.y2.to_i64() - win.h.to_i64()
+        let lo_y = work.y1.to_i64()
+        if win.y.to_i64() > max_y {
+            win.y = (if max_y < lo_y { lo_y } else { max_y }).to_i32()
+        }
+    }
+}
+
+fn wm_toggle_maximize(mut win: WmWindow, work: Rect) {
+    if win.state == WIN_CLOSED { return }
+    if win.state == WIN_MAXIMIZED {
+        wm_apply_restore(mut win)
+        wm_clamp_unrolled_y(mut win, work)
+        return
+    }
+    wm_save_restore(mut win)
+    win.rolled = false
+    let ww = work.x2.to_i64() - work.x1.to_i64()
+    let wh = work.y2.to_i64() - work.y1.to_i64()
+    let w = wm_clamp_i32_i64(ww, win.min_w.to_i64(), win.max_w.to_i64())
+    let h = wm_clamp_i32_i64(wh, win.min_h.to_i64(), win.max_h.to_i64())
+    win.x = work.x1
+    win.y = work.y1
+    win.w = w
+    win.h = h
+    win.state = WIN_MAXIMIZED
+}
+
+// Edge snap: odd work-area widths split as (half, ww - half) so L + R tiles with zero gap!
+fn wm_snap(mut win: WmWindow, side: u8, work: Rect) {
+    if win.state == WIN_CLOSED { return }
+    if side == SNAP_MAX { wm_toggle_maximize(mut win, work); return }
+    if side == SNAP_NONE {
+        if win.state == WIN_SNAPPED_L || win.state == WIN_SNAPPED_R {
+            wm_apply_restore(mut win)
+            wm_clamp_unrolled_y(mut win, work)
+        }
+        return
+    }
+    wm_save_restore(mut win)
+    win.rolled = false
+    let ww = work.x2.to_i64() - work.x1.to_i64()
+    let wh = work.y2.to_i64() - work.y1.to_i64()
+    let half = ww / 2
+    let h = wm_clamp_i32_i64(wh, win.min_h.to_i64(), win.max_h.to_i64())
+    if side == SNAP_LEFT {
+        let w = wm_clamp_i32_i64(half, win.min_w.to_i64(), win.max_w.to_i64())
+        win.x = work.x1; win.y = work.y1; win.w = w; win.h = h
+        win.state = WIN_SNAPPED_L
+    } else if side == SNAP_RIGHT {
+        let rw = ww - half
+        let w = wm_clamp_i32_i64(rw, win.min_w.to_i64(), win.max_w.to_i64())
+        win.x = (work.x1.to_i64() + half).to_i32()
+        win.y = work.y1; win.w = w; win.h = h
+        win.state = WIN_SNAPPED_R
+    }
+}
+
+fn wm_minimize(mut win: WmWindow) {
+    if win.state == WIN_CLOSED || win.state == WIN_MINIMIZED { return }
+    wm_save_restore(mut win)
+    win.state = WIN_MINIMIZED
+}
+
+fn wm_restore(mut win: WmWindow) {
+    if win.state == WIN_MINIMIZED || win.state == WIN_MAXIMIZED || win.state == WIN_SNAPPED_L || win.state == WIN_SNAPPED_R {
+        wm_apply_restore(mut win)
+    }
+}
+
+fn wm_close(mut win: WmWindow) {
+    wm_save_restore(mut win)
+    win.state = WIN_CLOSED
+}
+
+fn wm_reopen(mut win: WmWindow) {
+    if win.state == WIN_CLOSED { wm_apply_restore(mut win) }
+}
+
+// Re-clamp active AND restore geometry when migrating across heads (hot-unplug / DPI change!).
+fn wm_reclamp_to_head(mut win: WmWindow, new_work: Rect) {
+    let ww = wm_clamp_i32_i64(new_work.x2.to_i64() - new_work.x1.to_i64(), 0, 2147483647)
+    let wh = wm_clamp_i32_i64(new_work.y2.to_i64() - new_work.y1.to_i64(), 0, 2147483647)
+    // Re-clamp restore_rect first so un-maximizing on the smaller head never strands off-screen.
+    let rw = if win.restore_w > ww { ww } else if win.restore_w < win.min_w { if win.min_w < ww { win.min_w } else { ww } } else { win.restore_w }
+    let rh = if win.restore_h > wh { wh } else if win.restore_h < win.min_h { if win.min_h < wh { win.min_h } else { wh } } else { win.restore_h }
+    let rr = clamp_to_work_area(BoxRect { x: win.restore_x, y: win.restore_y, w: rw, h: rh }, BoxRect { x: new_work.x1, y: new_work.y1, w: ww, h: wh })
+    win.restore_x = rr.x; win.restore_y = rr.y; win.restore_w = rw; win.restore_h = rh
+    if win.state == WIN_MAXIMIZED {
+        win.x = new_work.x1; win.y = new_work.y1; win.w = ww; win.h = wh
+    } else if win.state == WIN_SNAPPED_L {
+        let half = ww / 2
+        win.x = new_work.x1; win.y = new_work.y1; win.w = half; win.h = wh
+    } else if win.state == WIN_SNAPPED_R {
+        let half = ww / 2
+        win.x = (new_work.x1.to_i64() + half.to_i64()).to_i32(); win.y = new_work.y1; win.w = ww - half; win.h = wh
+    } else {
+        let nw = if win.w > ww { ww } else if win.w < win.min_w { if win.min_w < ww { win.min_w } else { ww } } else { win.w }
+        let nh = if win.h > wh { wh } else if win.h < win.min_h { if win.min_h < wh { win.min_h } else { wh } } else { win.h }
+        let eh = if win.rolled { 22 } else { nh }
+        let nr = clamp_to_work_area(BoxRect { x: win.x, y: win.y, w: nw, h: eh }, BoxRect { x: new_work.x1, y: new_work.y1, w: ww, h: wh })
+        win.x = nr.x; win.y = nr.y; win.w = nw; win.h = nh
+    }
+}
+
+// 8-way resize with exact opposite-edge anchor preservation & i64 overflow-free clamping!
+fn wm_resize_by(mut win: WmWindow, edge: u8, dx: i32, dy: i32, work: Rect) {
+    if !wm_is_visible(win) || edge == 0 { return }
+    if win.state != WIN_NORMAL { win.state = WIN_NORMAL }
+    let x1 = win.x.to_i64()
+    let y1 = win.y.to_i64()
+    let x2 = x1 + win.w.to_i64()
+    let y2 = y1 + win.h.to_i64()
+    let min_w = win.min_w.to_i64(); let max_w = win.max_w.to_i64()
+    let min_h = win.min_h.to_i64(); let max_h = win.max_h.to_i64()
+    let wx1 = work.x1.to_i64(); let wy1 = work.y1.to_i64()
+    let wx2 = work.x2.to_i64(); let wy2 = work.y2.to_i64()
+    if (edge & EDGE_W) != 0 {
+        let nx1 = x1 + dx.to_i64()
+        let lo = if x2 - max_w > wx1 { x2 - max_w } else { wx1 }
+        let hi = x2 - min_w
+        if lo <= hi { x1 = if nx1 < lo { lo } else if nx1 > hi { hi } else { nx1 } }
+    } else if (edge & EDGE_E) != 0 {
+        let nx2 = x2 + dx.to_i64()
+        let lo = x1 + min_w
+        let hi = if x1 + max_w < wx2 { x1 + max_w } else { wx2 }
+        if lo <= hi { x2 = if nx2 < lo { lo } else if nx2 > hi { hi } else { nx2 } }
+    }
+    if !win.rolled {
+        if (edge & EDGE_N) != 0 {
+            let ny1 = y1 + dy.to_i64()
+            let lo = if y2 - max_h > wy1 { y2 - max_h } else { wy1 }
+            let hi = y2 - min_h
+            if lo <= hi { y1 = if ny1 < lo { lo } else if ny1 > hi { hi } else { ny1 } }
+        } else if (edge & EDGE_S) != 0 {
+            let ny2 = y2 + dy.to_i64()
+            let lo = y1 + min_h
+            let hi = if y1 + max_h < wy2 { y1 + max_h } else { wy2 }
+            if lo <= hi { y2 = if ny2 < lo { lo } else if ny2 > hi { hi } else { ny2 } }
+        }
+    }
+    win.x = x1.to_i32()
+    win.y = y1.to_i32()
+    win.w = (x2 - x1).to_i32()
+    win.h = (y2 - y1).to_i32()
+}
+
+fn wm_drag_by(mut win: WmWindow, dx: i32, dy: i32, work: Rect) {
+    if !wm_is_visible(win) { return }
+    // Classic drag-to-restore when pulling a maximized or snapped window!
+    if win.state == WIN_MAXIMIZED || win.state == WIN_SNAPPED_L || win.state == WIN_SNAPPED_R {
+        wm_apply_restore(mut win)
+    }
+    let eh = wm_effective_height(win)
+    let nx = wm_clamp_i32_i64(win.x.to_i64() + dx.to_i64(), -2147483648, 2147483647)
+    let ny = wm_clamp_i32_i64(win.y.to_i64() + dy.to_i64(), -2147483648, 2147483647)
+    let ww = wm_clamp_i32_i64(work.x2.to_i64() - work.x1.to_i64(), 0, 2147483647)
+    let wh = wm_clamp_i32_i64(work.y2.to_i64() - work.y1.to_i64(), 0, 2147483647)
+    let r = clamp_to_work_area(
+        BoxRect { x: nx, y: ny, w: win.w, h: eh },
+        BoxRect { x: work.x1, y: work.y1, w: ww, h: wh }
+    )
+    win.x = r.x
+    win.y = r.y
+}
+
+// Classify pointer hit zone (buttons -> 8 resize edges/corners -> titlebar -> client).
+// Titlebar sits at [win.y - 22, win.y); body sits at [win.y, win.y + eff_h).
+fn wm_hit_zone(win: WmWindow, px: i32, py: i32, border: i32) -> u8 {
+    if !wm_is_visible(win) { return HIT_NONE }
+    let b = if border < 2 { 2i32 } else { border }
+    let ty1 = win.y - 22
+    let eh = wm_effective_height(win)
+    let by2 = win.y + eh
+    let x2 = win.x + win.w
+    if px < win.x || px >= x2 || py < ty1 || py >= by2 { return HIT_NONE }
+    // Titlebar zone (buttons first, then titlebar drag area).
+    if py < win.y {
+        if px >= win.x + 4 && px < win.x + 18 && py >= ty1 + 4 && py < ty1 + 18 { return HIT_CLOSE }
+        if px >= x2 - 18 && px < x2 - 4 && py >= ty1 + 4 && py < ty1 + 18 { return HIT_ZOOM }
+        if px >= x2 - 36 && px < x2 - 22 && py >= ty1 + 4 && py < ty1 + 18 { return HIT_MINIMIZE }
+        if py < ty1 + b {
+            let em = EDGE_N
+            if px < win.x + b { em = em | EDGE_W }
+            else if px >= x2 - b { em = em | EDGE_E }
+            return 10 + em
+        }
+        return HIT_TITLEBAR
+    }
+    if win.rolled { return HIT_NONE }
+    let edge = 0u8
+    if px < win.x + b { edge = edge | EDGE_W }
+    else if px >= x2 - b { edge = edge | EDGE_E }
+    if py >= by2 - b { edge = edge | EDGE_S }
+    else if py < win.y + b { edge = edge | EDGE_N }
+    if edge != 0 { return 10 + edge }
+    HIT_CLIENT
+}
+
+// Monotonic double-click detector (guards against clock rollback, drift > 4px, wrong window).
+@derive(Copy)
+struct DblClickState { valid: bool = false, win_id: u8 = 0, x: i32 = 0, y: i32 = 0, last_ms: u64 = 0 }
+
+fn wm_check_dblclick(mut dc: DblClickState, win_id: u8, x: i32, y: i32, now_ms: u64) -> bool {
+    let hit = false
+    if dc.valid && dc.win_id == win_id && now_ms >= dc.last_ms && now_ms - dc.last_ms <= DBLCLICK_MS {
+        let adx = if x >= dc.x { x.to_i64() - dc.x.to_i64() } else { dc.x.to_i64() - x.to_i64() }
+        let ady = if y >= dc.y { y.to_i64() - dc.y.to_i64() } else { dc.y.to_i64() - y.to_i64() }
+        if adx <= DBLCLICK_SLOP.to_i64() && ady <= DBLCLICK_SLOP.to_i64() { hit = true }
+    }
+    if hit {
+        dc.valid = false // consume pair so 3rd click starts a fresh sequence
+        return true
+    }
+    dc.valid = true
+    dc.win_id = win_id
+    dc.x = x; dc.y = y; dc.last_ms = now_ms
+    false
+}
+
+// Multi-window Z-order stack (order[count-1] is topmost/focused window).
+@derive(Copy)
+struct WmHit { found: bool = false, win_id: u8 = 0, zone: u8 = HIT_NONE }
+
+@derive(Copy)
+struct WmManager {
+    wins: [WmWindow; 4] = [WmWindow {}; 4],
+    order: [u8; 4] = [0u8; 4], // indices into wins[], bottom -> top
+    count: u64 = 0,
+}
+
+fn wm_mgr_raise(mut m: WmManager, win_id: u8) -> bool {
+    let pos = m.count
+    for i: u64 in 0..m.count {
+        let wi = m.order[i].to_u64()
+        if m.wins[wi].id == win_id && wm_is_visible(m.wins[wi]) { pos = i; break }
+    }
+    if pos == m.count { return false }
+    let picked = m.order[pos]
+    for i: u64 in pos..(m.count - 1) { m.order[i] = m.order[i + 1] }
+    m.order[m.count - 1] = picked
+    for i: u64 in 0..m.count { m.wins[m.order[i].to_u64()].z = i.to_u8() }
+    true
+}
+
+// Classic Alt+Tab MRU cycle: promotes highest other visible window (skips minimized/closed!).
+fn wm_mgr_alt_tab(mut m: WmManager) -> u8 {
+    if m.count == 0 { return 0 }
+    let i = m.count
+    while i > 0 {
+        i -= 1
+        if i == m.count - 1 && m.count > 1 { continue }
+        let wi = m.order[i].to_u64()
+        if wm_is_visible(m.wins[wi]) {
+            let id = m.wins[wi].id
+            let _ = wm_mgr_raise(mut m, id)
+            return id
+        }
+    }
+    0
+}
+
+fn wm_mgr_hit(m: WmManager, px: i32, py: i32, border: i32) -> WmHit {
+    let i = m.count
+    while i > 0 {
+        i -= 1
+        let wi = m.order[i].to_u64()
+        let z = wm_hit_zone(m.wins[wi], px, py, border)
+        if z != HIT_NONE { return WmHit { found: true, win_id: m.wins[wi].id, zone: z } }
+    }
+    WmHit {}
+}
+
+// Lazy Agent Screen memory trim policy (pattern D9: 0B framebuffer when unviewed >= 30s).
+@derive(Copy)
+struct LazyScreenMem { viewed: bool = false, idle_ms: u64 = 0, fb_bytes: u64 = 0 }
+
+fn lazy_screen_tick(mut s: LazyScreenMem, dt_ms: u64, w: u64, h: u64) {
+    if s.viewed {
+        s.idle_ms = 0
+        if w > 0 && h > 0 && w <= 18446744073709551615u64 / h && w * h <= 18446744073709551615u64 / 4 {
+            s.fb_bytes = w * h * 4
+        } else { s.fb_bytes = 0 }
+    } else {
+        if dt_ms >= IDLE_TRIM_DELAY_MS || s.idle_ms >= IDLE_TRIM_DELAY_MS - dt_ms {
+            s.idle_ms = IDLE_TRIM_DELAY_MS
+            s.fb_bytes = 0
+        } else {
+            s.idle_ms += dt_ms
+        }
+    }
+}
+
+fn kit_counterexample() -> u64 {
+    // 1..20: UTF-8 GapBuffer never splits 2-byte/3-byte codepoints (e.g. "aé€b").
+    let gb = GapBuffer {}
+    let utf8: [u8; 7] = [0x61, 0xc3, 0xa9, 0xe2, 0x82, 0xac, 0x62] // 'a', 'é', '€', 'b'
+    if !gb_insert_bytes(mut gb, utf8) || gb_len(gb) != 7 { return 1 }
+    if !gb_move_left(mut gb) || gb.gap_start != 6 { return 2 } // left of 'b'
+    if !gb_move_left(mut gb) || gb.gap_start != 3 { return 3 } // left of '€' (3 bytes!)
+    if !gb_backspace(mut gb) || gb.gap_start != 1 { return 4 } // removes entire 'é' (2 bytes!)
+    let snap: [u8; 128] = [0u8; 128]
+    let n = gb_snapshot(gb, mut snap)
+    if n != 5 || snap[0] != 0x61 || snap[1] != 0xe2 || snap[4] != 0x62 { return 5 }
+    if !gb_move_right(mut gb) || gb.gap_start != 4 { return 6 } // right past whole '€'
+
+    // 30..35: Structural-digest idle skip skips unchanged frames in O(1).
+    let sk = IdleSkip {}
+    let d1 = fnv1a_update(14695981039346656037, b"view-v1")
+    let d2 = fnv1a_update(14695981039346656037, b"view-v2")
+    if !idle_should_render(mut sk, d1) { return 30 }
+    if idle_should_render(mut sk, d1) { return 31 }
+    if !idle_should_render(mut sk, d2) { return 32 }
+    if sk.rendered != 2 || sk.skipped != 1 { return 33 }
+
+    // 40..50: Varghese-Lauck 64-slot timing wheel (short, multi-round, and cancel).
+    let tw = TimingWheel {}
+    if !wheel_arm(mut tw, 3, 101) { return 40 }
+    if !wheel_arm(mut tw, 67, 202) { return 41 } // 1 full round + 3 ticks
+    if !wheel_arm(mut tw, 2, 303) || !wheel_cancel(mut tw, 303) { return 42 }
+    let fired: [u32; 16] = [0u32; 16]
+    if wheel_tick(mut tw, mut fired) != 0 { return 43 } // tick 1
+    if wheel_tick(mut tw, mut fired) != 0 { return 44 } // tick 2 (303 cancelled!)
+    if wheel_tick(mut tw, mut fired) != 1 || fired[0] != 101 { return 45 } // tick 3
+    for _: u64 in 0..63 {
+        if wheel_tick(mut tw, mut fired) != 0 { return 46 }
+    }
+    if wheel_tick(mut tw, mut fired) != 1 || fired[0] != 202 { return 47 } // tick 67
+    if tw.active_mask != 0 { return 48 }
+
+    // 60..81: Tab roll-up, work-area clamped drag, maximize/restore, 8-way resize, snap,
+    // double-click guard, hit zones, Alt+Tab MRU, and 30s lazy 0B Agent Screen trim.
+    let win = WmWindow { id: 1, x: 20, y: 20, w: 200, h: 120, rolled: false, z: 0 }
+    wm_toggle_rollup(mut win)
+    if wm_effective_height(win) != 22 { return 60 }
+    wm_drag_by(mut win, 900, 900, rect_new(0, 0, 640, 400))
+    if win.x != 440 || win.y != 378 { return 61 }
+    let lsm = LazyScreenMem { viewed: true, idle_ms: 0, fb_bytes: 0 }
+    lazy_screen_tick(mut lsm, 16, 640, 400)
+    if lsm.fb_bytes != 1024000 { return 62 }
+    lsm.viewed = false
+    lazy_screen_tick(mut lsm, 29999, 640, 400)
+    if lsm.fb_bytes != 1024000 { return 63 }
+    lazy_screen_tick(mut lsm, 1, 640, 400)
+    if lsm.fb_bytes != 0 { return 64 }
+
+    // 70..71: Maximize -> restore roundtrip.
+    let work = rect_new(0, 0, 640, 400)
+    let w2 = WmWindow { id: 2, x: 30, y: 40, w: 200, h: 120 }
+    wm_toggle_maximize(mut w2, work)
+    if w2.state != WIN_MAXIMIZED || w2.x != 0 || w2.y != 0 || w2.w != 640 || w2.h != 400 { return 70 }
+    wm_toggle_maximize(mut w2, work)
+    if w2.state != WIN_NORMAL || w2.x != 30 || w2.y != 40 || w2.w != 200 || w2.h != 120 { return 71 }
+
+    // 72..73: Left-edge resize preserves right anchor even past min_w; SE resize clamps to work area!
+    let anchor_r = w2.x + w2.w
+    wm_resize_by(mut w2, EDGE_W, 500, 0, work)
+    if w2.w != w2.min_w || w2.x + w2.w != anchor_r { return 72 }
+    wm_resize_by(mut w2, EDGE_S | EDGE_E, 900, 900, work)
+    if w2.x + w2.w != 640 || w2.y + w2.h != 400 { return 73 }
+
+    // 74: Odd-width snap L+R tiles exact work width with zero gap!
+    let odd_work = rect_new(0, 0, 641, 400)
+    let wl = WmWindow { id: 3, x: 10, y: 10, w: 150, h: 100 }
+    let wr = WmWindow { id: 4, x: 20, y: 20, w: 150, h: 100 }
+    wm_snap(mut wl, SNAP_LEFT, odd_work)
+    wm_snap(mut wr, SNAP_RIGHT, odd_work)
+    if wl.x + wl.w != wr.x || wr.x + wr.w != 641 { return 74 }
+
+    // 75: Hit-zone classification (close, zoom, min, titlebar, resize corner, client, minimized).
+    let wh = WmWindow { id: 5, x: 100, y: 100, w: 200, h: 120 }
+    if wm_hit_zone(wh, 108, 86, 6) != HIT_CLOSE { return 75 }
+    if wm_hit_zone(wh, 290, 86, 6) != HIT_ZOOM { return 75 }
+    if wm_hit_zone(wh, 272, 86, 6) != HIT_MINIMIZE { return 75 }
+    if wm_hit_zone(wh, 200, 90, 6) != HIT_TITLEBAR { return 75 }
+    if wm_hit_zone(wh, 101, 219, 6) != 10 + (EDGE_S | EDGE_W) { return 75 }
+    if wm_hit_zone(wh, 180, 150, 6) != HIT_CLIENT { return 75 }
+    wm_minimize(mut wh)
+    if wm_hit_zone(wh, 180, 150, 6) != HIT_NONE { return 75 }
+
+    // 76..78: Double-click accepts valid pair, rejects slop/timeout/wrong-window/clock rollback!
+    let dc = DblClickState {}
+    if wm_check_dblclick(mut dc, 1, 50, 50, 1000) { return 76 }
+    if !wm_check_dblclick(mut dc, 1, 52, 48, 1250) { return 76 }
+    if wm_check_dblclick(mut dc, 1, 52, 48, 1300) { return 77 } // 3rd click consumes fresh
+    if wm_check_dblclick(mut dc, 1, 90, 90, 1350) { return 77 } // slop exceeded
+    if wm_check_dblclick(mut dc, 1, 90, 90, 1200) { return 78 } // clock rollback rejected!
+
+    // 79: Drag-to-restore unmaximizes cleanly back to WIN_NORMAL.
+    let wd = WmWindow { id: 6, x: 40, y: 40, w: 180, h: 100 }
+    wm_toggle_maximize(mut wd, work)
+    wm_drag_by(mut wd, 10, 10, work)
+    if wd.state != WIN_NORMAL || wd.w != 180 { return 79 }
+
+    // 80..83: WmManager raise + Alt+Tab MRU skips minimized/closed + multi-head hot-unplug reclamp!
+    let mgr = WmManager { count: 3 }
+    mgr.wins[0] = WmWindow { id: 10, x: 10, y: 10, w: 150, h: 100 }
+    mgr.wins[1] = WmWindow { id: 20, x: 50, y: 50, w: 150, h: 100, state: WIN_MINIMIZED }
+    mgr.wins[2] = WmWindow { id: 30, x: 80, y: 80, w: 150, h: 100 }
+    mgr.order[0] = 0; mgr.order[1] = 1; mgr.order[2] = 2
+    if wm_mgr_alt_tab(mut mgr) != 10 { return 80 } // skips minimized id=20!
+    let mh = wm_mgr_hit(mgr, 100, 100, 6)
+    if !mh.found || mh.win_id != 10 { return 81 }
+    // Head 1 (1920x1080) -> Head 0 (640x400) rescue re-clamps BOTH active AND restore_rect!
+    let hw = WmWindow { id: 7, x: 1200, y: 500, w: 800, h: 600, state: WIN_NORMAL }
+    wm_toggle_maximize(mut hw, rect_new(0, 0, 1920, 1080))
+    wm_reclamp_to_head(mut hw, rect_new(0, 22, 640, 400))
+    if hw.state != WIN_MAXIMIZED || hw.x != 0 || hw.y != 22 || hw.w != 640 || hw.h != 378 { return 82 }
+    wm_toggle_maximize(mut hw, rect_new(0, 22, 640, 400))
+    if hw.x < 0 || hw.y < 22 || hw.x + hw.w > 640 || hw.y + hw.h > 400 { return 83 }
+    0
+}
+
+const KIT_OK: Verified = Verified(kit_counterexample())
+
+test "kit gapbuffer idle skip timing wheel and lazy screen trim" {
+    assert kit_counterexample() == 0
+}

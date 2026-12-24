@@ -1,0 +1,101 @@
+namespace rbd
+
+// Isolated Linux multi-client display daemon harness (rbd-daemon-live, caps: [.Stdio, .Fs]).
+// Drives pure Blood daemon_core.blood against real Linux memfd_create + F_ADD_SEALS + epoll + AF_UNIX.
+
+@repr(C)
+@derive(Copy)
+struct EpollEvD { events: u32 = 0, data_lo: u32 = 0, data_hi: u32 = 0 } // packed 12B on Linux x86_64!
+
+@repr(C)
+@derive(Copy)
+struct FdPairD { a: i32 = 0, b: i32 = 0 }
+
+extern service DmnSys {
+    fn memfd(name: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "memfd_create"
+    fn fcntl_i(fd: i32, cmd: i32, arg: i32) -> i32 fails { std.os.Errno } = "fcntl"
+    fn write_fd(fd: i32, buf: [u8], len: u64) -> i64 fails { std.os.Errno } = "write"
+    fn read_fd(fd: i32, mut buf: [u8], len: u64) -> i64 fails { std.os.Errno } = "read"
+    fn close_fd(fd: i32) -> i32 = "close"
+    fn epoll_new(flags: i32) -> i32 fails { std.os.Errno } = "epoll_create1"
+    fn epoll_add(ep: i32, op: i32, fd: i32, mut ev: EpollEvD) -> i32 fails { std.os.Errno } = "epoll_ctl"
+    fn epoll_wt(ep: i32, mut ev: EpollEvD, maxev: i32, ms: i32) -> i32 fails { std.os.Errno } = "epoll_wait"
+    fn sockpair(domain: i32, kind: i32, proto: i32, mut pair: FdPairD) -> i32 fails { std.os.Errno } = "socketpair"
+}
+
+fn run_daemon_live() needs { DmnSys, std.mem.Arena } fails { std.os.Errno, std.Malformed } {
+    let ep = DmnSys.epoll_new(524288)?
+    let p1 = FdPairD {}
+    let p2 = FdPairD {}
+    let _ = DmnSys.sockpair(1, 1 | 524288, 0, mut p1)?
+    let _ = DmnSys.sockpair(1, 1 | 524288, 0, mut p2)?
+    let ev1 = EpollEvD { events: 1, data_lo: 1, data_hi: 0 }
+    let ev2 = EpollEvD { events: 1, data_lo: 2, data_hi: 0 }
+    let _ = DmnSys.epoll_add(ep, EPOLL_CTL_ADD.to_i32(), p1.b, mut ev1)?
+    let _ = DmnSys.epoll_add(ep, EPOLL_CTL_ADD.to_i32(), p2.b, mut ev2)?
+
+    // Create & seal real Linux memfd surface for Client 1.
+    let mname = std.ffi.CStr.from_bytes(b"rbd-win10")?
+    let mfd = DmnSys.memfd(mname, MFD_CLOEXEC | MFD_ALLOW_SEALING)?
+    let px: [u8; 4] = [0x11, 0x22, 0x33, 0xff]
+    let _ = DmnSys.write_fd(mfd, px, 4)?
+    let seals = 1 | 2 | 4 | 8 // F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE
+    let _ = DmnSys.fcntl_i(mfd, 1033, seals)?
+    let got_seals = DmnSys.fcntl_i(mfd, 1034, 0)?
+    let is_sealed = (got_seals & seals) == seals
+
+    let broker = DaemonBroker {}
+    let c1 = dmn_connect(mut broker, 1, PERM_READ | PERM_WRITE)
+    let c2 = dmn_connect(mut broker, 1, PERM_READ)
+    // Client 1 sends ATTACH command over AF_UNIX -> epoll wakes broker!
+    let msg1: [u8; 1] = [1]
+    let _ = DmnSys.write_fd(p1.a, msg1, 1)?
+    let out = EpollEvD {}
+    let n = DmnSys.epoll_wt(ep, mut out, 1, 1000)?
+    let rx: [u8; 1] = [0]
+    let _ = DmnSys.read_fd(p1.b, mut rx, 1)?
+    if n != 1 || out.data_lo != 1 || rx[0] != 1 { fail std.os.Errno { code: 5 } }
+    if dmn_attach_shm(mut broker, c1, 10, 640, 400, is_sealed) != DMN_OK_CODE { fail std.os.Errno { code: 1 } }
+    if dmn_attach_shm(mut broker, c1, 12, 640, 400, false) != DMN_ERR_UNSEALED { fail std.os.Errno { code: 1 } }
+
+    // Client 2 parks waiter on win 10 epoch 2 & tries unauthorized commit (MUST deny!).
+    let msg2: [u8; 1] = [2]
+    let _ = DmnSys.write_fd(p2.a, msg2, 1)?
+    let n2 = DmnSys.epoll_wt(ep, mut out, 1, 1000)?
+    rx[0] = 0
+    let _ = DmnSys.read_fd(p2.b, mut rx, 1)?
+    if n2 != 1 || out.data_lo != 2 || rx[0] != 2 { fail std.os.Errno { code: 5 } }
+    let w = 0u64
+    if dmn_commit_frame(mut broker, c2, 10, mut w) != DMN_ERR_DENIED { fail std.os.Errno { code: 1 } }
+    if dmn_park_waiter(mut broker, c2, 10, 2) != DMN_OK_CODE { fail std.os.Errno { code: 5 } }
+    // Client 1 commits -> wakes Client 2 waiter!
+    if dmn_commit_frame(mut broker, c1, 10, mut w) != DMN_OK_CODE || w != 1 { fail std.os.Errno { code: 5 } }
+    // Notify Client 2 over AF_UNIX!
+    let wake: [u8; 1] = [9]
+    let _ = DmnSys.write_fd(p2.b, wake, 1)?
+    let _ = DmnSys.read_fd(p2.a, mut rx, 1)?
+    if rx[0] != 9 { fail std.os.Errno { code: 5 } }
+    // Disconnect Client 1 -> auto-prunes SHM; verify child reincarnation circuit breaker.
+    if dmn_disconnect(mut broker, c1) != 1 { fail std.os.Errno { code: 5 } }
+    if !dmn_spawn_child(mut broker, 1, 1) { fail std.os.Errno { code: 5 } }
+    if !dmn_child_crashed(mut broker, 1) || dmn_child_crashed(mut broker, 1) { fail std.os.Errno { code: 5 } }
+
+    let _ = DmnSys.close_fd(mfd)
+    let _ = DmnSys.close_fd(p1.a); let _ = DmnSys.close_fd(p1.b)
+    let _ = DmnSys.close_fd(p2.a); let _ = DmnSys.close_fd(p2.b)
+    let _ = DmnSys.close_fd(ep)
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.os.Libc } {
+    let gate = DMN_OK.to_u8() + AUTH_OK.to_u8() + LINUX_OK.to_u8()
+    let ok = try {
+        provide { DmnSys, std.mem.Arena } { run_daemon_live()? }
+        true
+    } catch {
+        std.os.Errno { code } => { std.sys.Stdio.eprintln("rbd-daemon-live errno=$code"); false },
+        std.Malformed { .. } => false,
+    }
+    if !ok { return 1 }
+    try { std.sys.Stdio.write_out("rbd-daemon-live clients=2 epoll_mux=ok memfd_sealed=ok hijack_denied=ok waiter_woken=ok reincarnate_trip=ok\n")?; gate }
+    catch { std.sys.IoError { .. } => 1 }
+}

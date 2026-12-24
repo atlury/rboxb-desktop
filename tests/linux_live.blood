@@ -1,0 +1,133 @@
+namespace rbd
+
+// Live Linux x86_64 kernel verification harness (rbd-linux-live).
+// Exercises REAL Linux kernel primitives with minimal ffi.symbols allowlist:
+//   1. memfd_create + F_ADD_SEALS (F_SEAL_WRITE|GROW|SHRINK) anti-TOCTOU sealing
+//   2. eventfd2 + epoll_create1 + epoll_ctl + epoll_wait wakeup edge
+//   3. AF_UNIX socketpair live rbd-auth + rbd-share capability exchange
+
+@repr(C)
+@derive(Copy)
+struct EpollEvent { events: u32 = 0, data_lo: u32 = 0, data_hi: u32 = 0 } // packed 12B on Linux x86_64!
+
+@repr(C)
+@derive(Copy)
+struct FdPair { a: i32 = 0, b: i32 = 0 }
+
+extern service LinuxSys {
+    fn memfd(name: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "memfd_create"
+    fn fcntl_int(fd: i32, cmd: i32, arg: i32) -> i32 fails { std.os.Errno } = "fcntl"
+    fn write_fd(fd: i32, buf: [u8], len: u64) -> i64 fails { std.os.Errno } = "write"
+    fn read_fd(fd: i32, mut buf: [u8], len: u64) -> i64 fails { std.os.Errno } = "read"
+    fn lseek_fd(fd: i32, off: i64, whence: i32) -> i64 fails { std.os.Errno } = "lseek"
+    fn close_fd(fd: i32) -> i32 = "close"
+    fn epoll_create(flags: i32) -> i32 fails { std.os.Errno } = "epoll_create1"
+    fn epoll_ctl_add(epfd: i32, op: i32, fd: i32, mut ev: EpollEvent) -> i32 fails { std.os.Errno } = "epoll_ctl"
+    fn epoll_wait_one(epfd: i32, mut ev: EpollEvent, maxev: i32, timeout_ms: i32) -> i32 fails { std.os.Errno } = "epoll_wait"
+    fn eventfd_new(initval: u32, flags: i32) -> i32 fails { std.os.Errno } = "eventfd"
+    fn sockpair(domain: i32, kind: i32, proto: i32, mut pair: FdPair) -> i32 fails { std.os.Errno } = "socketpair"
+}
+
+const F_ADD_SEALS: i32 = 1033
+const F_GET_SEALS: i32 = 1034
+const F_SEAL_SHRINK: i32 = 2
+const F_SEAL_GROW: i32 = 4
+const F_SEAL_WRITE: i32 = 8
+const EFD_NONBLOCK: i32 = 2048
+const EFD_CLOEXEC: i32 = 524288
+const EPOLL_CLOEXEC: i32 = 524288
+const EPOLLIN: u32 = 1
+const AF_UNIX: i32 = 1
+const SOCK_STREAM: i32 = 1
+
+fn test_memfd_seal() needs { LinuxSys, std.mem.Arena } fails { std.os.Errno, std.Malformed } {
+    let name = std.ffi.CStr.from_bytes(b"rbd-shm")?
+    let fd = LinuxSys.memfd(name, MFD_CLOEXEC | MFD_ALLOW_SEALING)?
+    let msg: [u8; 7] = b"RBD-SHM"
+    let buf: [u8; 7] = [0u8; 7]
+    let res = try {
+        let nw = LinuxSys.write_fd(fd, msg, 7)?
+        if nw != 7 { fail std.os.Errno { code: 5 } }
+        let seals = 1 | F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK // F_SEAL_SEAL included!
+        let _ = LinuxSys.fcntl_int(fd, F_ADD_SEALS, seals)?
+        let got_seals = LinuxSys.fcntl_int(fd, F_GET_SEALS, 0)?
+        if (got_seals & seals) != seals { fail std.os.Errno { code: 5 } }
+        let denied = false
+        try { let _ = LinuxSys.write_fd(fd, msg, 7)? } catch { std.os.Errno { code } => if code == 1 { denied = true } }
+        if !denied { fail std.os.Errno { code: 1 } }
+        let _ = LinuxSys.lseek_fd(fd, 0, 0)?
+        let nr = LinuxSys.read_fd(fd, mut buf, 7)?
+        if nr != 7 || !std.bytes.eq(buf, msg) { fail std.os.Errno { code: 5 } }
+        0i32
+    } catch { std.os.Errno { code } => code }
+    let _ = LinuxSys.close_fd(fd)
+    if res != 0 { fail std.os.Errno { code: res } }
+}
+
+fn test_epoll_eventfd() needs { LinuxSys } fails { std.os.Errno } {
+    let ep = LinuxSys.epoll_create(EPOLL_CLOEXEC)?
+    let ef = try { LinuxSys.eventfd_new(0, EFD_NONBLOCK | EFD_CLOEXEC)? } catch { std.os.Errno { code } => { let _ = LinuxSys.close_fd(ep); fail std.os.Errno { code } } }
+    let res = try {
+        let ev = EpollEvent { events: EPOLLIN, data_lo: 42, data_hi: 0 }
+        let _ = LinuxSys.epoll_ctl_add(ep, EPOLL_CTL_ADD.to_i32(), ef, mut ev)?
+        let val: [u8; 8] = [1, 0, 0, 0, 0, 0, 0, 0]
+        let nw = LinuxSys.write_fd(ef, val, 8)?
+        if nw != 8 { fail std.os.Errno { code: 5 } }
+        let out = EpollEvent {}
+        let n = LinuxSys.epoll_wait_one(ep, mut out, 1, 1000)?
+        if n != 1 || out.data_lo != 42 || out.data_hi != 0 { fail std.os.Errno { code: 5 } }
+        0i32
+    } catch { std.os.Errno { code } => code }
+    let _ = LinuxSys.close_fd(ef)
+    let _ = LinuxSys.close_fd(ep)
+    if res != 0 { fail std.os.Errno { code: res } }
+}
+
+fn eval_share_req(op: u8, path: [u8; 7]) -> [u8; 2] {
+    let srv = ShareServer {}
+    let tok = token_issue(srv.root_key, 1, PERM_ALL, 0xffffffff, 999999, b"/")
+    let _ = token_attenuate(mut tok, PERM_READ, 2, 500, b"/proj")
+    let res = share_exec(mut srv, tok, 100, 1, op, path, 4096)
+    [res.status, res.phase]
+}
+
+fn test_af_unix_share() -> bool needs { LinuxSys } fails { std.os.Errno } {
+    let fds = FdPair {}
+    let _ = LinuxSys.sockpair(AF_UNIX, SOCK_STREAM | 524288, 0, mut fds)?
+    let ok = try {
+        let req: [u8; 8] = [OP_READ, 47, 112, 114, 111, 106, 47, 102]
+        let nw = LinuxSys.write_fd(fds.a, req, 8)?
+        let recv: [u8; 8] = [0u8; 8]
+        let nr = LinuxSys.read_fd(fds.b, mut recv, 8)?
+        if nw != 8 || nr != 8 { fail std.os.Errno { code: 5 } }
+        let path: [u8; 7] = [recv[1], recv[2], recv[3], recv[4], recv[5], recv[6], recv[7]]
+        let resp = eval_share_req(recv[0], path)
+        let nw2 = LinuxSys.write_fd(fds.b, resp, 2)?
+        let got: [u8; 2] = [0, 0]
+        let nr2 = LinuxSys.read_fd(fds.a, mut got, 2)?
+        nw2 == 2 && nr2 == 2 && got[0] == AUTH_OK_CODE && got[1] == PHASE_COMMITTED
+    } catch { std.os.Errno { .. } => false }
+    let c0 = LinuxSys.close_fd(fds.a)
+    let c1 = LinuxSys.close_fd(fds.b)
+    ok && c0 == 0 && c1 == 0
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.os.Libc } {
+    let gate = AUTH_OK.to_u8() + SHARE_OK.to_u8() + LINUX_OK.to_u8()
+    let ok = try {
+        provide { LinuxSys, std.mem.Arena } {
+            test_memfd_seal()?
+            test_epoll_eventfd()?
+            test_af_unix_share()?
+        }
+    } catch {
+        std.os.Errno { code } => {
+            std.sys.Stdio.eprintln("rbd-linux-live failed errno=$code")
+            false
+        },
+        std.Malformed { .. } => false,
+    }
+    if !ok { return 1 }
+    let msg = "rbd-linux-live memfd_seal=ok epoll_eventfd=ok af_unix_share=ok\n"
+    try { std.sys.Stdio.write_out(msg)?; gate } catch { std.sys.IoError { .. } => 1 }
+}

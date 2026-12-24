@@ -1,0 +1,180 @@
+namespace rbd
+
+// Haiku Vector Icon Format (HVIF) compact decoder (pattern D11):
+// - Decodes integer-scaled paths (Move/Line/Quad/Close) + solid RGBA styles
+// - Applies Q8 integer affine scale/translate transform
+// - Rasterizes straight through vector.blood's signed-area coverage engine.
+// Zero floats, zero heap allocation, strict bounds checks on untrusted icon bytes.
+
+const HVIF_STYLE_SOLID: u8 = 1
+const HVIF_STYLE_GRAD_V: u8 = 2 // 2-stop vertical linear gradient (top RGBA + bot RGBA)
+const HVIF_CMD_MOVE: u8 = 1
+const HVIF_CMD_LINE: u8 = 2
+const HVIF_CMD_QUAD: u8 = 3
+const HVIF_CMD_CLOSE: u8 = 4
+
+@derive(Copy)
+struct HvifIcon {
+    valid: bool = false,
+    styles: u8 = 0,
+    paths: u8 = 0,
+    pixels: [u32; 256] = [0u32; 256], // 16x16 RGBA8888 output
+}
+
+// HVIF compact byte stream:
+//   magic: "HVIF" (4B), n_styles (1B), n_paths (1B)
+//   styles[n_styles]: tag=1 (1B), R,G,B,A (4B)
+//   paths[n_paths]: style_idx (1B), n_cmds (1B), cmds...
+//     MOVE (1, x, y) | LINE (2, x, y) | QUAD (3, cx, cy, x, y) | CLOSE (4)
+//   Coords in [0..64] mapped into 16x16 Q8 canvas (x << 6).
+fn hvif_decode_16(data: [u8]) -> HvifIcon {
+    if data.len < 6 { return HvifIcon {} }
+    if data[0] != 72 || data[1] != 86 || data[2] != 73 || data[3] != 70 { return HvifIcon {} } // "HVIF"
+    let n_styles = data[4].to_u64()
+    let n_paths = data[5].to_u64()
+    if n_styles == 0 || n_styles > 8 || n_paths == 0 || n_paths > 8 { return HvifIcon {} }
+    let pos = 6u64
+    let cols: [Rgba; 8] = [Rgba { r: 0, g: 0, b: 0, a: 255 }; 8]
+    let bots: [Rgba; 8] = [Rgba { r: 0, g: 0, b: 0, a: 255 }; 8]
+    let is_grad: [bool; 8] = [false; 8]
+    for s: u64 in 0..n_styles {
+        if pos >= data.len { return HvifIcon {} }
+        let tag = data[pos]
+        if tag == HVIF_STYLE_SOLID {
+            if pos + 5 > data.len { return HvifIcon {} }
+            cols[s] = Rgba { r: data[pos + 1], g: data[pos + 2], b: data[pos + 3], a: data[pos + 4] }
+            bots[s] = cols[s]
+            pos += 5
+        } else if tag == HVIF_STYLE_GRAD_V {
+            if pos + 9 > data.len { return HvifIcon {} }
+            cols[s] = Rgba { r: data[pos + 1], g: data[pos + 2], b: data[pos + 3], a: data[pos + 4] }
+            bots[s] = Rgba { r: data[pos + 5], g: data[pos + 6], b: data[pos + 7], a: data[pos + 8] }
+            is_grad[s] = true
+            pos += 9
+        } else { return HvifIcon {} }
+    }
+    let out = HvifIcon { valid: true, styles: n_styles.to_u8(), paths: n_paths.to_u8() }
+    for _p: u64 in 0..n_paths {
+        if pos + 2 > data.len { return HvifIcon {} }
+        let sidx = data[pos].to_u64()
+        let n_cmds = data[pos + 1].to_u64()
+        pos += 2
+        if sidx >= n_styles || n_cmds > 32 { return HvifIcon {} }
+        let c = VecCanvas {}
+        let ox = 0i32
+        let oy = 0i32
+        let cx = 0i32
+        let cy = 0i32
+        for _k: u64 in 0..n_cmds {
+            if pos >= data.len { return HvifIcon {} }
+            let cmd = data[pos]; pos += 1
+            if cmd == HVIF_CMD_MOVE {
+                if pos + 2 > data.len { return HvifIcon {} }
+                ox = data[pos].to_i32() << 6
+                oy = data[pos + 1].to_i32() << 6
+                cx = ox; cy = oy; pos += 2
+            } else if cmd == HVIF_CMD_LINE {
+                if pos + 2 > data.len { return HvifIcon {} }
+                let nx = data[pos].to_i32() << 6
+                let ny = data[pos + 1].to_i32() << 6
+                vec_add_edge(mut c, cx, cy, nx, ny)
+                cx = nx; cy = ny; pos += 2
+            } else if cmd == HVIF_CMD_QUAD {
+                if pos + 4 > data.len { return HvifIcon {} }
+                let qx = data[pos].to_i32() << 6
+                let qy = data[pos + 1].to_i32() << 6
+                let nx = data[pos + 2].to_i32() << 6
+                let ny = data[pos + 3].to_i32() << 6
+                vec_add_quad(mut c, cx, cy, qx, qy, nx, ny)
+                cx = nx; cy = ny; pos += 4
+            } else if cmd == HVIF_CMD_CLOSE {
+                if cx != ox || cy != oy { vec_add_edge(mut c, cx, cy, ox, oy) }
+                cx = ox; cy = oy
+            } else {
+                return HvifIcon {}
+            }
+        }
+        // Auto-close unclosed contour so non-zero winding coverage never leaves vertical edge artifacts!
+        if cx != ox || cy != oy { vec_add_edge(mut c, cx, cy, ox, oy) }
+        let cov = vec_resolve(c)
+        let top_c = cols[sidx]
+        let bot_c = bots[sidx]
+        let use_g = is_grad[sidx]
+        for i: u64 in 0..256 {
+            let gy = i / 16
+            let src = if use_g { mix_srgb_pct(top_c, bot_c, (gy * 100 / 15).to_u32()) } else { top_c }
+            let cov_a = blinn_div255(src.a.to_u32() * cov[i].to_u32()).to_u8()
+            if cov_a > 0 {
+                let d = out.pixels[i]
+                let dst = Rgba {
+                    r: ((d >> 24) & 255).to_u8(),
+                    g: ((d >> 16) & 255).to_u8(),
+                    b: ((d >> 8) & 255).to_u8(),
+                    a: (d & 255).to_u8(),
+                }
+                // True Porter-Duff straight-alpha Source-Over (preserves translucent edge alpha, zero dark halos!).
+                let sa = cov_a.to_u32()
+                let da = dst.a.to_u32()
+                let inv = 255 - sa
+                let out_a = sa + blinn_div255(da * inv)
+                let bl = if out_a == 0 { Rgba { r: 0, g: 0, b: 0, a: 0 } }
+                    else if sa == 255 || da == 0 { Rgba { r: src.r, g: src.g, b: src.b, a: sa.to_u8() } }
+                    else {
+                        let d_w = blinn_div255(da * inv)
+                        Rgba {
+                            r: ((src.r.to_u32() * sa + dst.r.to_u32() * d_w + out_a / 2) / out_a).to_u8(),
+                            g: ((src.g.to_u32() * sa + dst.g.to_u32() * d_w + out_a / 2) / out_a).to_u8(),
+                            b: ((src.b.to_u32() * sa + dst.b.to_u32() * d_w + out_a / 2) / out_a).to_u8(),
+                            a: out_a.to_u8(),
+                        }
+                    }
+                out.pixels[i] = (bl.r.to_u32() << 24) | (bl.g.to_u32() << 16) | (bl.b.to_u32() << 8) | bl.a.to_u32()
+            }
+        }
+    }
+    out
+}
+
+fn hvif_counterexample() -> u64 {
+    // Classic BeOS folder-style 2-layer icon (yellow body + darker top tab).
+    let icon_bytes: [u8; 46] = [
+        72, 86, 73, 70, 2, 2,                        // "HVIF", 2 styles, 2 paths
+        1, 245, 200, 60, 255,                        // style 0: BeOS yellow
+        1, 180, 130, 20, 255,                        // style 1: tab gold
+        0, 5,                                        // path 0: style 0, 5 cmds (body [8..56, 16..56])
+          1, 8, 16,  2, 56, 16,  2, 56, 56,  2, 8, 56,  4,
+        1, 5,                                        // path 1: style 1, 5 cmds (tab [8..32, 8..20])
+          1, 8, 8,   2, 32, 8,   2, 32, 20,  2, 8, 20,  4,
+    ]
+    let ic = hvif_decode_16(icon_bytes)
+    if !ic.valid || ic.styles != 2 || ic.paths != 2 { return 1 }
+    // Interior of folder body (8,8) is yellow (245,200,60).
+    let body = ic.pixels[8 * 16 + 8]
+    if (body >> 24) != 245 || ((body >> 16) & 255) != 200 { return 2 }
+    // Top tab (4,3) is gold (180,130,20).
+    let tab = ic.pixels[3 * 16 + 4]
+    if (tab >> 24) != 180 || ((tab >> 16) & 255) != 130 { return 3 }
+    // Exterior corner (0,0) stays transparent (0).
+    if ic.pixels[0] != 0 { return 4 }
+    // Malformed magic MUST fail closed.
+    let bad = icon_bytes
+    bad[0] = 88
+    if hvif_decode_16(bad).valid { return 5 }
+    // 2-stop vertical gradient style + auto-closed contour (no trailing HVIF_CMD_CLOSE!).
+    let grad_ic: [u8; 29] = [
+        72, 86, 73, 70, 1, 1,
+        2, 255, 220, 80, 255, 40, 80, 200, 255, // HVIF_STYLE_GRAD_V top->bot
+        0, 4, 1, 8, 8, 2, 56, 8, 2, 56, 56, 2, 8, 56,
+    ]
+    let gic = hvif_decode_16(grad_ic)
+    if !gic.valid { return 6 }
+    // Top row pixel brighter in red than bottom row pixel (gradient verified!)
+    if (gic.pixels[3 * 16 + 8] >> 24) <= (gic.pixels[12 * 16 + 8] >> 24) { return 7 }
+    0
+}
+
+const HVIF_OK: Verified = Verified(hvif_counterexample())
+
+test "hvif vector icon decoder" {
+    assert hvif_counterexample() == 0
+}

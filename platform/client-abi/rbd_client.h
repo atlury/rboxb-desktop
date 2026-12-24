@@ -1,0 +1,66 @@
+#ifndef RBD_CLIENT_H
+#define RBD_CLIENT_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+// Direct zero-Wayland / zero-X11 native client C-ABI for Qt6 QPA & GTK4 Gdk backends.
+#define RBD_PROTO_MAGIC 0x31444252U // "RBD1" LE
+#define RBD_OP_ATTACH   1U
+#define RBD_OP_TREE     2U
+#define RBD_OP_COMMIT   3U
+#define RBD_OP_CLICK    4U
+#define RBD_OP_ACK      5U
+#define RBD_OP_RELEASE  6U // Explicit buffer-release fence notification (no tearing!)
+
+#define RBD_ROLE_WINDOW 0U
+#define RBD_ROLE_BUTTON 1U
+#define RBD_ROLE_LABEL  2U
+
+#define RBD_FLAG_VISIBLE 1U
+#define RBD_FLAG_ENABLED 2U
+
+typedef struct {
+    uint32_t magic;
+    uint32_t op;
+    uint32_t win_id;
+    uint32_t epoch;
+    uint32_t len;
+} RbdWireHdr;
+
+typedef struct {
+    uint8_t  role;
+    uint8_t  depth;
+    uint8_t  subtree_len;
+    uint8_t  flags;
+    int16_t  x1, y1, x2, y2;
+    char     name[32];
+} RbdNode;
+
+// Double-buffered ping-pong SHM swapchain (prevents client overwriting scanned-out buffer!).
+typedef struct {
+    int      sock;
+    int      memfd[2];
+    int      release_evfd;
+    uint8_t *pixels[2];
+    uint8_t  back;
+    size_t   size;
+    uint32_t win_id, width, height, epoch;
+} RbdClientWin;
+
+int rbd_win_create(RbdClientWin *w, int sock, uint32_t win_id, uint32_t width, uint32_t height);
+uint8_t *rbd_win_back_pixels(RbdClientWin *w);
+int rbd_win_publish_tree(RbdClientWin *w, const RbdNode *nodes, uint32_t count);
+int rbd_win_commit(RbdClientWin *w);
+int rbd_win_wait_release(RbdClientWin *w);
+void rbd_win_destroy(RbdClientWin *w);
+
+// Server-side receive helper for SCM_RIGHTS sealed memfd pair + release eventfd.
+int rbd_recv_attach_dbl(int sock, RbdWireHdr *hdr, int out_fds[3]);
+int rbd_server_release(int release_evfd);
+int rbd_send_click(int sock, uint32_t win_id, const char *widget_name);
+int rbd_recv_hdr(int sock, RbdWireHdr *hdr);
+int rbd_send_all(int fd, const void *buf, size_t len);
+int rbd_recv_all(int fd, void *buf, size_t len);
+
+#endif

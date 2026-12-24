@@ -1,0 +1,402 @@
+namespace rbd
+
+// Pure Blood multi-client display daemon broker core (Gate #37 — DMN_OK, zero .Fs, zero FFI).
+// Models the real daemon state machine from rustbox-desktop/applets/display/src/daemon.rs:
+//   - SHM window surface slots (enforces F_SEAL_* before attach!)
+//   - Per-client capability & credit table (auto-prunes SHM & waiters on disconnect)
+//   - Parked frame-epoch waiter queue (non-spinning wakeup on commit)
+//   - ManagedChild supervision & reincarnation circuit-breaker.
+
+const DMN_OK_CODE: u8 = 0
+const DMN_ERR_FULL: u8 = 1
+const DMN_ERR_UNSEALED: u8 = 2
+const DMN_ERR_DENIED: u8 = 3
+const DMN_ERR_DEAD: u8 = 4
+
+@derive(Copy)
+struct ShmSlot {
+    active: bool = false,
+    win_id: u16 = 0,
+    owner_cid: u8 = 0,
+    sealed: bool = false,
+    width: u16 = 0,
+    height: u16 = 0,
+    epoch: u32 = 0,
+}
+
+@derive(Copy)
+struct ClientEntry {
+    alive: bool = false,
+    cid: u8 = 0,
+    screen_id: u8 = 0,
+    perm_mask: u32 = 0,
+    credits: u8 = 4,
+    in_flight: u8 = 0,
+}
+
+@derive(Copy)
+struct WaiterEntry {
+    active: bool = false,
+    cid: u8 = 0,
+    win_id: u16 = 0,
+    target_epoch: u32 = 0,
+}
+
+@derive(Copy)
+struct ChildEntry {
+    active: bool = false,
+    child_id: u8 = 0,
+    pidfd_gen: u64 = 0,
+    restarts: u32 = 0,
+    max_restarts: u8 = 3,
+    crash_ts: [u64; 5] = [0u64; 5],
+    crash_cnt: u8 = 0,
+    tripped: bool = false,
+    half_open: bool = false,
+    tripped_at_ms: u64 = 0,
+    alive: bool = false,
+}
+
+@derive(Copy)
+struct DaemonBroker {
+    shm: [ShmSlot; 8] = [ShmSlot {}; 8],
+    clients: [ClientEntry; 8] = [ClientEntry {}; 8],
+    waiters: [WaiterEntry; 8] = [WaiterEntry {}; 8],
+    children: [ChildEntry; 4] = [ChildEntry {}; 4],
+    next_cid: u8 = 1,
+    next_gen: u64 = 1,
+}
+
+fn dmn_connect(mut b: DaemonBroker, screen_id: u8, perm_mask: u32) -> u8 {
+    for i: u64 in 0..8 {
+        if !b.clients[i].alive {
+            // Ensure cid is non-zero and never collides with a live client across wraparound!
+            let cid = if b.next_cid == 0 { 1u8 } else { b.next_cid }
+            let tries = 0u64
+            while (cid == 0 || dmn_find_client(b, cid) >= 0) && tries < 255 {
+                cid = if cid == 255 { 1u8 } else { cid + 1 }
+                tries += 1
+            }
+            if tries >= 255 { return 0 }
+            b.next_cid = if cid == 255 { 1u8 } else { cid + 1 }
+            b.clients[i] = ClientEntry { alive: true, cid, screen_id, perm_mask, credits: 4 }
+            return cid
+        }
+    }
+    0
+}
+
+fn dmn_find_client(b: DaemonBroker, cid: u8) -> i32 {
+    for i: u64 in 0..8 {
+        if b.clients[i].alive && b.clients[i].cid == cid { return i.to_i32() }
+    }
+    -1
+}
+
+// Disconnect client -> prunes owned SHM surfaces AND cancels ALL waiters on those windows or by cid!
+fn dmn_disconnect(mut b: DaemonBroker, cid: u8) -> u64 {
+    let ci = dmn_find_client(b, cid)
+    if ci < 0 { return 0 }
+    b.clients[ci.to_u64()].alive = false
+    let pruned = 0u64
+    for i: u64 in 0..8 {
+        if b.shm[i].active && b.shm[i].owner_cid == cid {
+            let dead_wid = b.shm[i].win_id
+            b.shm[i].active = false
+            pruned += 1
+            for w: u64 in 0..8 {
+                if b.waiters[w].active && b.waiters[w].win_id == dead_wid {
+                    b.waiters[w].active = false
+                    pruned += 1
+                }
+            }
+        }
+    }
+    for i: u64 in 0..8 {
+        if b.waiters[i].active && b.waiters[i].cid == cid {
+            b.waiters[i].active = false
+            pruned += 1
+        }
+    }
+    pruned
+}
+
+// Attach a window SHM surface — MUST be sealed and MUST NOT shadow an existing win_id!
+fn dmn_attach_shm(mut b: DaemonBroker, cid: u8, win_id: u16, w: u16, h: u16, sealed: bool) -> u8 {
+    let ci = dmn_find_client(b, cid)
+    if ci < 0 { return DMN_ERR_DEAD }
+    if !sealed { return DMN_ERR_UNSEALED }
+    if w == 0 || h == 0 || w > 8192 || h > 8192 { return DMN_ERR_DENIED }
+    if (b.clients[ci.to_u64()].perm_mask & PERM_WRITE) == 0 { return DMN_ERR_DENIED }
+    for i: u64 in 0..8 {
+        if b.shm[i].active && b.shm[i].win_id == win_id { return DMN_ERR_DENIED } // reject duplicate win_id hijack!
+    }
+    for i: u64 in 0..8 {
+        if !b.shm[i].active {
+            b.shm[i] = ShmSlot { active: true, win_id, owner_cid: cid, sealed: true, width: w, height: h, epoch: 1 }
+            return DMN_OK_CODE
+        }
+    }
+    DMN_ERR_FULL
+}
+
+// Close/detach a single SHM window owned by cid and wake/cancel parked waiters on it.
+fn dmn_detach_shm(mut b: DaemonBroker, cid: u8, win_id: u16) -> u64 {
+    if dmn_find_client(b, cid) < 0 { return 0 }
+    let found = false
+    for i: u64 in 0..8 {
+        if b.shm[i].active && b.shm[i].win_id == win_id && b.shm[i].owner_cid == cid {
+            b.shm[i].active = false
+            found = true
+        }
+    }
+    if !found { return 0 }
+    let pruned = 1u64
+    for i: u64 in 0..8 {
+        if b.waiters[i].active && b.waiters[i].win_id == win_id {
+            b.waiters[i].active = false
+            pruned += 1
+        }
+    }
+    pruned
+}
+
+// VBlank retirement: return 1 frame credit to live client ONLY if a frame is in flight!
+fn dmn_retire_credit(mut b: DaemonBroker, cid: u8) -> bool {
+    let ci = dmn_find_client(b, cid)
+    if ci < 0 { return false }
+    if b.clients[ci.to_u64()].in_flight == 0 { return false }
+    b.clients[ci.to_u64()].in_flight -= 1
+    if b.clients[ci.to_u64()].credits < 4 { b.clients[ci.to_u64()].credits += 1 }
+    true
+}
+
+fn dmn_park_waiter(mut b: DaemonBroker, cid: u8, win_id: u16, target_epoch: u32) -> u8 {
+    let ci = dmn_find_client(b, cid)
+    if ci < 0 { return DMN_ERR_DEAD }
+    if (b.clients[ci.to_u64()].perm_mask & PERM_READ) == 0 { return DMN_ERR_DENIED }
+    let slot = 8u64
+    for i: u64 in 0..8 {
+        if b.shm[i].active && b.shm[i].win_id == win_id { slot = i; break }
+    }
+    if slot == 8 { return DMN_ERR_DENIED } // reject parking on nonexistent window!
+    // Enforce per-screen isolation unless caller is physical console (screen 0).
+    let owner_ci = dmn_find_client(b, b.shm[slot].owner_cid)
+    if owner_ci < 0 { return DMN_ERR_DENIED }
+    let c_scr = b.clients[ci.to_u64()].screen_id
+    if c_scr != 0 && c_scr != b.clients[owner_ci.to_u64()].screen_id { return DMN_ERR_DENIED }
+    if b.shm[slot].epoch >= target_epoch { return DMN_OK_CODE } // already satisfied (no hang)!
+    let owned_w = 0u64
+    for i: u64 in 0..8 {
+        if b.waiters[i].active && b.waiters[i].cid == cid { owned_w += 1 }
+    }
+    if owned_w >= 4 { return DMN_ERR_FULL } // per-client waiter cap prevents global DoS!
+    for i: u64 in 0..8 {
+        if !b.waiters[i].active {
+            b.waiters[i] = WaiterEntry { active: true, cid, win_id, target_epoch }
+            return DMN_OK_CODE
+        }
+    }
+    DMN_ERR_FULL
+}
+
+// Commit a frame on owner's SHM window; returns number of parked waiters woken!
+fn dmn_commit_frame(mut b: DaemonBroker, cid: u8, win_id: u16, mut woken: u64) -> u8 {
+    woken = 0
+    let ci = dmn_find_client(b, cid)
+    if ci < 0 { return DMN_ERR_DEAD }
+    let slot = 8u64
+    for i: u64 in 0..8 {
+        if b.shm[i].active && b.shm[i].win_id == win_id { slot = i; break }
+    }
+    if slot == 8 { return DMN_ERR_DENIED }
+    if b.shm[slot].owner_cid != cid { return DMN_ERR_DENIED } // cross-client hijack denied!
+    if b.clients[ci.to_u64()].credits == 0 { return DMN_ERR_FULL }
+    b.clients[ci.to_u64()].credits -= 1
+    b.clients[ci.to_u64()].in_flight += 1
+    if b.shm[slot].epoch < 0xffffffff { b.shm[slot].epoch += 1 }
+    let ep = b.shm[slot].epoch
+    for i: u64 in 0..8 {
+        if b.waiters[i].active && b.waiters[i].win_id == win_id && ep >= b.waiters[i].target_epoch {
+            b.waiters[i].active = false
+            woken += 1
+        }
+    }
+    DMN_OK_CODE
+}
+
+fn dmn_spawn_child(mut b: DaemonBroker, child_id: u8, max_restarts: u8) -> bool {
+    for i: u64 in 0..4 {
+        if b.children[i].active && b.children[i].child_id == child_id { return false }
+    }
+    let lim = if max_restarts > 5 { 5u8 } else { max_restarts }
+    for i: u64 in 0..4 {
+        if !b.children[i].active {
+            let gen = b.next_gen
+            b.next_gen += 1
+            b.children[i] = ChildEntry { active: true, child_id, pidfd_gen: gen, restarts: 0, max_restarts: lim, tripped: false, alive: true }
+            return true
+        }
+    }
+    false
+}
+
+// Sliding-window (60,000 ms) CrashCircuitBreaker with tripped latch, fail-closed clock rollback & monotonic pidfd_gen!
+fn dmn_child_crashed_at(mut b: DaemonBroker, child_id: u8, now_ms: u64) -> bool {
+    for i: u64 in 0..4 {
+        if b.children[i].active && b.children[i].child_id == child_id {
+            if b.children[i].tripped { return false } // stay tripped until explicit dmn_reset_child!
+            // Keep crashes within last 60,000 ms (AND retain future timestamps on clock rollback!).
+            let kept: [u64; 5] = [0u64; 5]
+            let kn = 0u64
+            for k: u64 in 0..b.children[i].crash_cnt.to_u64() {
+                let ts = b.children[i].crash_ts[k]
+                if now_ms < ts || now_ms - ts < 60000 { kept[kn] = ts; kn += 1 }
+            }
+            if kn >= b.children[i].max_restarts.to_u64() {
+                b.children[i].alive = false
+                b.children[i].tripped = true
+                b.children[i].half_open = false
+                b.children[i].tripped_at_ms = now_ms
+                return false // circuit breaker tripped inside 60s window!
+            }
+            kept[kn] = now_ms
+            b.children[i].crash_ts = kept
+            b.children[i].crash_cnt = (kn + 1).to_u8()
+            if b.children[i].restarts < 0xffffffff { b.children[i].restarts += 1 }
+            b.children[i].pidfd_gen = b.next_gen
+            b.next_gen += 1
+            b.children[i].alive = true
+            return true
+        }
+    }
+    false
+}
+
+fn dmn_child_crashed(mut b: DaemonBroker, child_id: u8) -> bool {
+    dmn_child_crashed_at(mut b, child_id, 1000)
+}
+
+fn dmn_reset_child(mut b: DaemonBroker, child_id: u8) -> bool {
+    for i: u64 in 0..4 {
+        if b.children[i].active && b.children[i].child_id == child_id {
+            if !b.children[i].tripped { return false } // only reset tripped breakers!
+            b.children[i].tripped = false
+            b.children[i].half_open = false
+            b.children[i].crash_cnt = 0
+            b.children[i].alive = true
+            b.children[i].pidfd_gen = b.next_gen
+            b.next_gen += 1
+            return true
+        }
+    }
+    false
+}
+
+// Brooker (2015) capped exponential backoff with deterministic xorshift64 jitter (Marsaglia 2003).
+fn dmn_backoff_ms(attempt: u32, salt: u64) -> u64 {
+    let shift = if attempt > 6 { 6u32 } else { attempt }
+    let base = 250u64 << shift // 250, 500, 1000, 2000, 4000, 8000, 16000 ms (capped 30s)
+    let cap = if base > 30000 { 30000u64 } else { base }
+    let h = salt ^ (attempt.to_u64() + 1) ^ 0x9e3779b97f4a7c15u64
+    h = h ^ (h << 13)
+    h = h ^ (h >> 7)
+    h = h ^ (h << 17)
+    let jitter = h % (cap / 2 + 1)
+    (cap / 2) + jitter // equal-jitter backoff in [cap/2, cap]
+}
+
+// Nygard (2007) Closed -> Open -> HalfOpen cooldown probe after 60s (self-healing!).
+fn dmn_try_half_open(mut b: DaemonBroker, child_id: u8, now_ms: u64, cooldown_ms: u64) -> bool {
+    for i: u64 in 0..4 {
+        if b.children[i].active && b.children[i].child_id == child_id {
+            if !b.children[i].tripped || b.children[i].half_open { return false }
+            if now_ms < b.children[i].tripped_at_ms || now_ms - b.children[i].tripped_at_ms < cooldown_ms {
+                return false
+            }
+            b.children[i].half_open = true
+            b.children[i].alive = true
+            b.children[i].pidfd_gen = b.next_gen
+            b.next_gen += 1
+            return true
+        }
+    }
+    false
+}
+
+fn dmn_probe_succeeded(mut b: DaemonBroker, child_id: u8) -> bool {
+    for i: u64 in 0..4 {
+        if b.children[i].active && b.children[i].child_id == child_id {
+            if !b.children[i].half_open { return false }
+            b.children[i].half_open = false
+            b.children[i].tripped = false
+            b.children[i].crash_cnt = 0
+            return true
+        }
+    }
+    false
+}
+
+fn dmn_counterexample() -> u64 {
+    let b = DaemonBroker {}
+    let c1 = dmn_connect(mut b, 1, PERM_READ | PERM_WRITE)
+    let c2 = dmn_connect(mut b, 1, PERM_READ)
+    if c1 == 0 || c2 == 0 || c1 == c2 { return 1 }
+    // Unsealed SHM MUST be rejected!
+    if dmn_attach_shm(mut b, c1, 10, 640, 400, false) != DMN_ERR_UNSEALED { return 2 }
+    // Read-only client MUST NOT attach writable SHM surface!
+    if dmn_attach_shm(mut b, c2, 11, 640, 400, true) != DMN_ERR_DENIED { return 3 }
+    // Sealed SHM from authorized client succeeds!
+    if dmn_attach_shm(mut b, c1, 10, 640, 400, true) != DMN_OK_CODE { return 4 }
+    // Cross-client commit hijack MUST be rejected!
+    let w = 0u64
+    if dmn_commit_frame(mut b, c2, 10, mut w) != DMN_ERR_DENIED { return 5 }
+    // Parked waiter wakes when owner commits target epoch!
+    if dmn_park_waiter(mut b, c2, 10, 2) != DMN_OK_CODE { return 6 }
+    if dmn_commit_frame(mut b, c1, 10, mut w) != DMN_OK_CODE || w != 1 { return 7 }
+    // Disconnect auto-prunes SHM & parked waiters!
+    let _ = dmn_park_waiter(mut b, c1, 10, 99)
+    if dmn_disconnect(mut b, c1) != 2 { return 8 }
+    // Sliding-window 60s circuit breaker: 2 crashes inside 60s restart, 3rd trips; reset clears!
+    if !dmn_spawn_child(mut b, 7, 2) { return 9 }
+    let g0 = b.children[0].pidfd_gen
+    if !dmn_child_crashed_at(mut b, 7, 1000) || !dmn_child_crashed_at(mut b, 7, 2000) { return 10 }
+    if b.children[0].pidfd_gen <= g0 { return 12 } // monotonic pidfd_gen!
+    if dmn_child_crashed_at(mut b, 7, 3000) || !b.children[0].tripped { return 11 }
+    if !dmn_reset_child(mut b, 7) || b.children[0].tripped { return 13 }
+    // Crash >60s later ages out the old window and restarts cleanly!
+    if !dmn_child_crashed_at(mut b, 7, 70000) { return 14 }
+    // Credit return requires an in-flight frame (prevents spurious credit minting)!
+    let c3 = dmn_connect(mut b, 1, PERM_READ | PERM_WRITE)
+    if dmn_attach_shm(mut b, c3, 20, 320, 200, true) != DMN_OK_CODE { return 15 }
+    if dmn_retire_credit(mut b, c3) { return 16 } // nothing in flight yet!
+    if dmn_commit_frame(mut b, c3, 20, mut w) != DMN_OK_CODE { return 16 }
+    if !dmn_retire_credit(mut b, c3) { return 16 }
+    // Duplicate win_id hijack MUST be rejected!
+    if dmn_attach_shm(mut b, c3, 20, 320, 200, true) != DMN_ERR_DENIED { return 17 }
+    // Tripped child stays tripped even after 60s without reset!
+    if !dmn_spawn_child(mut b, 9, 1) { return 18 }
+    if !dmn_child_crashed_at(mut b, 9, 1000) || dmn_child_crashed_at(mut b, 9, 2000) { return 19 }
+    if dmn_child_crashed_at(mut b, 9, 90000) { return 20 }
+    // Untripped child cannot be reset!
+    if !dmn_spawn_child(mut b, 11, 2) || dmn_reset_child(mut b, 11) { return 21 }
+    // Clock rollback retains future crash timestamp (fail closed)!
+    if !dmn_child_crashed_at(mut b, 11, 5000) || !dmn_child_crashed_at(mut b, 11, 4000) { return 22 }
+    if dmn_child_crashed_at(mut b, 11, 3000) { return 23 }
+
+    // 24..26: Nygard HalfOpen recovery + Brooker equal-jitter capped backoff!
+    let bo0 = dmn_backoff_ms(0, 42)
+    let bo5 = dmn_backoff_ms(5, 42)
+    let bo9 = dmn_backoff_ms(9, 42)
+    if bo0 < 125 || bo0 > 250 || bo5 < 4000 || bo5 > 8000 || bo9 > 30000 { return 24 }
+    if dmn_try_half_open(mut b, 9, 5000, 60000) { return 25 } // before cooldown!
+    if !dmn_try_half_open(mut b, 9, 65000, 60000) { return 26 }
+    if !dmn_probe_succeeded(mut b, 9) || b.children[1].tripped { return 27 }
+    0
+}
+
+const DMN_OK: Verified = Verified(dmn_counterexample())
+
+test "daemon_core shm sealing client auth parked waiter and reincarnation" {
+    assert dmn_counterexample() == 0
+}

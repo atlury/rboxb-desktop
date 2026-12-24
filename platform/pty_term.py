@@ -1,0 +1,53 @@
+"""Real PTY Terminal adapter running rboxb coreutils through rboxb-desktop's VT500 parser."""
+from pathlib import Path
+import os, pty, select, subprocess as sp, sys, time
+
+RBOXB_BIN = Path(__file__).resolve().parents[2] / "rboxb" / "bin"
+ALLOWED = {"date", "uname", "echo", "cal", "base64", "printf", "seq", "wc"}
+
+def run_in_pty(cmd: list[str], timeout: float = 5.0) -> tuple[int, bytes]:
+    master_fd, slave_fd = pty.openpty()
+    proc = sp.Popen(cmd, stdin=slave_fd, stdout=slave_fd, stderr=slave_fd, close_fds=True)
+    os.close(slave_fd)
+    out = bytearray()
+    deadline = time.monotonic() + timeout
+    try:
+        while time.monotonic() < deadline:
+            r, _, _ = select.select([master_fd], [], [], 0.1)
+            if r:
+                try:
+                    chunk = os.read(master_fd, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                out.extend(chunk)
+            elif proc.poll() is not None:
+                break
+        rc = proc.wait(timeout=1.0)
+    finally:
+        os.close(master_fd)
+    return rc, bytes(out)
+
+def main():
+    oracle = sys.argv[1] if len(sys.argv) > 1 else None
+    cmd_name = sys.argv[2] if len(sys.argv) > 2 else "cal"
+    extra = sys.argv[3:] if len(sys.argv) > 3 else []
+    target = RBOXB_BIN / cmd_name
+    if not target.exists():
+        # Fall back to /bin/echo only if testing standalone without rboxb.
+        raise SystemExit(f"rboxb binary not found: {target}")
+    if cmd_name not in ALLOWED:
+        raise SystemExit(f"refusing unlisted command: {cmd_name}")
+    rc, raw = run_in_pty([str(target), *extra])
+    assert rc == 0 and len(raw) > 0, f"PTY {cmd_name} failed rc={rc} bytes={len(raw)}"
+    if oracle:
+        vt = sp.check_output([oracle, "vt500", raw.hex()], text=True, timeout=10).strip()
+        st, cx, cy, fg, bg = map(int, vt.split(","))
+        assert 0 <= st <= 13 and 0 <= cx < 16 and 0 <= cy < 4
+        print(f"PTY+VT500 OK: cmd=rboxb/{cmd_name} rc={rc} bytes={len(raw)} vt=({st},{cx},{cy},fg={fg},bg={bg})")
+    else:
+        sys.stdout.buffer.write(raw)
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,235 @@
+namespace rbd
+
+// Two-process live AF_UNIX PQC wire peer (rbd-wire-peer).
+// Runs as separate OS processes ("server" / "client") bound to a real kernel
+// AF_UNIX SOCK_STREAM socket on fd 0:
+//   1. ML-KEM-768 handshake (ek=1184B -> ct=1088B -> shared ss=32B)
+//   2. FIPS 204 ML-DSA-65-signed attenuated SsoToken (sig=3309B)
+//   3. "RBP2" v2 transcript-bound separate k_enc/k_mac + streaming SHAKE-256 + KMAC-style framing
+//   4. Live cross-process replay (seq=1), ciphertext tamper, and permission refusal.
+
+extern service WireFd {
+    fn read_fd(fd: i32, mut buf: [u8], len: u64) -> i64 fails { std.os.Errno } = "read"
+    fn write_fd(fd: i32, buf: [u8], len: u64) -> i64 fails { std.os.Errno } = "write"
+}
+
+fn write_exact(buf: [u8]) needs { WireFd } fails { std.os.Errno } {
+    let off = 0u64
+    while off < buf.len {
+        let rem = buf.len - off
+        let n = WireFd.write_fd(0, buf[off..], rem)?
+        if n <= 0 { fail std.os.Errno { code: 5 } }
+        off += n.to_u64()
+    }
+}
+
+fn read_exact(mut buf: [u8]) needs { WireFd } fails { std.os.Errno } {
+    let off = 0u64
+    while off < buf.len {
+        let rem = buf.len - off
+        let n = WireFd.read_fd(0, mut buf[off..], rem)?
+        if n <= 0 { fail std.os.Errno { code: 5 } }
+        off += n.to_u64()
+    }
+}
+
+fn send_frame(buf: [u8]) needs { WireFd } fails { std.os.Errno } {
+    let len_b: [u8; 4] = [0u8; 4]
+    let n = buf.len.to_u32()
+    len_b[0] = (n & 255).to_u8()
+    len_b[1] = ((n >> 8) & 255).to_u8()
+    len_b[2] = ((n >> 16) & 255).to_u8()
+    len_b[3] = ((n >> 24) & 255).to_u8()
+    write_exact(len_b)?
+    write_exact(buf)?
+}
+
+fn recv_frame(mut out: std.bytes.Bytes) needs { WireFd } fails { std.os.Errno } {
+    let len_b: [u8; 4] = [0u8; 4]
+    read_exact(mut len_b)?
+    let n = len_b[0].to_u64() | (len_b[1].to_u64() << 8) | (len_b[2].to_u64() << 16) | (len_b[3].to_u64() << 24)
+    if n > 16384 { fail std.os.Errno { code: 22 } }
+    let chunk: [u8; 256] = [0u8; 256]
+    let rem = n
+    while rem > 0 {
+        let take = if rem > 256 { 256u64 } else { rem }
+        read_exact(mut chunk[..take])?
+        out.push_bytes(chunk[..take])
+        rem -= take
+    }
+}
+
+// Payload format inside RBPQ: op(1) + path_len(1) + path(15) + sig(3309) = 3326B.
+fn build_req_payload(op: u8, path: [u8; 15], sig: [u8; 3309]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(op)
+    b.push_byte(15)
+    b.push_bytes(path)
+    b.push_bytes(sig)
+    b
+}
+
+fn make_demo_token(root_key: [u8; 32]) -> SsoToken {
+    let tok = token_issue(root_key, 7, PERM_ALL, 0xffffffff, 999999, b"/")
+    let _ = token_attenuate(mut tok, PERM_READ | PERM_WRITE, 2, 500, b"/proj")
+    tok
+}
+
+fn run_server() -> u8 needs { WireFd, std.sys.Stdio } fails { std.os.Errno } {
+    let xi: [u8; 32] = [0x33u8; 32]
+    let idp = DsaKeyPair {}
+    mldsa65_keygen(xi, mut idp)
+    let d32: [u8; 32] = [0x11u8; 32]
+    let z32: [u8; 32] = [0x22u8; 32]
+    let kkp = kem_keygen(d32, z32)
+    // 1. Send ML-KEM-768 ek (1184B) to client.
+    send_frame(kkp.ek)?
+    // 2. Receive ML-KEM-768 ciphertext ct (1088B) and decapsulate shared secret ss.
+    let ct_b = std.bytes.Bytes.new()
+    recv_frame(mut ct_b)?
+    if ct_b.len() != 1088 { return 1 }
+    let ct: [u8; 1088] = [0u8; 1088]
+    let cv = ct_b.view_of()
+    for i: u64 in 0..1088 { ct[i] = cv[i] }
+    let ss = kem_decaps(kkp.dk, ct)
+    // Derive transcript-bound separate k_enc/k_mac subkeys (H(ek || ct)) for both directions!
+    let tr_buf = std.bytes.Bytes.new()
+    tr_buf.push_bytes(kkp.ek)
+    tr_buf.push_bytes(ct)
+    let tr_h = sha3_256(tr_buf.view_of())
+    let k_cs = pqc_wire_derive_keys(ss, tr_h, 0)
+    let k_sc = pqc_wire_derive_keys(ss, tr_h, 1)
+
+    let srv = ShareServer {}
+    let tok = make_demo_token(srv.root_key)
+    let tok_digest = sso_token_digest(tok)
+    let last_seq = 0u64
+    let out_seq = 0u64
+    let checks_ok = 0u64
+
+    // Expect 4 frames: (1) valid OP_READ, (2) replay seq=1, (3) tampered seq=2, (4) denied OP_REMOVE seq=3.
+    for round: u64 in 0..4 {
+        let pkt = std.bytes.Bytes.new()
+        recv_frame(mut pkt)?
+        let plain = std.bytes.Bytes.new()
+        let code = pqc_wire_open_v2(k_cs, pkt.view_of(), last_seq, mut plain)
+        let resp: [u8; 3] = [code, 0, 0]
+        if code == PQCW_OK {
+            let pv = plain.view_of()
+            if pv.len != 3326 { return 2 }
+            let op = pv[0]
+            let path: [u8; 15] = [0u8; 15]
+            for i: u64 in 0..15 { path[i] = pv[2 + i] }
+            let sig: [u8; 3309] = [0u8; 3309]
+            for i: u64 in 0..3309 { sig[i] = pv[17 + i] }
+            if !mldsa65_verify(idp.pk, tok_digest, sig) {
+                resp[0] = 99
+            } else {
+                last_seq = rd_u64_le(pkt.view_of(), 6)
+                let sr = share_exec(mut srv, tok, 100, 1, op, path, 4096)
+                resp[1] = sr.status
+                resp[2] = sr.phase
+                checks_ok += 1
+            }
+        } else {
+            checks_ok += 1
+        }
+        out_seq += 1
+        let rpkt = pqc_wire_seal_v2(k_sc, 0, out_seq, resp)
+        send_frame(rpkt.view_of())?
+    }
+    if checks_ok != 4 { return 3 }
+    std.sys.Stdio.eprintln("rbd-wire-server mlkem768=ok rbp2_v2=ok mldsa65_verified=2 replay_rejected=ok tamper_rejected=ok perm_denied=ok")
+    0
+}
+
+fn run_client() -> u8 needs { WireFd, std.sys.Stdio } fails { std.os.Errno } {
+    // 1. Receive ML-KEM-768 ek (1184B) from server.
+    let ek_b = std.bytes.Bytes.new()
+    recv_frame(mut ek_b)?
+    if ek_b.len() != 1184 { return 10 }
+    let ek: [u8; 1184] = [0u8; 1184]
+    let ev = ek_b.view_of()
+    for i: u64 in 0..1184 { ek[i] = ev[i] }
+    let m32: [u8; 32] = [0x5au8; 32]
+    let cap = kem_encaps(ek, m32)
+    if !cap.ok { return 10 }
+    send_frame(cap.ct)?
+    // Derive identical transcript-bound separate k_enc/k_mac subkeys (H(ek || ct))!
+    let tr_buf = std.bytes.Bytes.new()
+    tr_buf.push_bytes(ek)
+    tr_buf.push_bytes(cap.ct)
+    let tr_h = sha3_256(tr_buf.view_of())
+    let k_cs = pqc_wire_derive_keys(cap.ss, tr_h, 0)
+    let k_sc = pqc_wire_derive_keys(cap.ss, tr_h, 1)
+
+    // 2. Sign attenuated SsoToken with ML-DSA-65 (IdP key).
+    let xi: [u8; 32] = [0x33u8; 32]
+    let rnd: [u8; 32] = [0x77u8; 32]
+    let idp = DsaKeyPair {}
+    mldsa65_keygen(xi, mut idp)
+    let root_key: [u8; 32] = [0x42u8; 32]
+    let tok = make_demo_token(root_key)
+    let sig: [u8; 3309] = [0u8; 3309]
+    if !mldsa65_sign(idp.sk, sso_token_digest(tok), rnd, mut sig) { return 11 }
+    let path: [u8; 15] = b"/proj/readme.md"
+
+    // Round 0: Valid OP_READ (seq=1) -> expect (PQCW_OK, AUTH_OK_CODE, PHASE_COMMITTED).
+    let req1 = build_req_payload(OP_READ, path, sig)
+    let pkt1 = pqc_wire_seal_v2(k_cs, OP_READ, 1, req1.view_of())
+    send_frame(pkt1.view_of())?
+    let r1 = recv_reply(k_sc, 0)?
+    if r1[0] != PQCW_OK || r1[1] != AUTH_OK_CODE || r1[2] != PHASE_COMMITTED { return 21 }
+
+    // Round 1: Replay exact pkt1 (seq=1) -> expect PQCW_ERR_REPLAY (3).
+    send_frame(pkt1.view_of())?
+    let r2 = recv_reply(k_sc, 1)?
+    if r2[0] != PQCW_ERR_REPLAY { return 22 }
+
+    // Round 2: Tampered pkt2 (seq=2, 1 bit flipped in ciphertext) -> expect PQCW_ERR_BAD_TAG (4).
+    let pkt2 = pqc_wire_seal_v2(k_cs, OP_READ, 2, req1.view_of())
+    let tm = pkt2.slice_mut(WIRE_HDR_LEN, WIRE_HDR_LEN + 1)
+    tm[0] = tm[0] ^ 1
+    send_frame(pkt2.view_of())?
+    let r3 = recv_reply(k_sc, 2)?
+    if r3[0] != PQCW_ERR_BAD_TAG { return 23 }
+
+    // Round 3: Valid seq=3 OP_REMOVE -> expect (PQCW_OK, AUTH_ERR_PERM, PHASE_NONE).
+    let req4 = build_req_payload(OP_REMOVE, path, sig)
+    let pkt4 = pqc_wire_seal_v2(k_cs, OP_REMOVE, 3, req4.view_of())
+    send_frame(pkt4.view_of())?
+    let r4 = recv_reply(k_sc, 3)?
+    if r4[0] != PQCW_OK || r4[1] != AUTH_ERR_PERM || r4[2] != PHASE_NONE { return 24 }
+
+    std.sys.Stdio.eprintln("rbd-wire-client roundtrip=4/4 rbp2_v2=ok mlkem768=ok mldsa65=ok")
+    0
+}
+
+fn recv_reply(k: WireKeysV2, last_seq: u64) -> [u8; 3] needs { WireFd } fails { std.os.Errno } {
+    let rp = std.bytes.Bytes.new()
+    recv_frame(mut rp)?
+    let out = std.bytes.Bytes.new()
+    let st = pqc_wire_open_v2(k, rp.view_of(), last_seq, mut out)
+    if st != PQCW_OK || out.len() != 3 { fail std.os.Errno { code: 74 } }
+    let ov = out.view_of()
+    [ov[0], ov[1], ov[2]]
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.os.Libc } {
+    let args = std.os.args_bytes()
+    if args.len() < 1 {
+        std.sys.Stdio.eprintln("usage: rbd-wire-peer server|client")
+        return 2
+    }
+    let is_server = std.bytes.eq(args[0].view_of(), b"server")
+    try {
+        provide { WireFd } {
+            if is_server { run_server()? } else { run_client()? }
+        }
+    } catch {
+        std.os.Errno { code } => {
+            std.sys.Stdio.eprintln("rbd-wire-peer errno=$code")
+            1
+        },
+    }
+}

@@ -1,0 +1,404 @@
+namespace rbd
+
+// Integer Q8 non-recursive Wang (1985) quadratic Bezier flattening +
+// Levien (2015) / sparse signed-area coverage rasterizer (pattern D11).
+// Zero floats, zero heap allocation, bounded step count in [1, 64].
+
+const VEC_DIM: u64 = 16
+const VEC_CELLS: u64 = 256
+
+@derive(Copy)
+struct VecCanvas {
+    area_q16: [i32; 256] = [0i32; 256],
+}
+
+fn vec_add_edge(mut c: VecCanvas, x0_q8: i32, y0_q8: i32, x1_q8: i32, y1_q8: i32) {
+    if y0_q8 == y1_q8 { return }
+    let ax = x0_q8
+    let ay = y0_q8
+    let bx = x1_q8
+    let by = y1_q8
+    let dir = 1i32
+    if ay > by {
+        ax = x1_q8; ay = y1_q8
+        bx = x0_q8; by = y0_q8
+        dir = -1
+    }
+    let y_start = (if ay < 0 { 0 } else { ay >> 8 }).to_i64()
+    let y_end = (if by > (VEC_DIM.to_i32() << 8) { VEC_DIM.to_i32() } else { (by + 255) >> 8 }).to_i64()
+    let dy_total = by - ay
+    let dx_total = bx - ax
+    for row: i64 in y_start..y_end {
+        let r0 = row.to_i32() << 8
+        let r1 = r0 + 256
+        let cy0 = if ay > r0 { ay } else { r0 }
+        let cy1 = if by < r1 { by } else { r1 }
+        if cy1 <= cy0 { continue }
+        let h_q8 = cy1 - cy0
+        // Exact multi-column analytic trapezoid walk (Levien 2015 / font-rs):
+        // preserves exact zero-loss winding across shallow diagonals crossing multiple columns!
+        let x_top = ax + ((dx_total.to_i64() * (cy0 - ay).to_i64()) / dy_total.to_i64()).to_i32()
+        let x_bot = ax + ((dx_total.to_i64() * (cy1 - ay).to_i64()) / dy_total.to_i64()).to_i32()
+        let x_min = if x_top < x_bot { x_top } else { x_bot }
+        let x_max = if x_top > x_bot { x_top } else { x_bot }
+        let c0 = x_min >> 8
+        let c1 = x_max >> 8
+        let row_base = row.to_u64() * VEC_DIM
+        if c0 == c1 || x_max == x_min {
+            let xm_q8 = (x_min + x_max) >> 1
+            let col = xm_q8 >> 8
+            let signed_h = dir * h_q8 * 256
+            if col < 0 {
+                c.area_q16[row_base] += signed_h
+            } else if col < VEC_DIM.to_i32() {
+                let frac = xm_q8 & 255
+                let base = row_base + col.to_u64()
+                c.area_q16[base] += dir * h_q8 * (256 - frac)
+                if col.to_u64() + 1 < VEC_DIM {
+                    c.area_q16[base + 1] += dir * h_q8 * frac
+                }
+            }
+        } else {
+            let x_span = (x_max - x_min).to_i64()
+            let h_rem = h_q8
+            let col = c0
+            while col <= c1 {
+                let cl = col << 8
+                let cr = cl + 256
+                let sx0 = if x_min > cl { x_min } else { cl }
+                let sx1 = if x_max < cr { x_max } else { cr }
+                let h_slab = if col == c1 { h_rem }
+                    else { ((h_q8.to_i64() * (sx1 - sx0).to_i64()) / x_span).to_i32() }
+                h_rem -= h_slab
+                if h_slab > 0 {
+                    if col < 0 {
+                        c.area_q16[row_base] += dir * h_slab * 256
+                    } else if col < VEC_DIM.to_i32() {
+                        let local_mid = ((sx0 + sx1) >> 1) - cl
+                        let base = row_base + col.to_u64()
+                        c.area_q16[base] += dir * h_slab * (256 - local_mid)
+                        if col.to_u64() + 1 < VEC_DIM {
+                            c.area_q16[base + 1] += dir * h_slab * local_mid
+                        }
+                    }
+                }
+                col += 1
+            }
+        }
+    }
+}
+
+// Non-recursive Wang-bounded cubic Bezier flattening in pure integer Q8 (unlocks CFF/OTF glyphs!).
+// Reuses wang_cubic_steps_q8 from font.blood.
+fn vec_add_cubic(mut c: VecCanvas, x0: i32, y0: i32, x1: i32, y1: i32, x2: i32, y2: i32, x3: i32, y3: i32) {
+    let steps = wang_cubic_steps_q8(x0, y0, x1, y1, x2, y2, x3, y3)
+    let px = x0
+    let py = y0
+    let s_i64 = steps.to_i64()
+    let denom = s_i64 * s_i64 * s_i64
+    for i: u64 in 1..(steps + 1) {
+        let t = i.to_i64()
+        let omt = s_i64 - t
+        let w0 = omt * omt * omt
+        let w1 = 3 * omt * omt * t
+        let w2 = 3 * omt * t * t
+        let w3 = t * t * t
+        let nx = ((w0 * x0.to_i64() + w1 * x1.to_i64() + w2 * x2.to_i64() + w3 * x3.to_i64()) / denom).to_i32()
+        let ny = ((w0 * y0.to_i64() + w1 * y1.to_i64() + w2 * y2.to_i64() + w3 * y3.to_i64()) / denom).to_i32()
+        vec_add_edge(mut c, px, py, nx, ny)
+        px = nx
+        py = ny
+    }
+}
+
+// Non-recursive Wang-bounded quadratic Bezier edge flattening in pure integer Q8.
+fn vec_add_quad(mut c: VecCanvas, x0: i32, y0: i32, x1: i32, y1: i32, x2: i32, y2: i32) {
+    let steps = wang_quad_steps_q8(x0, y0, x1, y1, x2, y2)
+    let px = x0
+    let py = y0
+    let s_i64 = steps.to_i64()
+    let denom = s_i64 * s_i64
+    for i: u64 in 1..(steps + 1) {
+        let t = i.to_i64()
+        let omt = s_i64 - t
+        let w0 = omt * omt
+        let w1 = 2 * omt * t
+        let w2 = t * t
+        let nx = ((w0 * x0.to_i64() + w1 * x1.to_i64() + w2 * x2.to_i64()) / denom).to_i32()
+        let ny = ((w0 * y0.to_i64() + w1 * y1.to_i64() + w2 * y2.to_i64()) / denom).to_i32()
+        vec_add_edge(mut c, px, py, nx, ny)
+        px = nx
+        py = ny
+    }
+}
+
+// Prefix-sum signed area deltas into unsigned 0..=255 pixel alpha coverage.
+fn vec_resolve(c: VecCanvas) -> [u8; 256] {
+    let out: [u8; 256] = [0u8; 256]
+    for row: u64 in 0..VEC_DIM {
+        let acc = 0i32
+        for col: u64 in 0..VEC_DIM {
+            let idx = row * VEC_DIM + col
+            acc += c.area_q16[idx]
+            let mag = if acc < 0 { -acc } else { acc }
+            let alpha = (mag + 128) >> 8
+            out[idx] = if alpha > 255 { 255u8 } else { alpha.to_u8() }
+        }
+    }
+    out
+}
+
+// ---------- Minimal Pure-Integer TrueType (.ttf) Outline Glyph Hook ----------
+
+fn ttf_u16_be(bs: [u8], off: u64) -> u16 {
+    (bs[off].to_u16() << 8) | bs[off + 1].to_u16()
+}
+
+fn ttf_i16_be(bs: [u8], off: u64) -> i32 {
+    let v = ttf_u16_be(bs, off).to_i32()
+    if v >= 32768 { v - 65536 } else { v }
+}
+
+fn ttf_u32_be(bs: [u8], off: u64) -> u64 {
+    (bs[off].to_u64() << 24) | (bs[off + 1].to_u64() << 16)
+        | (bs[off + 2].to_u64() << 8) | bs[off + 3].to_u64()
+}
+
+@derive(Copy)
+struct TtfTable { found: bool = false, offset: u64 = 0, length: u64 = 0 }
+
+// Bounds-checked SFNT table directory lookup (e.g. tag = b"glyf", b"loca", b"head").
+fn ttf_find_table(font: [u8], tag: [u8; 4]) -> TtfTable {
+    if font.len < 12 { return TtfTable {} }
+    let num_tables = ttf_u16_be(font, 4).to_u64()
+    if num_tables > 64 || 12 + num_tables * 16 > font.len { return TtfTable {} }
+    for i: u64 in 0..num_tables {
+        let rec = 12 + i * 16
+        if font[rec] == tag[0] && font[rec + 1] == tag[1]
+            && font[rec + 2] == tag[2] && font[rec + 3] == tag[3] {
+            let off = ttf_u32_be(font, rec + 8)
+            let len = ttf_u32_be(font, rec + 12)
+            if off <= font.len && len <= font.len - off {
+                return TtfTable { found: true, offset: off, length: len }
+            }
+            return TtfTable {}
+        }
+    }
+    TtfTable {}
+}
+
+// Rasterize a simple TrueType 'glyf' outline (numberOfContours > 0) into 16x16 Q8 VecCanvas.
+// Supports repeat flags, short/long delta coords, and implied on-curve quadratic midpoints!
+fn ttf_raster_simple_glyph(glyf: [u8], units_per_em: i32, mut c: VecCanvas) -> bool {
+    if glyf.len < 12 || units_per_em <= 0 { return false }
+    let n_contours_i = ttf_i16_be(glyf, 0)
+    if n_contours_i <= 0 || n_contours_i > 16 { return false }
+    let n_contours = n_contours_i.to_u64()
+    let pos = 10u64
+    if pos + n_contours * 2 + 2 > glyf.len { return false }
+    let end_pts: [u64; 16] = [0u64; 16]
+    for k: u64 in 0..n_contours {
+        let ep = ttf_u16_be(glyf, pos + k * 2).to_u64()
+        if k > 0 && ep <= end_pts[k - 1] { return false }
+        end_pts[k] = ep
+    }
+    let n_pts = end_pts[n_contours - 1] + 1
+    if n_pts > 64 { return false }
+    pos += n_contours * 2
+    let ins_len = ttf_u16_be(glyf, pos).to_u64()
+    pos += 2
+    if pos + ins_len > glyf.len { return false }
+    pos += ins_len
+
+    let flags: [u8; 64] = [0u8; 64]
+    let fi = 0u64
+    while fi < n_pts {
+        if pos >= glyf.len { return false }
+        let fl = glyf[pos]; pos += 1
+        flags[fi] = fl; fi += 1
+        if (fl & 0x08) != 0 {
+            if pos >= glyf.len { return false }
+            let rep = glyf[pos].to_u64(); pos += 1
+            for _: u64 in 0..rep {
+                if fi >= n_pts { return false }
+                flags[fi] = fl; fi += 1
+            }
+        }
+    }
+    let xs: [i32; 64] = [0i32; 64]
+    let ys: [i32; 64] = [0i32; 64]
+    let cur_x = 0i32
+    for i: u64 in 0..n_pts {
+        let fl = flags[i]
+        let dx = 0i32
+        if (fl & 0x02) != 0 {
+            if pos >= glyf.len { return false }
+            let b = glyf[pos].to_i32(); pos += 1
+            dx = if (fl & 0x10) != 0 { b } else { -b }
+        } else if (fl & 0x10) == 0 {
+            if pos + 1 >= glyf.len { return false }
+            dx = ttf_i16_be(glyf, pos); pos += 2
+        }
+        cur_x += dx
+        xs[i] = cur_x
+    }
+    let cur_y = 0i32
+    for i: u64 in 0..n_pts {
+        let fl = flags[i]
+        let dy = 0i32
+        if (fl & 0x04) != 0 {
+            if pos >= glyf.len { return false }
+            let b = glyf[pos].to_i32(); pos += 1
+            dy = if (fl & 0x20) != 0 { b } else { -b }
+        } else if (fl & 0x20) == 0 {
+            if pos + 1 >= glyf.len { return false }
+            dy = ttf_i16_be(glyf, pos); pos += 2
+        }
+        cur_y += dy
+        ys[i] = cur_y
+    }
+    // Scale [0, units_per_em] into [1..15] px Q8 with Y flipped (TTF Y-up -> screen Y-down).
+    let span = 14i32 << 8
+    let pad = 1i32 << 8
+    let sx: [i32; 64] = [0i32; 64]
+    let sy: [i32; 64] = [0i32; 64]
+    for i: u64 in 0..n_pts {
+        sx[i] = pad + ((xs[i].to_i64() * span.to_i64()) / units_per_em.to_i64()).to_i32()
+        sy[i] = pad + span - ((ys[i].to_i64() * span.to_i64()) / units_per_em.to_i64()).to_i32()
+    }
+    let start = 0u64
+    for k: u64 in 0..n_contours {
+        let end_i = end_pts[k]
+        let cnt = end_i - start + 1
+        if cnt < 2 { start = end_i + 1; continue }
+        // Start from first point (or midpoint of last & first if first is off-curve).
+        let first_on = (flags[start] & 1) != 0
+        let last_on = (flags[end_i] & 1) != 0
+        let cx = if first_on { sx[start] } else if last_on { sx[end_i] } else { (sx[end_i] + sx[start]) >> 1 }
+        let cy = if first_on { sy[start] } else if last_on { sy[end_i] } else { (sy[end_i] + sy[start]) >> 1 }
+        let step_i = if first_on { 1u64 } else { 0u64 }
+        while step_i < cnt {
+            let idx = start + step_i
+            let on = (flags[idx] & 1) != 0
+            if on {
+                vec_add_edge(mut c, cx, cy, sx[idx], sy[idx])
+                cx = sx[idx]; cy = sy[idx]
+                step_i += 1
+            } else {
+                let nxt = if step_i + 1 < cnt { start + step_i + 1 } else { start }
+                let nxt_on = (flags[nxt] & 1) != 0
+                let ex = if nxt_on { sx[nxt] } else { (sx[idx] + sx[nxt]) >> 1 }
+                let ey = if nxt_on { sy[nxt] } else { (sy[idx] + sy[nxt]) >> 1 }
+                vec_add_quad(mut c, cx, cy, sx[idx], sy[idx], ex, ey)
+                cx = ex; cy = ey
+                step_i += if nxt_on { 2 } else { 1 }
+            }
+        }
+        // Close contour cleanly back to contour origin.
+        let orig_x = if first_on { sx[start] } else if last_on { sx[end_i] } else { (sx[end_i] + sx[start]) >> 1 }
+        let orig_y = if first_on { sy[start] } else if last_on { sy[end_i] } else { (sy[end_i] + sy[start]) >> 1 }
+        if cx != orig_x || cy != orig_y { vec_add_edge(mut c, cx, cy, orig_x, orig_y) }
+        start = end_i + 1
+    }
+    true
+}
+
+fn vector_counterexample() -> u64 {
+    // 1..10: Closed 8x8 square fills interior with 255 and leaves exterior at 0.
+    let sq = VecCanvas {}
+    let lo = 4i32 << 8
+    let hi = 12i32 << 8
+    vec_add_edge(mut sq, lo, lo, hi, lo)
+    vec_add_edge(mut sq, hi, lo, hi, hi)
+    vec_add_edge(mut sq, hi, hi, lo, hi)
+    vec_add_edge(mut sq, lo, hi, lo, lo)
+    let alpha = vec_resolve(sq)
+    if alpha[0] != 0 || alpha[15 * VEC_DIM + 15] != 0 { return 1 }
+    if alpha[8 * VEC_DIM + 8] != 255 { return 2 }
+    // Every row sum inside [4,12) should be ~8*255 (exact full interior).
+    let inside = 0u64
+    for row: u64 in 4..12 {
+        for col: u64 in 4..12 {
+            if alpha[row * VEC_DIM + col] == 255 { inside += 1 }
+        }
+    }
+    if inside != 64 { return 3 }
+    // 20..30: Curved closed Bezier badge produces smooth anti-aliased interior (>0) & empty corners.
+    let badge = VecCanvas {}
+    let m = 8i32 << 8
+    let a = 2i32 << 8
+    let b = 14i32 << 8
+    vec_add_quad(mut badge, m, a, b, a, b, m)
+    vec_add_quad(mut badge, b, m, b, b, m, b)
+    vec_add_quad(mut badge, m, b, a, b, a, m)
+    vec_add_quad(mut badge, a, m, a, a, m, a)
+    let ba = vec_resolve(badge)
+    if ba[0] != 0 || ba[15] != 0 || ba[240] != 0 || ba[255] != 0 { return 20 }
+    if ba[8 * VEC_DIM + 8] != 255 { return 21 }
+    // Symmetric corners of the quadratic Bezier diamond/circle badge.
+    if ba[4 * VEC_DIM + 4] != ba[4 * VEC_DIM + 11] { return 22 }
+    if ba[11 * VEC_DIM + 4] != ba[11 * VEC_DIM + 11] { return 23 }
+    // Verify at least one anti-aliased boundary pixel strictly in (0, 255).
+    let aa_count = 0u64
+    for i: u64 in 0..VEC_CELLS {
+        if ba[i] > 0 && ba[i] < 255 { aa_count += 1 }
+    }
+    if aa_count == 0 { return 24 }
+    // 40..45: TrueType simple glyph outline (1 contour, 4-point diamond w/ short delta flags).
+    // Header: nContours=1, bbox=(100,100)-(900,900), endPts=[3], insLen=0
+    // Flags: 0x33 = onCurve|xShort|yShort|xPos|yPos, etc.
+    let glyf: [u8; 26] = [
+        0, 1, 0, 100, 0, 100, 3, 132, 3, 132,
+        0, 3, 0, 0,
+        0x33, 0x23, 0x03, 0x13,
+        // dx deltas (uint8): +200, +200, -200, -200 (starting from 0 -> WAIT: use 120->250->120->0? use 100, 100, 100, 100)
+        // Better: start at (100,250) -> (250,100) -> (100,250)? Let's use clean 4-corner box (50,50)-(200,200)!
+        50, 150, 0, 150, // dx: +50, +150, 0 (same_x), -150 -> x: 50, 200, 200, 50
+        50, 0, 150, 150, // dy: +50, 0, +150, -150 -> y: 50, 50, 200, 200 (Wait flags below)
+    ]
+    // Clean box flags: (on=1)
+    // p0: (50, 50)   dx=+50 (xS|xP=0x12) dy=+50 (yS|yP=0x24) => 0x37
+    // p1: (200, 50)  dx=+150 (0x12)      dy=0   (ySame=0x20) => 0x33
+    // p2: (200, 200) dx=0    (0x10)      dy=+150 (0x24)      => 0x35
+    // p3: (50, 200)  dx=-150 (0x02)      dy=0   (0x20)      => 0x23
+    let box_glyf: [u8; 24] = [
+        0, 1, 0, 50, 0, 50, 0, 200, 0, 200,
+        0, 3, 0, 0,
+        0x37, 0x33, 0x35, 0x23,
+        50, 150, 150,
+        50, 150,
+        0, // unused pad
+    ]
+    let _ = glyf
+    let tc = VecCanvas {}
+    if !ttf_raster_simple_glyph(box_glyf[..23], 250, mut tc) { return 40 }
+    let ta = vec_resolve(tc)
+    if ta[8 * VEC_DIM + 8] != 255 { return 41 }
+    if ta[0] != 0 || ta[255] != 0 { return 42 }
+    // Truncated glyf MUST fail cleanly!
+    if ttf_raster_simple_glyph(box_glyf[..8], 250, mut tc) { return 43 }
+    // 44..45: Wang cubic Bezier flattened circle/diamond covers center & leaves corners empty!
+    let cc = VecCanvas {}
+    let cm = 8i32 << 8; let ca = 2i32 << 8; let cb = 14i32 << 8
+    vec_add_cubic(mut cc, cm, ca, 12 << 8, ca, cb, 4 << 8, cb, cm)
+    vec_add_cubic(mut cc, cb, cm, cb, 12 << 8, 12 << 8, cb, cm, cb)
+    vec_add_cubic(mut cc, cm, cb, 4 << 8, cb, ca, 12 << 8, ca, cm)
+    vec_add_cubic(mut cc, ca, cm, ca, 4 << 8, 4 << 8, ca, cm, ca)
+    let ca_out = vec_resolve(cc)
+    if ca_out[8 * VEC_DIM + 8] != 255 || ca_out[0] != 0 || ca_out[255] != 0 { return 44 }
+    // Shallow diagonal spanning 12 columns in 1 row produces smooth partial coverage in middle!
+    let diag = VecCanvas {}
+    vec_add_edge(mut diag, 0, 2 << 8, 14 << 8, 3 << 8)
+    vec_add_edge(mut diag, 14 << 8, 3 << 8, 14 << 8, 5 << 8)
+    vec_add_edge(mut diag, 14 << 8, 5 << 8, 0, 5 << 8)
+    vec_add_edge(mut diag, 0, 5 << 8, 0, 2 << 8)
+    let da = vec_resolve(diag)
+    if da[2 * VEC_DIM + 2] == 0 || da[2 * VEC_DIM + 12] == 255 { return 45 }
+    0
+}
+
+const VECTOR_OK: Verified = Verified(vector_counterexample())
+
+test "vector wang bezier sparse area rasterizer" {
+    assert vector_counterexample() == 0
+}

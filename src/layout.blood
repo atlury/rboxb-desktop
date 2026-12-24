@@ -1,0 +1,235 @@
+namespace rbd
+
+// Seam-free integer Knuth Box-and-Glue + Balinski-Young allotment + Q4 HiDPI (pattern D6).
+const MAX_ALLOT_ITEMS: u64 = 16
+
+@derive(Copy)
+struct BoxRect { x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0 }
+@derive(Copy)
+struct Insets { left: i32 = 0, top: i32 = 0, right: i32 = 0, bottom: i32 = 0 }
+@derive(Copy)
+struct Glue1D { min_px: i32 = 0, nat_px: i32 = 0, max_px: i32 = 1073741824, stretch: u32 = 0, shrink: u32 = 0 }
+
+// Exact rational Q4 / 4 scaling (4=100%, 5=125%, 6=150%, 7=175%, 8=200%), 0 floats.
+fn scale_px(q4: u8, logical: i32) -> i32 {
+    let q = if q4 >= 4 && q4 <= 8 { q4.to_i64() } else { 4i64 }
+    let num = logical.to_i64() * q
+    let rounded = if num >= 0 { (num + 2) / 4 } else { (num - 2) / 4 }
+    if rounded > 2147483647 { 2147483647 }
+    else if rounded < -2147483648 { -2147483648 }
+    else { rounded.to_i32() }
+}
+
+// Exact Euclidean division (0 <= rem < denom) for positive denom, matching Int.ediv.
+fn div_euclid_i64(num: i64, denom: i64) -> i64 {
+    let q = num / denom
+    let r = num % denom
+    if r < 0 { q - 1 } else { q }
+}
+
+// Overflow-free floor((a * b) / d) for positive d and non-negative b (total over ALL i64, incl. i64::MIN!).
+fn mul_div_euclid_i64(a: i64, b: i64, d: i64) -> i64 {
+    if a == 0 || b == 0 || d <= 0 { return 0 }
+    let neg = a < 0
+    let aa = if a == (-9223372036854775807i64 - 1i64) { 9223372036854775808u64 } else if neg { (-a).to_u64() } else { a.to_u64() }
+    let bb = b.to_u64()
+    let dd = d.to_u64()
+    // Binary peasant multiply keeping (q, r) in [0, dd): works for all |a| < d < 2^62!
+    let q = 0u64
+    let r = 0u64
+    let cur_q = aa / dd
+    let cur_r = aa % dd
+    while bb > 0 {
+        if (bb & 1) != 0 {
+            q += cur_q
+            if cur_r >= dd - r { q += 1; r = cur_r - (dd - r) } else { r += cur_r }
+        }
+        bb = bb >> 1
+        if bb > 0 {
+            cur_q = cur_q << 1
+            if cur_r >= dd - cur_r { cur_q += 1; cur_r = cur_r - (dd - cur_r) } else { cur_r = cur_r << 1 }
+        }
+    }
+    if neg { if r == 0 { -(q.to_i64()) } else { -(q.to_i64()) - 1 } } else { q.to_i64() }
+}
+
+// Balinski-Young cumulative-remainder integer allotment (1982).
+// Guarantee: sum(out[0..n]) == delta identically, |out[i]*G - delta*w[i]| < G.
+fn allot_integer(delta: i64, weights: [u32; 16], n: u64, mut out: [i64; 16]) -> bool {
+    if n > MAX_ALLOT_ITEMS { return false }
+    let total_w = 0i64
+    for i: u64 in 0..n { total_w += weights[i].to_i64(); out[i] = 0 }
+    if n == 0 || delta == 0 || total_w <= 0 { return true }
+    let q_base = delta / total_w
+    let r_base = delta % total_w
+    let cum_w = 0i64
+    let prev_q = 0i64
+    for i: u64 in 0..n {
+        cum_w += weights[i].to_i64()
+        let cur_q = q_base * cum_w + mul_div_euclid_i64(r_base, cum_w, total_w)
+        out[i] = cur_q - prev_q
+        prev_q = cur_q
+    }
+    true
+}
+
+// CSS Flexbox §9.7 / Knuth-Plass (1981) freeze-and-redistribute Glue1D solver over Balinski-Young allotment.
+// Respects per-item [min_px, max_px] bounds while distributing residual pixels with zero seam!
+fn glue_solve(items: [Glue1D; 16], n: u64, target_px: i64, mut out: [i64; 16]) -> bool {
+    if n > MAX_ALLOT_ITEMS { return false }
+    let frozen: [bool; 16] = [false; 16]
+    let base_sum = 0i64
+    for i: u64 in 0..n {
+        let nat = items[i].nat_px.to_i64()
+        let lo = items[i].min_px.to_i64()
+        let hi = items[i].max_px.to_i64()
+        let clamped = if nat < lo { lo } else if nat > hi { hi } else { nat }
+        out[i] = clamped
+        base_sum += clamped
+    }
+    let growing = target_px >= base_sum
+    for _: u64 in 0..n {
+        let cur_sum = 0i64
+        let weights: [u32; 16] = [0u32; 16]
+        let any_flex = false
+        for i: u64 in 0..n {
+            cur_sum += out[i]
+            if !frozen[i] {
+                let w = if growing { items[i].stretch } else { items[i].shrink }
+                weights[i] = w
+                if w > 0 { any_flex = true }
+            }
+        }
+        let rem = target_px - cur_sum
+        if rem == 0 || !any_flex { return true }
+        let deltas: [i64; 16] = [0i64; 16]
+        if !allot_integer(rem, weights, n, mut deltas) { return false }
+        let froze_any = false
+        for i: u64 in 0..n {
+            if frozen[i] || weights[i] == 0 { continue }
+            let next_v = out[i] + deltas[i]
+            let lo = items[i].min_px.to_i64()
+            let hi = items[i].max_px.to_i64()
+            if growing && next_v > hi {
+                out[i] = hi; frozen[i] = true; froze_any = true
+            } else if !growing && next_v < lo {
+                out[i] = lo; frozen[i] = true; froze_any = true
+            }
+        }
+        if !froze_any {
+            for i: u64 in 0..n {
+                if !frozen[i] && weights[i] > 0 { out[i] += deltas[i] }
+            }
+            return true
+        }
+    }
+    true
+}
+
+// Deskbar work-area computation (right-edge 172 px vertical bar or top/bottom row).
+fn compute_work_area(screen_w: i32, screen_h: i32, deskbar_w: i32, deskbar_h: i32, folded: bool) -> BoxRect {
+    if screen_w <= 0 || screen_h <= 0 { return BoxRect {} }
+    if folded {
+        let _ = deskbar_h
+        return BoxRect { x: 0, y: 0, w: screen_w, h: screen_h }
+    }
+    let dbw = if deskbar_w < 0 { 0 } else if deskbar_w > screen_w / 2 { screen_w / 2 } else { deskbar_w }
+    BoxRect { x: 0, y: 0, w: screen_w - dbw, h: screen_h }
+}
+
+// Idempotent window clamping into work area (i64 intermediate prevents i32 overflow).
+fn clamp_to_work_area(r: BoxRect, work: BoxRect) -> BoxRect {
+    if work.w <= 0 || work.h <= 0 { return BoxRect { x: work.x, y: work.y, w: 0, h: 0 } }
+    let w = if r.w < 0 { 0 } else if r.w > work.w { work.w } else { r.w }
+    let h = if r.h < 0 { 0 } else if r.h > work.h { work.h } else { r.h }
+    let max_x = work.x.to_i64() + work.w.to_i64() - w.to_i64()
+    let max_y = work.y.to_i64() + work.h.to_i64() - h.to_i64()
+    let rx = r.x.to_i64(); let ry = r.y.to_i64()
+    let wx = work.x.to_i64(); let wy = work.y.to_i64()
+    let x = (if rx < wx { wx } else if rx > max_x { max_x } else { rx }).to_i32()
+    let y = (if ry < wy { wy } else if ry > max_y { max_y } else { ry }).to_i32()
+    BoxRect { x, y, w, h }
+}
+
+fn box_eq(a: BoxRect, b: BoxRect) -> bool { a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h }
+
+fn abs_i64(v: i64) -> i64 { if v < 0 { -v } else { v } }
+
+fn layout_counterexample() -> u64 {
+    // 1..30: exact Euclidean remainder invariant (0 <= rem < denom, q*denom + rem == num).
+    for num: i64 in -10..10 {
+        let q = div_euclid_i64(num, 3)
+        let rem = num - q * 3
+        if rem < 0 || rem >= 3 { return 1 + (num + 10).to_u64() }
+    }
+    // 40..500: Balinski-Young zero-seam, sign & quota bound across signed deltas and weight profiles.
+    let profiles: [[u32; 16]; 4] = [
+        [1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [1, 2, 3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [5, 0, 2, 3, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    ]
+    let lens: [u64; 4] = [3, 4, 5, 7]
+    for p: u64 in 0..4 {
+        let w = profiles[p]
+        let n = lens[p]
+        let g = 0i64
+        for i: u64 in 0..n { g += w[i].to_i64() }
+        for d: i64 in -15..16 {
+            let out: [i64; 16] = [0i64; 16]
+            if !allot_integer(d, w, n, mut out) { return 40 + p * 64 + (d + 15).to_u64() }
+            let sum = 0i64
+            for i: u64 in 0..n {
+                sum += out[i]
+                if d < 0 && out[i] > 0 { return 280 + p * 64 + (d + 15).to_u64() }
+                if d > 0 && out[i] < 0 { return 280 + p * 64 + (d + 15).to_u64() }
+                // Single-item quota bound: |out[i]*G - d*w[i]| < G.
+                if abs_i64(out[i] * g - d * w[i].to_i64()) >= g { return 300 + p * 64 + (d + 15).to_u64() }
+            }
+            if sum != d { return 40 + p * 64 + (d + 15).to_u64() }
+        }
+    }
+    // 600..650: Q4 HiDPI scaling invariants (identity at 1x, double at 2x, monotone across q4).
+    for v: i32 in 0..40 {
+        if scale_px(4, v) != v { return 600 + v.to_u64() }
+        if scale_px(8, v) != v * 2 { return 650 + v.to_u64() }
+        for q: u8 in 4..8 {
+            if scale_px(q + 1, v) < scale_px(q, v) { return 700 + v.to_u64() }
+        }
+    }
+    // 800+: work-area clamping bounds + strict idempotence.
+    let work = compute_work_area(1280, 800, METRIC_DESKBAR_WIDTH, METRIC_DESKBAR_ROW_HEIGHT, false)
+    if work.w != 1108 || work.h != 800 { return 800 }
+    let cases: [BoxRect; 5] = [
+        BoxRect { x: -50, y: -20, w: 400, h: 300 },
+        BoxRect { x: 1000, y: 700, w: 500, h: 400 },
+        BoxRect { x: 100, y: 100, w: 2000, h: 1200 },
+        BoxRect { x: 20, y: 20, w: 300, h: 200 },
+        BoxRect { x: 0, y: 0, w: 0, h: 0 },
+    ]
+    for i: u64 in 0..5 {
+        let c1 = clamp_to_work_area(cases[i], work)
+        let c2 = clamp_to_work_area(c1, work)
+        if !box_eq(c1, c2) { return 810 + i }
+        if c1.x < work.x || c1.y < work.y || c1.x + c1.w > work.x + work.w || c1.y + c1.h > work.y + work.h {
+            return 820 + i
+        }
+    }
+    // 830+: Flexbox §9.7 glue_solve respects max_px freeze and redistributes remainder with zero seam!
+    let gs: [Glue1D; 16] = [Glue1D {}; 16]
+    gs[0] = Glue1D { min_px: 10, nat_px: 20, max_px: 30, stretch: 1, shrink: 1 }
+    gs[1] = Glue1D { min_px: 10, nat_px: 20, max_px: 200, stretch: 1, shrink: 1 }
+    let gout: [i64; 16] = [0i64; 16]
+    if !glue_solve(gs, 2, 100, mut gout) { return 830 }
+    if gout[0] != 30 || gout[1] != 70 { return 831 } // item 0 clamped at 30, item 1 gets exact remainder 70!
+    // Total mul_div_euclid_i64 on i64::MIN never traps!
+    let min_i = -9223372036854775807i64 - 1i64
+    if mul_div_euclid_i64(min_i, 1, 2) != -4611686018427387904i64 { return 832 }
+    0
+}
+
+const LAYOUT_OK: Verified = Verified(layout_counterexample())
+
+test "layout zero-seam and clamp invariants" {
+    assert layout_counterexample() == 0
+}

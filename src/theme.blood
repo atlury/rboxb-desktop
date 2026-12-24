@@ -1,0 +1,415 @@
+namespace rbd
+
+// Exact Olo / BeOS R5 2 px logical rhythm (pattern D4).
+const METRIC_GRID: i32 = 2
+const METRIC_SPACING: i32 = 12
+const METRIC_STACK: i32 = 10
+const METRIC_SECTION: i32 = 24
+const METRIC_TIGHT: i32 = 6
+const METRIC_DESKBAR_WIDTH: i32 = 172
+const METRIC_DESKBAR_ROW_HEIGHT: i32 = 30
+const METRIC_FRAME_WIDTH: i32 = 6
+const METRIC_TAB_HEIGHT: i32 = 22
+const METRIC_TAB_MIN_WIDTH: i32 = 96
+const METRIC_WINDOW_INSET: i32 = 16
+const METRIC_CONTROL_HEIGHT: i32 = 24
+const METRIC_MENU_BAR_HEIGHT: i32 = 26
+const METRIC_TOOLBAR_HEIGHT: i32 = 36
+const METRIC_BUTTON_MIN_WIDTH: i32 = 80
+const METRIC_LIST_ROW: i32 = 20
+
+// WCAG 2.1 contrast targets (ratio * 100) and exact luminance 0.05 offset in U24 * 10_000.
+const CONTRAST_AA_TEXT_X100: u64 = 450
+const CONTRAST_AAA_TERM_X100: u64 = 700
+const CONTRAST_UI_MARK_X100: u64 = 300
+const LUM_OFFSET_U38: u64 = 8388608000
+const LIN_ONE_U24: u32 = 16777216
+const OKLAB_ONE_Q18: i32 = 262144
+
+// Exact IEC 61966-2-1 sRGB byte (0..=255) to linear intensity scaled by 2^24.
+const SRGB_LIN_U24: [u32; 256] = [
+    0, 5092, 10185, 15277, 20369, 25462, 30554, 35646,
+    40739, 45831, 50923, 56146, 61682, 67524, 73676, 80144,
+    86931, 94043, 101483, 109255, 117364, 125813, 134607, 143749,
+    153244, 163095, 173306, 183880, 194821, 206133, 217819, 229883,
+    242327, 255157, 268373, 281981, 295983, 310382, 325182, 340386,
+    355996, 372016, 388449, 405298, 422565, 440255, 458369, 476910,
+    495881, 515286, 535127, 555406, 576126, 597291, 618902, 640963,
+    663476, 686443, 709868, 733752, 758099, 782910, 808189, 833938,
+    860159, 886854, 914027, 941680, 969814, 998433, 1027538, 1057133,
+    1087218, 1117798, 1148873, 1180447, 1212520, 1245097, 1278179, 1311767,
+    1345865, 1380475, 1415598, 1451237, 1487394, 1524071, 1561270, 1598994,
+    1637244, 1676023, 1715332, 1755173, 1795550, 1836463, 1877915, 1919907,
+    1962442, 2005522, 2049149, 2093324, 2138049, 2183328, 2229161, 2275550,
+    2322497, 2370005, 2418074, 2466708, 2515908, 2565675, 2616012, 2666920,
+    2718402, 2770458, 2823092, 2876304, 2930097, 2984472, 3039432, 3094977,
+    3151110, 3207832, 3265145, 3323052, 3381553, 3440650, 3500346, 3560641,
+    3621538, 3683038, 3745144, 3807855, 3871176, 3935106, 3999648, 4064803,
+    4130573, 4196960, 4263965, 4331589, 4399836, 4468706, 4538200, 4608321,
+    4679069, 4750448, 4822457, 4895099, 4968376, 5042288, 5116838, 5192027,
+    5267856, 5344328, 5421443, 5499204, 5577611, 5656667, 5736372, 5816729,
+    5897738, 5979402, 6061722, 6144699, 6228335, 6312631, 6397589, 6483210,
+    6569496, 6656448, 6744068, 6832357, 6921317, 7010948, 7101253, 7192233,
+    7283889, 7376223, 7469237, 7562930, 7657306, 7752366, 7848110, 7944540,
+    8041658, 8139465, 8237963, 8337152, 8437035, 8537612, 8638885, 8740855,
+    8843524, 8946893, 9050964, 9155737, 9261215, 9367397, 9474287, 9581885,
+    9690192, 9799210, 9908940, 10019383, 10130542, 10242416, 10355008, 10468318,
+    10582349, 10697100, 10812575, 10928773, 11045697, 11163346, 11281724, 11400831,
+    11520668, 11641236, 11762538, 11884573, 12007344, 12130852, 12255098, 12380082,
+    12505807, 12632274, 12759484, 12887438, 13016137, 13145583, 13275776, 13406719,
+    13538412, 13670857, 13804054, 13938006, 14072712, 14208175, 14344396, 14481375,
+    14619114, 14757615, 14896878, 15036905, 15177696, 15319253, 15461578, 15604671,
+    15748533, 15893166, 16038571, 16184750, 16331702, 16479430, 16627934, 16777216,
+]
+
+@derive(Copy)
+struct Rgba { r: u8, g: u8, b: u8, a: u8 = 255 }
+@derive(Copy)
+struct Oklab { l_q18: i32, a_q18: i32, b_q18: i32 }
+@derive(Copy)
+struct Face { top: Rgba, bottom: Rgba, border: Rgba, inner_hi: Rgba, fg: Rgba, gloss: u8 }
+
+struct Seeds {
+    desktop: u32, panel: u32, ink: u32, document: u32, control: u32,
+    highlight: u32, navigation: u32, tab: u32, on_tab: u32, tooltip: u32,
+    status: u32, unread: u32, success: u32, warning: u32, failure: u32,
+    term_fg: u32, term_bg: u32, term_cursor: u32, term_sel: u32, gloss: u8, dark: bool,
+}
+
+struct Palette {
+    desktop: Rgba, panel: Rgba, document: Rgba, control: Rgba,
+    ink: Rgba, muted_ink: Rgba, on_document: Rgba, on_control: Rgba,
+    border: Rgba, highlight: Rgba, on_highlight: Rgba,
+    selection_bg: Rgba, on_selection: Rgba,
+    tooltip_bg: Rgba, on_tooltip: Rgba,
+    status_dot: Rgba, unread_dot: Rgba,
+    success: Rgba, warning: Rgba, failure: Rgba,
+    tab_active: Face, tab_inactive: Face,
+    button_normal: Face, button_pressed: Face,
+    term_fg: Rgba, term_bg: Rgba,
+}
+
+fn rgba_rgb(hex: u32) -> Rgba {
+    Rgba { r: ((hex >> 16) & 255).to_u8(), g: ((hex >> 8) & 255).to_u8(), b: (hex & 255).to_u8(), a: 255 }
+}
+fn rgba_black() -> Rgba { Rgba { r: 0, g: 0, b: 0, a: 255 } }
+fn rgba_white() -> Rgba { Rgba { r: 255, g: 255, b: 255, a: 255 } }
+fn rgba_eq(a: Rgba, b: Rgba) -> bool { a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a }
+
+// Exact nearest-neighbor inverse IEC 61966-2-1 lookup (8-step binary search, 0 floats).
+fn linear_u24_to_srgb(v: u32) -> u8 {
+    if v == 0 { return 0 }
+    if v >= LIN_ONE_U24 { return 255 }
+    let lo = 0u64
+    let hi = 255u64
+    while lo + 1 < hi {
+        let mid = (lo + hi) >> 1
+        if SRGB_LIN_U24[mid] <= v { lo = mid } else { hi = mid }
+    }
+    let dl = v - SRGB_LIN_U24[lo]
+    let dh = SRGB_LIN_U24[hi] - v
+    if dl <= dh { lo.to_u8() } else { hi.to_u8() }
+}
+
+// ITU-R BT.709 / WCAG 2.1 exact integer relative luminance.
+fn luminance_u38(c: Rgba) -> u64 {
+    2126 * SRGB_LIN_U24[c.r.to_u64()].to_u64()
+        + 7152 * SRGB_LIN_U24[c.g.to_u64()].to_u64()
+        + 722 * SRGB_LIN_U24[c.b.to_u64()].to_u64()
+}
+
+fn contrast_ratio_x100(a: Rgba, b: Rgba) -> u64 {
+    let ya = luminance_u38(a)
+    let yb = luminance_u38(b)
+    let hi = if ya >= yb { ya } else { yb }
+    let lo = if ya >= yb { yb } else { ya }
+    ((hi + LUM_OFFSET_U38) * 100) / (lo + LUM_OFFSET_U38)
+}
+
+fn meets_contrast(a: Rgba, b: Rgba, ratio_x100: u64) -> bool {
+    let ya = luminance_u38(a)
+    let yb = luminance_u38(b)
+    let hi = if ya >= yb { ya } else { yb }
+    let lo = if ya >= yb { yb } else { ya }
+    (hi + LUM_OFFSET_U38) * 100 >= ratio_x100 * (lo + LUM_OFFSET_U38)
+}
+
+fn mix_ch(a: u8, b: u8, inv: u32, p: u32) -> u8 {
+    ((a.to_u32() * inv + b.to_u32() * p + 50) / 100).to_u8()
+}
+fn mix_srgb_pct(a: Rgba, b: Rgba, pct: u32) -> Rgba {
+    let p = if pct > 100 { 100 } else { pct }
+    let inv = 100 - p
+    Rgba { r: mix_ch(a.r, b.r, inv, p), g: mix_ch(a.g, b.g, inv, p), b: mix_ch(a.b, b.b, inv, p), a: mix_ch(a.a, b.a, inv, p) }
+}
+
+// Warren, Hacker's Delight 2nd ed. §11-3: exact floor(cbrt(x)) for all u64 (22 fixed steps).
+fn icbrt_u64(x0: u64) -> u32 {
+    let x = x0
+    let y = 0u64
+    let s = 63i32
+    while s >= 0 {
+        y = y << 1
+        let b = 3 * y * (y + 1) + 1
+        let su = s.to_u32()
+        if (x >> su) >= b {
+            x = x - (b << su)
+            y = y + 1
+        }
+        s = s - 3
+    }
+    y.to_u32()
+}
+
+fn clamp_i64(v: i64, lo: i64, hi: i64) -> i64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+// Ottosson (2020) Oklab in exact Q18 signed fixed-point (rows normalized to 2^30 / 2^18 / 0).
+fn oklab_from_rgba(c: Rgba) -> Oklab {
+    let r = SRGB_LIN_U24[c.r.to_u64()].to_u64()
+    let g = SRGB_LIN_U24[c.g.to_u64()].to_u64()
+    let b = SRGB_LIN_U24[c.b.to_u64()].to_u64()
+    let l_u54 = 442619335 * r + 575882645 * g + 55239844 * b
+    let m_u54 = 227529642 * r + 730895565 * g + 115316617 * b
+    let s_u54 = 94814050 * r + 302493306 * g + 676434468 * b
+    let lc = icbrt_u64(l_u54).to_i64()
+    let mc = icbrt_u64(m_u54).to_i64()
+    let sc = icbrt_u64(s_u54).to_i64()
+    Oklab {
+        l_q18: ((55169 * lc + 208042 * mc - 1067 * sc + 131072) >> 18).to_i32(),
+        a_q18: ((518521 * lc - 636641 * mc + 118120 * sc + 131072) >> 18).to_i32(),
+        b_q18: ((6791 * lc + 205199 * mc - 211990 * sc + 131072) >> 18).to_i32(),
+    }
+}
+
+fn cube_q18_to_u24(v: i64) -> i64 {
+    let c = if v < 0 { 0u64 } else if v > 524288 { 524288u64 } else { v.to_u64() }
+    (((c * c * c) + 536870912) >> 30).to_i64()
+}
+
+fn oklab_to_rgba(o: Oklab, alpha: u8) -> Rgba {
+    let l0 = o.l_q18.to_i64()
+    let a0 = o.a_q18.to_i64()
+    let b0 = o.b_q18.to_i64()
+    let lc = cube_q18_to_u24(l0 + ((103897 * a0 + 56572 * b0 + 131072) >> 18))
+    let mc = cube_q18_to_u24(l0 + ((-27672 * a0 - 16739 * b0 + 131072) >> 18))
+    let sc = cube_q18_to_u24(l0 + ((-23458 * a0 - 338555 * b0 + 131072) >> 18))
+    let ru = clamp_i64((1068693 * lc - 867097 * mc + 60548 * sc + 131072) >> 18, 0, 16777216).to_u32()
+    let gu = clamp_i64((-332513 * lc + 684132 * mc - 89475 * sc + 131072) >> 18, 0, 16777216).to_u32()
+    let bu = clamp_i64((-1100 * lc - 184397 * mc + 447641 * sc + 131072) >> 18, 0, 16777216).to_u32()
+    Rgba { r: linear_u24_to_srgb(ru), g: linear_u24_to_srgb(gu), b: linear_u24_to_srgb(bu), a: alpha }
+}
+
+fn mix_oklab_pct(c1: Rgba, c2: Rgba, pct: u32) -> Rgba {
+    let p = (if pct > 100 { 100 } else { pct }).to_i64()
+    let inv = 100 - p
+    let o1 = oklab_from_rgba(c1)
+    let o2 = oklab_from_rgba(c2)
+    let mixed = Oklab {
+        l_q18: ((o1.l_q18.to_i64() * inv + o2.l_q18.to_i64() * p + 50) / 100).to_i32(),
+        a_q18: ((o1.a_q18.to_i64() * inv + o2.a_q18.to_i64() * p + 50) / 100).to_i32(),
+        b_q18: ((o1.b_q18.to_i64() * inv + o2.b_q18.to_i64() * p + 50) / 100).to_i32(),
+    }
+    oklab_to_rgba(mixed, mix_ch(c1.a, c2.a, inv.to_u32(), p.to_u32()))
+}
+
+fn sample_contrast(base: Oklab, target_l: i32, keep_chroma: bool, q16: u32, alpha: u8) -> Rgba {
+    let t = q16.to_i64()
+    let inv_t = 65536 - t
+    let l = (base.l_q18.to_i64() + (((target_l - base.l_q18).to_i64() * t) >> 16)).to_i32()
+    let a = if keep_chroma { base.a_q18 } else { ((base.a_q18.to_i64() * inv_t) >> 16).to_i32() }
+    let b = if keep_chroma { base.b_q18 } else { ((base.b_q18.to_i64() * inv_t) >> 16).to_i32() }
+    oklab_to_rgba(Oklab { l_q18: l, a_q18: a, b_q18: b }, alpha)
+}
+
+// 16-step Q16 monotone bisection on Oklab lightness (pattern D3).
+fn ensure_contrast(fg: Rgba, bg: Rgba, min_ratio_x100: u64) -> Rgba {
+    if meets_contrast(fg, bg, min_ratio_x100) { return fg }
+    let white = Rgba { r: 255, g: 255, b: 255, a: fg.a }
+    let black = Rgba { r: 0, g: 0, b: 0, a: fg.a }
+    let w_ok = meets_contrast(white, bg, min_ratio_x100)
+    let b_ok = meets_contrast(black, bg, min_ratio_x100)
+    let lighten = if w_ok && b_ok { luminance_u38(fg) >= luminance_u38(bg) }
+        else if w_ok { true }
+        else if b_ok { false }
+        else {
+            return if contrast_ratio_x100(white, bg) >= contrast_ratio_x100(black, bg) { white } else { black }
+        }
+    let base = oklab_from_rgba(fg)
+    let target_l = if lighten { OKLAB_ONE_Q18 } else { 0 }
+    let keep_chroma = meets_contrast(oklab_to_rgba(Oklab { l_q18: target_l, a_q18: base.a_q18, b_q18: base.b_q18 }, fg.a), bg, min_ratio_x100)
+    let lo = 0u32
+    let hi = 65536u32
+    for _: u64 in 0..16 {
+        let mid = (lo + hi) >> 1
+        if meets_contrast(sample_contrast(base, target_l, keep_chroma, mid, fg.a), bg, min_ratio_x100) {
+            hi = mid
+        } else {
+            lo = mid
+        }
+    }
+    sample_contrast(base, target_l, keep_chroma, hi, fg.a)
+}
+
+fn ensure_elevated_over(control: Rgba, panel: Rgba) -> Rgba {
+    if luminance_u38(control) > luminance_u38(panel) { return control }
+    let ok = oklab_from_rgba(panel)
+    let lifted_l = if ok.l_q18 + 18350 > OKLAB_ONE_Q18 { OKLAB_ONE_Q18 } else { ok.l_q18 + 18350 }
+    let lifted = oklab_to_rgba(Oklab { l_q18: lifted_l, a_q18: ok.a_q18, b_q18: ok.b_q18 }, control.a)
+    if luminance_u38(lifted) > luminance_u38(panel) { lifted } else { mix_srgb_pct(panel, rgba_white(), 12) }
+}
+
+fn build_face(base: Rgba, fg_seed: Rgba, border: Rgba, gloss: u8, dark: bool, pressed: bool) -> Face {
+    let scales: [u32; 4] = [100, 75, 50, 25]
+    let top = base
+    let bottom = base
+    let fg = fg_seed
+    let eff_gloss = if pressed { 0u8 } else { gloss }
+    let ok_face = false
+    for si: u64 in 0..5 {
+        let sc = if si < 4 { scales[si] } else { 0u32 }
+        let g = if pressed { 0u32 } else { (gloss.to_u32() * sc) / 100 }
+        let t = if pressed { mix_oklab_pct(base, rgba_black(), if dark { 18 } else { 10 }) }
+            else if g == 0 { base }
+            else { let lift = (g * 14) / 140; mix_oklab_pct(base, rgba_white(), if lift < 4 { 4 } else { lift }) }
+        let b = if pressed { mix_oklab_pct(base, rgba_white(), if dark { 4 } else { 6 }) }
+            else if g == 0 { base }
+            else { let shade = (g * 10) / 140; mix_oklab_pct(base, rgba_black(), if shade < 3 { 3 } else { shade }) }
+        let gt = if pressed || g == 0 { t }
+            else { let lift2 = (g * 28) / 140; mix_oklab_pct(t, rgba_white(), if lift2 < 6 { 6 } else if lift2 > 50 { 50 } else { lift2 }) }
+        let mid = mix_oklab_pct(t, b, 50)
+        let fg0 = ensure_contrast(fg_seed, mid, CONTRAST_AA_TEXT_X100)
+        let h1 = if contrast_ratio_x100(fg0, t) <= contrast_ratio_x100(fg0, b) { t } else { b }
+        let hardest = if contrast_ratio_x100(fg0, gt) < contrast_ratio_x100(fg0, h1) { gt } else { h1 }
+        let fg1 = ensure_contrast(fg0, hardest, CONTRAST_AA_TEXT_X100)
+        let cand = if meets_contrast(fg1, t, CONTRAST_AA_TEXT_X100) && meets_contrast(fg1, b, CONTRAST_AA_TEXT_X100) && meets_contrast(fg1, gt, CONTRAST_AA_TEXT_X100) { fg1 }
+            else if contrast_ratio_x100(rgba_black(), hardest) >= contrast_ratio_x100(rgba_white(), hardest) { rgba_black() }
+            else { rgba_white() }
+        top = t; bottom = b; fg = cand; eff_gloss = g.to_u8()
+        if meets_contrast(fg, t, CONTRAST_AA_TEXT_X100) && meets_contrast(fg, b, CONTRAST_AA_TEXT_X100) && meets_contrast(fg, gt, CONTRAST_AA_TEXT_X100) {
+            ok_face = true
+            break
+        }
+    }
+    if !ok_face {
+        top = base; bottom = base; eff_gloss = 0
+        fg = if contrast_ratio_x100(rgba_black(), base) >= contrast_ratio_x100(rgba_white(), base) { rgba_black() } else { rgba_white() }
+    }
+    let inner_hi = if pressed { mix_oklab_pct(base, rgba_black(), 12) } else { mix_oklab_pct(top, rgba_white(), if dark { 14 } else { 45 }) }
+    Face { top, bottom, border, inner_hi, fg, gloss: eff_gloss }
+}
+
+// Canonical 2x2 Olo Classic & BeOS R5 seed table (0 = Classic L, 1 = Classic D, 2 = BeOS L, 3 = BeOS D).
+fn seed_at(id: u64) -> Seeds {
+    if id == 0 {
+        Seeds { desktop: 0x3b6ea5, panel: 0xdbe3ee, ink: 0x131a26, document: 0xffffff, control: 0xf3f6fb,
+            highlight: 0x1d6ae0, navigation: 0x1a62d6, tab: 0xffcb12, on_tab: 0x131a26, tooltip: 0xfff6c8,
+            status: 0x2b86f5, unread: 0xe5392e, success: 0x23883a, warning: 0x966400, failure: 0xcc2b2b,
+            term_fg: 0x131a26, term_bg: 0xffffff, term_cursor: 0x1d6ae0, term_sel: 0xc9dcf7, gloss: 110, dark: false }
+    } else if id == 1 {
+        Seeds { desktop: 0x10202a, panel: 0x182b36, ink: 0xe7edf7, document: 0x0f1e27, control: 0x24394a,
+            highlight: 0x2c6fe0, navigation: 0x6aa5ff, tab: 0xf5c000, on_tab: 0x121212, tooltip: 0x3a3825,
+            status: 0x3d86f5, unread: 0xff5a4f, success: 0x5cc46c, warning: 0xf0c040, failure: 0xff6b63,
+            term_fg: 0xe7edf7, term_bg: 0x0f1e27, term_cursor: 0x7cb4ff, term_sel: 0x24394a, gloss: 60, dark: true }
+    } else if id == 2 {
+        Seeds { desktop: 0x336698, panel: 0xd8d8d8, ink: 0x000000, document: 0xffffff, control: 0xf5f5f5,
+            highlight: 0x2f6fd6, navigation: 0x2a62c9, tab: 0xffcb00, on_tab: 0x000000, tooltip: 0xfff6cc,
+            status: 0x3d7be0, unread: 0xd93025, success: 0x1e8238, warning: 0x8f5f00, failure: 0xc5221f,
+            term_fg: 0x26292e, term_bg: 0xffffff, term_cursor: 0x2f6fdb, term_sel: 0xc9dcf7, gloss: 70, dark: false }
+    } else {
+        Seeds { desktop: 0x1b3550, panel: 0x2b2b2b, ink: 0xe0e0e0, document: 0x1c1c1c, control: 0x3a3a3a,
+            highlight: 0x3570d0, navigation: 0x6aa0ff, tab: 0xe8b400, on_tab: 0x141414, tooltip: 0x46463a,
+            status: 0x4a88ec, unread: 0xff5a4f, success: 0x5cc46c, warning: 0xf0c040, failure: 0xff6b63,
+            term_fg: 0xd9dce1, term_bg: 0x1d2025, term_cursor: 0x7cb4ff, term_sel: 0x2f405a, gloss: 40, dark: true }
+    }
+}
+
+fn build_palette(id: u64) -> Palette {
+    let s = seed_at(id)
+    let panel = rgba_rgb(s.panel)
+    let document = rgba_rgb(s.document)
+    let control = if s.dark { ensure_elevated_over(rgba_rgb(s.control), panel) } else { rgba_rgb(s.control) }
+    let ink = ensure_contrast(rgba_rgb(s.ink), panel, CONTRAST_AA_TEXT_X100)
+    let muted_ink = ensure_contrast(mix_oklab_pct(ink, panel, 35), panel, CONTRAST_AA_TEXT_X100)
+    let on_document = ensure_contrast(rgba_rgb(s.ink), document, CONTRAST_AA_TEXT_X100)
+    let on_control = ensure_contrast(rgba_rgb(s.ink), control, CONTRAST_AA_TEXT_X100)
+    let border = ensure_contrast(mix_oklab_pct(panel, ink, 38), panel, 200)
+    let highlight = rgba_rgb(s.highlight)
+    let on_highlight = ensure_contrast(rgba_white(), highlight, CONTRAST_AA_TEXT_X100)
+    let selection_bg = rgba_rgb(s.term_sel)
+    let on_selection = ensure_contrast(ink, selection_bg, CONTRAST_AA_TEXT_X100)
+    let tooltip_bg = rgba_rgb(s.tooltip)
+    let on_tooltip = ensure_contrast(ink, tooltip_bg, CONTRAST_AA_TEXT_X100)
+    let status_dot = ensure_contrast(rgba_rgb(s.status), panel, CONTRAST_UI_MARK_X100)
+    let unread_dot = ensure_contrast(rgba_rgb(s.unread), panel, CONTRAST_UI_MARK_X100)
+    let success = ensure_contrast(rgba_rgb(s.success), panel, CONTRAST_UI_MARK_X100)
+    let warning = ensure_contrast(rgba_rgb(s.warning), panel, CONTRAST_UI_MARK_X100)
+    let failure = ensure_contrast(rgba_rgb(s.failure), panel, CONTRAST_UI_MARK_X100)
+    let tab_active = build_face(rgba_rgb(s.tab), rgba_rgb(s.on_tab), border, s.gloss, s.dark, false)
+    let tab_inactive = build_face(mix_oklab_pct(panel, control, 30), ink, border, 0, s.dark, false)
+    let button_normal = build_face(control, on_control, border, s.gloss, s.dark, false)
+    let button_pressed = build_face(control, on_control, border, s.gloss, s.dark, true)
+    let term_bg = rgba_rgb(s.term_bg)
+    let term_fg = ensure_contrast(rgba_rgb(s.term_fg), term_bg, CONTRAST_AAA_TERM_X100)
+    Palette {
+        desktop: rgba_rgb(s.desktop), panel, document, control,
+        ink, muted_ink, on_document, on_control, border,
+        highlight, on_highlight, selection_bg, on_selection,
+        tooltip_bg, on_tooltip, status_dot, unread_dot,
+        success, warning, failure, tab_active, tab_inactive,
+        button_normal, button_pressed, term_fg, term_bg,
+    }
+}
+
+fn theme_counterexample() -> u64 {
+    // 1..65: Warren icbrt_u64 exact on cubes and cube-minus-one.
+    for k: u64 in 0..64 {
+        let c = k * k * k
+        if icbrt_u64(c).to_u64() != k { return 1 + k }
+        if k > 0 && icbrt_u64(c - 1).to_u64() != k - 1 { return 65 + k }
+    }
+    if icbrt_u64(1000000000000000000).to_u64() != 1000000 { return 130 }
+    // 200..456: SRGB_LIN_U24 monotonic + exact roundtrip on all 256 bytes.
+    if SRGB_LIN_U24[0] != 0 || SRGB_LIN_U24[255] != LIN_ONE_U24 { return 200 }
+    for i: u64 in 0..256 {
+        if i > 0 && SRGB_LIN_U24[i] <= SRGB_LIN_U24[i - 1] { return 201 + i }
+        if linear_u24_to_srgb(SRGB_LIN_U24[i]).to_u64() != i { return 460 + i }
+    }
+    // 720..976: neutral greys have exact Oklab a == 0 && b == 0.
+    for g: u64 in 0..256 {
+        let b = g.to_u8()
+        let o = oklab_from_rgba(Rgba { r: b, g: b, b: b, a: 255 })
+        if o.a_q18 != 0 || o.b_q18 != 0 { return 720 + g }
+    }
+    // 1000+: all 4 Classic/BeOS Light/Dark palettes meet WCAG + dark elevation invariants.
+    for id: u64 in 0..4 {
+        let p = build_palette(id)
+        let base = 1000 + id * 32
+        if !meets_contrast(p.ink, p.panel, CONTRAST_AA_TEXT_X100) { return base + 1 }
+        if !meets_contrast(p.muted_ink, p.panel, CONTRAST_AA_TEXT_X100) { return base + 2 }
+        if !meets_contrast(p.on_document, p.document, CONTRAST_AA_TEXT_X100) { return base + 3 }
+        if !meets_contrast(p.on_control, p.control, CONTRAST_AA_TEXT_X100) { return base + 4 }
+        if !meets_contrast(p.on_highlight, p.highlight, CONTRAST_AA_TEXT_X100) { return base + 5 }
+        if !meets_contrast(p.on_selection, p.selection_bg, CONTRAST_AA_TEXT_X100) { return base + 6 }
+        if !meets_contrast(p.on_tooltip, p.tooltip_bg, CONTRAST_AA_TEXT_X100) { return base + 7 }
+        if !meets_contrast(p.tab_active.fg, p.tab_active.top, CONTRAST_AA_TEXT_X100) { return base + 8 }
+        if !meets_contrast(p.tab_active.fg, p.tab_active.bottom, CONTRAST_AA_TEXT_X100) { return base + 9 }
+        if !meets_contrast(p.button_normal.fg, p.button_normal.top, CONTRAST_AA_TEXT_X100) { return base + 10 }
+        if !meets_contrast(p.button_normal.fg, p.button_normal.bottom, CONTRAST_AA_TEXT_X100) { return base + 11 }
+        if !meets_contrast(p.term_fg, p.term_bg, CONTRAST_AAA_TERM_X100) { return base + 12 }
+        if !meets_contrast(p.status_dot, p.panel, CONTRAST_UI_MARK_X100) { return base + 13 }
+        if !meets_contrast(p.unread_dot, p.panel, CONTRAST_UI_MARK_X100) { return base + 14 }
+        if !meets_contrast(p.success, p.panel, CONTRAST_UI_MARK_X100) { return base + 15 }
+        if !meets_contrast(p.warning, p.panel, CONTRAST_UI_MARK_X100) { return base + 16 }
+        if !meets_contrast(p.failure, p.panel, CONTRAST_UI_MARK_X100) { return base + 17 }
+        if seed_at(id).dark && luminance_u38(p.control) <= luminance_u38(p.panel) { return base + 18 }
+    }
+    0
+}
+
+const THEME_OK: Verified = Verified(theme_counterexample())
+
+test "theme engine invariants" {
+    assert theme_counterexample() == 0
+}

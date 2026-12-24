@@ -1,0 +1,209 @@
+namespace rbd
+
+// Pillar 2: Process isolation, permissions, Landlock/namespace policy & IPC deadlines (Gate #42 — SBOX_OK).
+// Pure float-free Blood, zero .Fs, zero FFI.
+
+const NS_NEWUSER: u32 = 0x10000000
+const NS_NEWPID: u32  = 0x20000000
+const NS_NEWNS: u32   = 0x00020000
+const NS_NEWIPC: u32  = 0x08000000
+const NS_NEWNET: u32  = 0x40000000
+const NS_ALL: u32     = 0x78020000 // NS_NEWUSER | NS_NEWPID | NS_NEWNS | NS_NEWIPC | NS_NEWNET
+
+// Linux openat2(2) RESOLVE_* flags (matches <linux/openat2.h>).
+const RESOLVE_NO_XDEV: u64       = 0x01
+const RESOLVE_NO_MAGICLINKS: u64 = 0x02
+const RESOLVE_NO_SYMLINKS: u64   = 0x04
+const RESOLVE_BENEATH: u64       = 0x08
+const RESOLVE_IN_ROOT: u64       = 0x10
+const RESOLVE_STRICT_SANDBOX: u64 = 0x0e // NO_MAGICLINKS | NO_SYMLINKS | BENEATH
+
+fn openat2_flags_safe(resolve_flags: u64) -> bool {
+    (resolve_flags & RESOLVE_STRICT_SANDBOX) == RESOLVE_STRICT_SANDBOX
+}
+
+const LL_READ: u32   = 1
+const LL_WRITE: u32  = 2
+const LL_EXEC: u32   = 4
+const LL_NET: u32    = 8
+
+const SOCK_CLASS_AGENT: u8 = 0
+const SOCK_CLASS_CONSOLE_PRIV: u8 = 1
+
+@derive(Copy)
+struct SandboxSpec {
+    tier: u8 = 0, // SANDBOX_PURE_COMPUTE..SANDBOX_SHELL_HOST
+    landlock_mask: u32 = 0,
+    ns_flags: u32 = NS_ALL,
+    mem_limit_mb: u32 = 64,
+    cpu_pct: u8 = 25,
+    max_fds: u16 = 32,
+    max_procs: u16 = 4,
+    no_new_privs: bool = true,
+}
+
+// Strict monotonic privilege containment: child may NEVER escalate beyond parent!
+fn sandbox_can_derive(parent: SandboxSpec, child: SandboxSpec) -> bool {
+    if !child.no_new_privs || child.tier > parent.tier { return false }
+    if (child.landlock_mask & parent.landlock_mask) != child.landlock_mask { return false }
+    // Child must keep at least all namespaces enforced by parent.
+    if (child.ns_flags & parent.ns_flags) != parent.ns_flags { return false }
+    if child.mem_limit_mb > parent.mem_limit_mb || child.cpu_pct > parent.cpu_pct { return false }
+    if child.max_fds > parent.max_fds || child.max_procs > parent.max_procs { return false }
+    true
+}
+
+// Separate privileged console socket (SO_PEERCRED uid-checked) from agent socket!
+fn socket_op_allowed(sock_class: u8, peer_uid: u32, console_uid: u32, op_is_privileged: bool) -> bool {
+    if op_is_privileged {
+        return sock_class == SOCK_CLASS_CONSOLE_PRIV && peer_uid == console_uid
+    }
+    true
+}
+
+// Per-request monotonic IPC deadline table (prevents stalled clients holding slots forever!).
+const MAX_DEADLINES: u64 = 8
+
+@derive(Copy)
+struct DeadlineSlot {
+    active: bool = false,
+    client_id: u8 = 0,
+    req_id: u32 = 0,
+    deadline_ns: u64 = 0,
+}
+
+@derive(Copy)
+struct DeadlineTable {
+    slots: [DeadlineSlot; 8] = [DeadlineSlot {}; 8],
+    reaped: u64 = 0,
+}
+
+fn dl_register(mut dt: DeadlineTable, client_id: u8, req_id: u32, now_ns: u64, timeout_ns: u64) -> bool {
+    if timeout_ns == 0 || timeout_ns > 60000000000 { return false } // cap 60s
+    if now_ns > 18446744073709551615u64 - timeout_ns { return false }
+    for i: u64 in 0..MAX_DEADLINES {
+        if !dt.slots[i].active {
+            dt.slots[i] = DeadlineSlot { active: true, client_id, req_id, deadline_ns: now_ns + timeout_ns }
+            return true
+        }
+    }
+    false
+}
+
+fn dl_complete(mut dt: DeadlineTable, client_id: u8, req_id: u32) -> bool {
+    for i: u64 in 0..MAX_DEADLINES {
+        if dt.slots[i].active && dt.slots[i].client_id == client_id && dt.slots[i].req_id == req_id {
+            dt.slots[i].active = false
+            return true
+        }
+    }
+    false
+}
+
+// Reap all expired deadlines (called on timerfd wakeup — zero polling!).
+fn dl_reap_expired(mut dt: DeadlineTable, now_ns: u64) -> u64 {
+    let n = 0u64
+    for i: u64 in 0..MAX_DEADLINES {
+        if dt.slots[i].active && now_ns >= dt.slots[i].deadline_ns {
+            dt.slots[i].active = false
+            dt.reaped += 1
+            n += 1
+        }
+    }
+    n
+}
+
+// ---------- Hashed Timing Wheel (Varghese & Lauck, SOSP 1987) ----------
+// O(1) insert/cancel/tick across 64 buckets (fixed tick quantum in ms).
+const TW_SLOTS: u64 = 64
+const TW_MASK: u64 = 63
+
+@derive(Copy)
+struct TwWheel {
+    counts: [u16; 64] = [0u16; 64],
+    cur_tick: u64 = 0,
+    total_active: u64 = 0,
+    total_fired: u64 = 0,
+}
+
+fn tw_schedule(mut w: TwWheel, delay_ticks: u64) -> u64 {
+    if delay_ticks == 0 || delay_ticks >= TW_SLOTS { return TW_SLOTS } // out of wheel horizon
+    let bucket = (w.cur_tick + delay_ticks) & TW_MASK
+    w.counts[bucket] += 1
+    w.total_active += 1
+    bucket
+}
+
+fn tw_cancel(mut w: TwWheel, bucket: u64) -> bool {
+    if bucket >= TW_SLOTS || w.counts[bucket] == 0 { return false }
+    w.counts[bucket] -= 1
+    w.total_active -= 1
+    true
+}
+
+// Advance wheel by 1 tick in O(1); returns number of deadlines fired at this tick.
+fn tw_advance_one(mut w: TwWheel) -> u64 {
+    w.cur_tick = (w.cur_tick + 1) & TW_MASK
+    let n = w.counts[w.cur_tick].to_u64()
+    w.counts[w.cur_tick] = 0
+    w.total_active -= n
+    w.total_fired += n
+    n
+}
+
+fn sbox_counterexample() -> u64 {
+    let parent = SandboxSpec { tier: SANDBOX_EDITOR_FS, landlock_mask: LL_READ | LL_WRITE, mem_limit_mb: 128, cpu_pct: 50, max_fds: 64, max_procs: 8 }
+    let child_ok = SandboxSpec { tier: SANDBOX_READONLY_FS, landlock_mask: LL_READ, mem_limit_mb: 64, cpu_pct: 25, max_fds: 32, max_procs: 4 }
+    if !sandbox_can_derive(parent, child_ok) { return 1 }
+
+    // Tier escalation MUST be denied!
+    let bad_tier = child_ok; bad_tier.tier = SANDBOX_SHELL_HOST
+    if sandbox_can_derive(parent, bad_tier) { return 2 }
+
+    // Dropping CLONE_NEWNET or raising memory quota MUST be denied!
+    let bad_ns = child_ok; bad_ns.ns_flags = NS_NEWUSER | NS_NEWPID
+    if sandbox_can_derive(parent, bad_ns) { return 3 }
+    let bad_mem = child_ok; bad_mem.mem_limit_mb = 256
+    if sandbox_can_derive(parent, bad_mem) { return 4 }
+
+    // Clearing no_new_privs MUST be denied!
+    let bad_nnp = child_ok; bad_nnp.no_new_privs = false
+    if sandbox_can_derive(parent, bad_nnp) { return 5 }
+
+    // Privileged console op (xy/take/give/start 0) denied on agent socket & wrong UID!
+    if socket_op_allowed(SOCK_CLASS_AGENT, 1000, 1000, true) { return 6 }
+    if socket_op_allowed(SOCK_CLASS_CONSOLE_PRIV, 1001, 1000, true) { return 7 }
+    if !socket_op_allowed(SOCK_CLASS_CONSOLE_PRIV, 1000, 1000, true) { return 8 }
+
+    // Deadline table: rejects 0 or >60s timeout, reaps stalled request cleanly, spares timely request.
+    let dt = DeadlineTable {}
+    if dl_register(mut dt, 1, 1, 1000, 0) { return 9 }
+    if !dl_register(mut dt, 1, 10, 1000, 50000000) { return 10 } // 50ms
+    if !dl_register(mut dt, 2, 20, 1000, 200000000) { return 11 } // 200ms
+    if !dl_complete(mut dt, 2, 20) { return 12 }
+    if dl_reap_expired(mut dt, 60000000) != 1 || dt.reaped != 1 { return 13 }
+
+    // openat2 strict sandbox resolve flags MUST include BENEATH | NO_SYMLINKS | NO_MAGICLINKS.
+    if !openat2_flags_safe(RESOLVE_STRICT_SANDBOX | RESOLVE_NO_XDEV) { return 14 }
+    if openat2_flags_safe(RESOLVE_BENEATH) { return 15 } // missing NO_SYMLINKS & NO_MAGICLINKS!
+
+    // Varghese & Lauck (1987) O(1) timing wheel: wraparound, cancel, and exact tick firing.
+    let tw = TwWheel {}
+    tw.cur_tick = 62
+    let b3 = tw_schedule(mut tw, 4) // wraps to bucket 2!
+    if b3 != 2 { return 16 }
+    let bc = tw_schedule(mut tw, 2) // bucket 0
+    if !tw_cancel(mut tw, bc) { return 17 }
+    if tw_advance_one(mut tw) != 0 { return 18 } // tick 63
+    if tw_advance_one(mut tw) != 0 { return 19 } // tick 0 (cancelled!)
+    if tw_advance_one(mut tw) != 0 { return 20 } // tick 1
+    if tw_advance_one(mut tw) != 1 || tw.total_active != 0 || tw.total_fired != 1 { return 21 }
+    if tw_schedule(mut tw, 64) != TW_SLOTS { return 22 } // reject >= horizon
+    0
+}
+
+const SBOX_OK: Verified = Verified(sbox_counterexample())
+
+test "sandbox_rt tier derivation peercred socket split and ipc deadlines" {
+    assert sbox_counterexample() == 0
+}

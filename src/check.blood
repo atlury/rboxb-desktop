@@ -1,0 +1,5 @@
+namespace rbd
+
+// Zero-only compile-time proof gate (pattern R1 from rboxb).
+// A nonzero case ID fails both `blood check` and `blood build`.
+type Verified = u64 where self == 0

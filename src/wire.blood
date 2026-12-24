@@ -1,0 +1,157 @@
+namespace rbd
+
+// Lamport SPSC ring with private shadow-copy (anti-TOCTOU), Kung-Morris 1-frame credit,
+// and Nitpicker Take Control (Human | Agent) mutual exclusion (pattern D10).
+
+const RING_CAP: u64 = 8
+const RING_MASK: u64 = 7
+const SLOT_BYTES: u64 = 16
+
+const CTRL_AGENT: u8 = 0
+const CTRL_HUMAN: u8 = 1
+
+const WIRE_OK_CODE: u8 = 0
+const WIRE_ERR_FULL: u8 = 1
+const WIRE_ERR_EMPTY: u8 = 2
+const WIRE_ERR_NO_CREDIT: u8 = 3
+const WIRE_ERR_HUMAN_CTRL: u8 = 4
+const WIRE_ERR_TOO_LARGE: u8 = 5
+
+@derive(Copy)
+struct RingSlot { data: [u8; 16] = [0u8; 16], len: u64 = 0, seq: u64 = 0 }
+
+@derive(Copy)
+struct SpscRing {
+    slots: [RingSlot; 8] = [RingSlot {}; 8],
+    head: u64 = 0, // producer writes here
+    tail: u64 = 0, // consumer reads here
+}
+
+// Copy caller bytes into private slot BEFORE advancing head (eliminates shared-mem TOCTOU).
+fn ring_push(mut r: SpscRing, payload: [u8; 16], len: u64, seq: u64) -> u8 {
+    if len > SLOT_BYTES { return WIRE_ERR_TOO_LARGE }
+    if r.head < r.tail || r.head - r.tail > RING_CAP { return WIRE_ERR_FULL }
+    if r.head - r.tail >= RING_CAP { return WIRE_ERR_FULL }
+    let idx = r.head & RING_MASK
+    let slot = RingSlot { len, seq }
+    for i: u64 in 0..len { slot.data[i] = payload[i] }
+    r.slots[idx] = slot
+    r.head += 1
+    WIRE_OK_CODE
+}
+
+// Consumer copies slot into its own private output before advancing tail.
+fn ring_pop(mut r: SpscRing, mut out: RingSlot) -> u8 {
+    if r.head < r.tail || r.head - r.tail > RING_CAP { return WIRE_ERR_EMPTY }
+    if r.head == r.tail { return WIRE_ERR_EMPTY }
+    let idx = r.tail & RING_MASK
+    if r.slots[idx].len > SLOT_BYTES { return WIRE_ERR_TOO_LARGE }
+    out = r.slots[idx]
+    r.tail += 1
+    WIRE_OK_CODE
+}
+
+@derive(Copy)
+struct CreditState {
+    credits: u8 = 1,
+    in_flight: bool = false,
+    controller: u8 = CTRL_HUMAN, // 0 = Agent, 1 = Human (matches rustbox-desktop crates/wire)
+    latest_epoch: u32 = 0,
+    drawn_epoch: u32 = 0,
+}
+
+fn credit_conserved(s: CreditState) -> bool {
+    let inflight = if s.in_flight { 1u8 } else { 0u8 }
+    s.credits + inflight == 1 && s.drawn_epoch <= s.latest_epoch
+}
+
+fn credit_submit(mut s: CreditState, epoch: u32, actor: u8) -> u8 {
+    if actor != CTRL_AGENT && actor != CTRL_HUMAN { return WIRE_ERR_HUMAN_CTRL }
+    if actor != CTRL_HUMAN && s.controller == CTRL_HUMAN { return WIRE_ERR_HUMAN_CTRL }
+    if s.credits == 0 || s.in_flight { return WIRE_ERR_NO_CREDIT }
+    if epoch > s.latest_epoch { s.latest_epoch = epoch }
+    s.credits -= 1
+    s.in_flight = true
+    s.drawn_epoch = s.latest_epoch
+    WIRE_OK_CODE
+}
+
+fn credit_retire(mut s: CreditState) -> bool {
+    if !s.in_flight { return false }
+    s.in_flight = false
+    s.credits += 1
+    true
+}
+
+fn credit_resize(mut s: CreditState, new_epoch: u32) {
+    if new_epoch > s.latest_epoch { s.latest_epoch = new_epoch }
+}
+
+fn credit_take_human(mut s: CreditState) { s.controller = CTRL_HUMAN }
+fn credit_give_agent(mut s: CreditState) { s.controller = CTRL_AGENT }
+
+fn wire_counterexample() -> u64 {
+    // 1..50: SPSC ring capacity, FIFO order, wrap-around, and anti-TOCTOU shadow copy.
+    let r = SpscRing {}
+    for k: u64 in 0..8 {
+        let p: [u8; 16] = [0u8; 16]
+        p[0] = (k + 10).to_u8()
+        if ring_push(mut r, p, 1, k) != WIRE_OK_CODE { return 1 + k }
+    }
+    // 9th push must fail with RING_FULL.
+    let extra: [u8; 16] = [99u8; 16]
+    if ring_push(mut r, extra, 1, 8) != WIRE_ERR_FULL { return 10 }
+    // Wrap-around 32 rounds checking strict FIFO and slot isolation.
+    let popped = RingSlot {}
+    for step: u64 in 0..32 {
+        if ring_pop(mut r, mut popped) != WIRE_OK_CODE { return 20 + step }
+        if popped.seq != step || popped.data[0] != (step + 10).to_u8() { return 60 + step }
+        let src: [u8; 16] = [0u8; 16]
+        let next_seq = step + 8
+        src[0] = (next_seq + 10).to_u8()
+        if ring_push(mut r, src, 1, next_seq) != WIRE_OK_CODE { return 100 + step }
+        // Anti-TOCTOU: mutate caller's buffer AFTER push; queued slot must keep original byte.
+        src[0] = 255
+        if r.head - r.tail != 8 { return 140 + step }
+    }
+    // Drain remaining 8 and confirm next pop returns EMPTY.
+    for k: u64 in 0..8 {
+        if ring_pop(mut r, mut popped) != WIRE_OK_CODE { return 180 + k }
+        if popped.data[0] != (k + 42).to_u8() { return 190 + k }
+    }
+    if ring_pop(mut r, mut popped) != WIRE_ERR_EMPTY { return 200 }
+    // 210+: Oversized payload rejected before mutation.
+    if ring_push(mut r, extra, 17, 99) != WIRE_ERR_TOO_LARGE || r.head != r.tail { return 210 }
+
+    // 300+: Exhaustive 1-frame credit conservation & Take Control mutual exclusion.
+    for init_ctrl: u8 in 0..2 {
+        let s = CreditState { controller: init_ctrl }
+        if !credit_conserved(s) { return 300 + init_ctrl.to_u64() }
+        // Human take blocks agent submit strictly.
+        credit_take_human(mut s)
+        if credit_submit(mut s, 1, CTRL_AGENT) != WIRE_ERR_HUMAN_CTRL { return 310 + init_ctrl.to_u64() }
+        if !credit_conserved(s) { return 312 }
+        // Human submit consumes credit; second submit rejected with NO_CREDIT.
+        if credit_submit(mut s, 1, CTRL_HUMAN) != WIRE_OK_CODE { return 315 }
+        if credit_submit(mut s, 2, CTRL_HUMAN) != WIRE_ERR_NO_CREDIT { return 316 }
+        // Burst resizes while in flight coalesce to latest epoch (5).
+        credit_resize(mut s, 3)
+        credit_resize(mut s, 5)
+        if !credit_conserved(s) || s.latest_epoch != 5 { return 320 }
+        // Double retire rejected; single retire restores credit.
+        if !credit_retire(mut s) || credit_retire(mut s) { return 322 }
+        if !credit_conserved(s) { return 323 }
+        // Release control unblocks agent and draws coalesced latest epoch 5.
+        credit_give_agent(mut s)
+        if credit_submit(mut s, 4, CTRL_AGENT) != WIRE_OK_CODE { return 330 }
+        if s.drawn_epoch != 5 || !credit_conserved(s) { return 331 }
+        if !credit_retire(mut s) || !credit_conserved(s) { return 332 }
+    }
+    0
+}
+
+const WIRE_OK: Verified = Verified(wire_counterexample())
+
+test "wire spsc credit and take-control invariants" {
+    assert wire_counterexample() == 0
+}

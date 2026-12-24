@@ -1,0 +1,17 @@
+namespace rbd
+
+// Standalone rbd-mldsa self-verification CLI (caps: [.Stdio], zero .Fs, zero classical crypto).
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let gate = AUTH_OK.to_u8() + PQC_OK.to_u8()
+    let code = mldsa_counterexample()
+    if code != 0 {
+        let eb = std.bytes.Bytes.new()
+        eb.push_str("rbd-mldsa FAIL case=")
+        eb.push_u64(code)
+        eb.push_byte(10)
+        try { std.sys.Stdio.write_out(eb.view_of())?; 1 } catch { std.sys.IoError { .. } => 1 }
+    } else {
+        let msg = "rbd-mldsa fips204_mldsa65_keygen_sign_verify=ok sso_token_bound=ok tamper_reject=ok hint_reject=ok wrong_pk_reject=ok\n"
+        try { std.sys.Stdio.write_out(msg)?; gate } catch { std.sys.IoError { .. } => 1 }
+    }
+}

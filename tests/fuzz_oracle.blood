@@ -1,0 +1,140 @@
+namespace rbd
+
+// Differential fuzzing & KAT oracle CLI (rbd-fuzz-oracle).
+// Subcommands:
+//   sha3-256 <hex>   -> prints hex digest
+//   sha3-512 <hex>   -> prints hex digest
+//   shake128 <hex>   -> prints 64B hex digest
+//   shake256 <hex>   -> prints 64B hex digest
+//   mlkem    <d_hex> <z_hex> <m_hex> -> prints ek|dk|ct|ss|ss_dec|ss_rej hex lines
+//   calc     <expr>  -> prints exact rational result
+//   vt500    <hex>   -> feeds arbitrary bytes into 14-state VT500, prints state,cx,cy,fg,bg
+//   rbpq     <hex>   -> seals, opens, fuzzes every bitflip + every truncation length!
+
+fn hex_val(b: u8) -> u8 {
+    if b >= 48 && b <= 57 { b - 48 }
+    else if b >= 97 && b <= 102 { b - 87 }
+    else if b >= 65 && b <= 70 { b - 55 }
+    else { 0 }
+}
+
+fn decode_hex(s: [u8], mut out: std.bytes.Bytes) {
+    let i = 0u64
+    while i + 1 < s.len {
+        let hi = hex_val(s[i])
+        let lo = hex_val(s[i + 1])
+        out.push_byte((hi << 4) | lo)
+        i += 2
+    }
+}
+
+fn push_hex(mut out: std.bytes.Bytes, bs: [u8]) {
+    let digits = b"0123456789abcdef"
+    for i: u64 in 0..bs.len {
+        let b = bs[i].to_u64()
+        out.push_byte(digits[b >> 4])
+        out.push_byte(digits[b & 15])
+    }
+}
+
+fn bytes_to_32(bs: [u8], mut dst: [u8; 32]) {
+    for i: u64 in 0..32 { dst[i] = if i < bs.len { bs[i] } else { 0 } }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args_bytes()
+    if args.len() < 1 { return 2 }
+    let op = args[0].view_of()
+    let in_b = std.bytes.Bytes.new()
+    if args.len() >= 2 {
+        if std.bytes.eq(op, b"calc") { in_b.push_bytes(args[1].view_of()) }
+        else { decode_hex(args[1].view_of(), mut in_b) }
+    }
+    let out = std.bytes.Bytes.new()
+    if std.bytes.eq(op, b"sha3-256") {
+        let d = sha3_256(in_b.view_of())
+        push_hex(mut out, d)
+        out.push_byte(10)
+    } else if std.bytes.eq(op, b"sha3-512") {
+        let d = sha3_512(in_b.view_of())
+        push_hex(mut out, d)
+        out.push_byte(10)
+    } else if std.bytes.eq(op, b"shake128") {
+        let d: [u8; 64] = [0u8; 64]
+        shake128_into(in_b.view_of(), mut d)
+        push_hex(mut out, d)
+        out.push_byte(10)
+    } else if std.bytes.eq(op, b"shake256") {
+        let d: [u8; 64] = [0u8; 64]
+        shake256_into(in_b.view_of(), mut d)
+        push_hex(mut out, d)
+        out.push_byte(10)
+    } else if std.bytes.eq(op, b"mlkem") {
+        let z_b = std.bytes.Bytes.new()
+        let m_b = std.bytes.Bytes.new()
+        if args.len() >= 4 {
+            decode_hex(args[2].view_of(), mut z_b)
+            decode_hex(args[3].view_of(), mut m_b)
+        }
+        let d32: [u8; 32] = [0u8; 32]
+        let z32: [u8; 32] = [0u8; 32]
+        let m32: [u8; 32] = [0u8; 32]
+        bytes_to_32(in_b.view_of(), mut d32)
+        bytes_to_32(z_b.view_of(), mut z32)
+        bytes_to_32(m_b.view_of(), mut m32)
+        let kp = kem_keygen(d32, z32)
+        let cap = kem_encaps(kp.ek, m32)
+        let ss_dec = kem_decaps(kp.dk, cap.ct)
+        let bad_ct = cap.ct
+        bad_ct[0] = bad_ct[0] ^ 1
+        let ss_rej = kem_decaps(kp.dk, bad_ct)
+        push_hex(mut out, kp.ek); out.push_byte(10)
+        push_hex(mut out, kp.dk); out.push_byte(10)
+        push_hex(mut out, cap.ct); out.push_byte(10)
+        push_hex(mut out, cap.ss); out.push_byte(10)
+        push_hex(mut out, ss_dec); out.push_byte(10)
+        push_hex(mut out, ss_rej); out.push_byte(10)
+    } else if std.bytes.eq(op, b"calc") {
+        let r = eval_expr(in_b.view_of())
+        let rf = rat_format(r)
+        out.push_bytes(rf.view_of())
+        out.push_byte(10)
+    } else if std.bytes.eq(op, b"vt500") {
+        let v = VtState {}
+        let iv = in_b.view_of()
+        for i: u64 in 0..iv.len {
+            vt_step(mut v, iv[i])
+            if v.state > 13 || v.cx >= VT_COLS || v.cy >= VT_ROWS { return 9 }
+        }
+        out.push_u64(v.state.to_u64()); out.push_byte(44)
+        out.push_u64(v.cx); out.push_byte(44)
+        out.push_u64(v.cy); out.push_byte(44)
+        out.push_u64(v.fg.to_u64()); out.push_byte(44)
+        out.push_u64(v.bg.to_u64()); out.push_byte(10)
+    } else if std.bytes.eq(op, b"rbpq") {
+        let ss: [u8; 32] = [0x99u8; 32]
+        let pkt = pqc_wire_seal(ss, 0, OP_WRITE_STAGED, 7, in_b.view_of())
+        let pv = pkt.view_of()
+        let ok_out = std.bytes.Bytes.new()
+        if pqc_wire_open(ss, 0, pv, 6, mut ok_out) != PQCW_OK { return 10 }
+        if !std.bytes.eq(ok_out.view_of(), in_b.view_of()) { return 11 }
+        // Exhaustive truncation check: EVERY length < pv.len MUST fail closed with 0 plaintext!
+        for cut: u64 in 0..pv.len {
+            let tmp = std.bytes.Bytes.new()
+            if pqc_wire_open(ss, 0, pv[..cut], 0, mut tmp) == PQCW_OK || tmp.len() != 0 { return 12 }
+        }
+        // Exhaustive single-byte corruption check: EVERY byte index MUST fail closed!
+        for pos: u64 in 0..pv.len {
+            let mut_pkt = std.bytes.Bytes.new()
+            mut_pkt.push_bytes(pv)
+            let sl = mut_pkt.slice_mut(pos, pos + 1)
+            sl[0] = sl[0] ^ 0x40
+            let tmp = std.bytes.Bytes.new()
+            if pqc_wire_open(ss, 0, mut_pkt.view_of(), 0, mut tmp) == PQCW_OK || tmp.len() != 0 { return 13 }
+        }
+        out.push_str("ok\n")
+    } else {
+        return 2
+    }
+    try { std.sys.Stdio.write_out(out.view_of())?; 0 } catch { std.sys.IoError { .. } => 1 }
+}

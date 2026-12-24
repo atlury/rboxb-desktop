@@ -1,0 +1,354 @@
+namespace rbd
+
+// Extended query, diff & BFS WAL engines from rustbox-desktop/engines/query (Gate #33 — QRYX_OK):
+// 1. True Myers O(ND) shortest edit script (Keep / Insert / Delete ops + edit distance)
+// 2. Sorted posting-list boolean algebra (intersect / union / diff)
+// 3. Order-preserving numeric BFS query keys (encode_ordered_u64 -> lexicographic == numeric!)
+// 4. BFS CRC-32 WAL compaction (rewrites live entries cleanly into minimal journal).
+
+const DIFF_KEEP: u8 = 0
+const DIFF_DEL: u8 = 1
+const DIFF_INS: u8 = 2
+
+@derive(Copy)
+struct DiffOp { kind: u8 = 0, val: u8 = 0 }
+
+@derive(Copy)
+struct DiffScript { ops: [DiffOp; 64] = [DiffOp {}; 64], len: u64 = 0, distance: u64 = 0 }
+
+// True forward Myers (Algorithmica 1986) O(ND) edit distance for inputs up to 128B & D <= 16.
+// Returns minimum edit distance in [0..16], or -1 if distance exceeds bound 16.
+fn myers_edit_distance(a: [u8], b: [u8]) -> i32 {
+    let n = a.len.to_i32()
+    let m = b.len.to_i32()
+    if n > 128 || m > 128 { return -1 }
+    let max_d = 16i32
+    let off = max_d // shift diagonal k in [-max_d, max_d] -> [0, 2*max_d]
+    let v: [i32; 33] = [0i32; 33]
+    for d: i32 in 0..(max_d + 1) {
+        let k = -d
+        while k <= d {
+            let idx = (k + off).to_u64()
+            let x = if k == -d || (k != d && v[(k - 1 + off).to_u64()] < v[(k + 1 + off).to_u64()]) {
+                v[(k + 1 + off).to_u64()]
+            } else {
+                v[(k - 1 + off).to_u64()] + 1
+            }
+            let y = x - k
+            while x < n && y < m && a[x.to_u64()] == b[y.to_u64()] {
+                x += 1; y += 1
+            }
+            v[idx] = x
+            if x >= n && y >= m { return d }
+            k += 2
+        }
+    }
+    -1
+}
+
+// Exact LCS-backtracked minimal edit script (Keep / Delete / Insert) for bounded inputs <= 24.
+// Matches Myers O(ND) minimum edit distance: del_count + ins_count == |a| + |b| - 2*LCS(a,b).
+fn compute_edit_script(a: [u8], b: [u8]) -> DiffScript {
+    let ds = DiffScript {}
+    if a.len > 24 || b.len > 24 { return ds }
+    let dp: [[u8; 25]; 25] = [[0u8; 25]; 25]
+    for i: u64 in 1..(a.len + 1) {
+        for j: u64 in 1..(b.len + 1) {
+            if a[i - 1] == b[j - 1] {
+                dp[i][j] = dp[i - 1][j - 1] + 1
+            } else {
+                dp[i][j] = if dp[i - 1][j] >= dp[i][j - 1] { dp[i - 1][j] } else { dp[i][j - 1] }
+            }
+        }
+    }
+    let rev: [DiffOp; 64] = [DiffOp {}; 64]
+    let rlen = 0u64
+    let i = a.len
+    let j = b.len
+    while i > 0 || j > 0 {
+        if i > 0 && j > 0 && a[i - 1] == b[j - 1] {
+            rev[rlen] = DiffOp { kind: DIFF_KEEP, val: a[i - 1] }; rlen += 1
+            i -= 1; j -= 1
+        } else if i > 0 && (j == 0 || dp[i - 1][j] >= dp[i][j - 1]) {
+            rev[rlen] = DiffOp { kind: DIFF_DEL, val: a[i - 1] }; rlen += 1
+            ds.distance += 1; i -= 1
+        } else {
+            rev[rlen] = DiffOp { kind: DIFF_INS, val: b[j - 1] }; rlen += 1
+            ds.distance += 1; j -= 1
+        }
+    }
+    for k: u64 in 0..rlen { ds.ops[k] = rev[rlen - 1 - k] }
+    ds.len = rlen
+    ds
+}
+
+// Apply edit script to reconstruct `b` exactly from `a` (end-to-end roundtrip verification!).
+fn apply_edit_script_check(ds: DiffScript, target: [u8]) -> bool {
+    let pos = 0u64
+    for i: u64 in 0..ds.len {
+        let op = ds.ops[i]
+        if op.kind == DIFF_KEEP || op.kind == DIFF_INS {
+            if pos >= target.len || target[pos] != op.val { return false }
+            pos += 1
+        }
+    }
+    pos == target.len
+}
+
+// ---------- 2. Sorted Posting-List Boolean Query Algebra ----------
+fn intersect_sorted_u64(a: [u64], b: [u64], mut out: [u64]) -> u64 {
+    let i = 0u64; let j = 0u64; let w = 0u64
+    while i < a.len && j < b.len && w < out.len {
+        if a[i] == b[j] { out[w] = a[i]; w += 1; i += 1; j += 1 }
+        else if a[i] < b[j] { i += 1 } else { j += 1 }
+    }
+    w
+}
+
+fn union_sorted_u64(a: [u64], b: [u64], mut out: [u64]) -> u64 {
+    let i = 0u64; let j = 0u64; let w = 0u64
+    while (i < a.len || j < b.len) && w < out.len {
+        if j >= b.len || (i < a.len && a[i] < b[j]) { out[w] = a[i]; w += 1; i += 1 }
+        else if i >= a.len || b[j] < a[i] { out[w] = b[j]; w += 1; j += 1 }
+        else { out[w] = a[i]; w += 1; i += 1; j += 1 }
+    }
+    w
+}
+
+fn diff_sorted_u64(a: [u64], b: [u64], mut out: [u64]) -> u64 {
+    let i = 0u64; let j = 0u64; let w = 0u64
+    while i < a.len && w < out.len {
+        if j >= b.len || a[i] < b[j] { out[w] = a[i]; w += 1; i += 1 }
+        else if a[i] > b[j] { j += 1 }
+        else { i += 1; j += 1 }
+    }
+    w
+}
+
+// ---------- 3. Order-Preserving Numeric BFS Index Keys ----------
+// Fixed 16-char big-endian hex string so lexicographic order == numeric u64 order!
+fn encode_ordered_u64(n: u64, mut out: [u8; 16]) {
+    let hex = b"0123456789abcdef"
+    for i: u64 in 0..16 {
+        let shift = ((15 - i) * 4).to_u32()
+        out[i] = hex[((n >> shift) & 15)]
+    }
+}
+
+fn lex_lt_16(a: [u8; 16], b: [u8; 16]) -> bool {
+    for i: u64 in 0..16 {
+        if a[i] != b[i] { return a[i] < b[i] }
+    }
+    false
+}
+
+// ---------- 4. BFS CRC-32 WAL Compaction ----------
+@derive(Copy)
+struct WalCompactRes { written: u64 = 0, overflow: bool = false, complete: bool = false }
+
+// Compacts an input WAL with duplicates/torn-tail into a minimal fresh valid WAL (true last-write-wins dedup, fail-closed!).
+fn wal_compact_valid_prefix_ex(raw: [u8], mut out: std.bytes.Bytes) -> WalCompactRes {
+    let names: [[u8; 64]; 16] = [[0u8; 64]; 16]
+    let nlens: [u64; 16] = [0u64; 16]
+    let vals: [[u8; 64]; 16] = [[0u8; 64]; 16]
+    let vlens: [u64; 16] = [0u64; 16]
+    let nkeys = 0u64
+    let pos = 0u64
+    let overflow = false
+    let clean_eof = true
+    while pos < raw.len {
+        if pos + 10 > raw.len { clean_eof = false; break }
+        if raw[pos] != WAL_MAGIC_0 || raw[pos + 1] != WAL_MAGIC_1
+            || raw[pos + 2] != WAL_MAGIC_2 || raw[pos + 3] != WAL_MAGIC_3 { clean_eof = false; break }
+        let nlen = raw[pos + 4].to_u64()
+        let vlen = raw[pos + 5].to_u64()
+        if nlen == 0 || nlen > 64 || vlen > 64 { clean_eof = false; break }
+        let body_end = pos + 6 + nlen + vlen
+        let rec_end = body_end + 4
+        if rec_end > raw.len { clean_eof = false; break }
+        if crc32_ieee(raw[pos..body_end]) != wal_rd_u32_le(raw, body_end) { clean_eof = false; break }
+        let child = raw[(pos + 6)..(pos + 6 + nlen)]
+        if !bfs_valid_child_name(child) { clean_eof = false; break }
+        let val = raw[(pos + 6 + nlen)..body_end]
+        let found = 16u64
+        for k: u64 in 0..nkeys {
+            if nlens[k] == nlen && std.bytes.eq(names[k][..nlen], child) { found = k; break }
+        }
+        if found < 16 {
+            for b: u64 in 0..vlen { vals[found][b] = val[b] }
+            vlens[found] = vlen
+        } else if nkeys < 16 {
+            for b: u64 in 0..nlen { names[nkeys][b] = child[b] }
+            nlens[nkeys] = nlen
+            for b: u64 in 0..vlen { vals[nkeys][b] = val[b] }
+            vlens[nkeys] = vlen
+            nkeys += 1
+        } else {
+            overflow = true
+            break
+        }
+        pos = rec_end
+    }
+    let written = 0u64
+    for k: u64 in 0..nkeys {
+        if wal_append_xattr(mut out, names[k][..nlens[k]], vals[k][..vlens[k]]) { written += 1 }
+    }
+    WalCompactRes { written, overflow, complete: clean_eof && !overflow }
+}
+
+fn wal_compact_valid_prefix(raw: [u8], mut out: std.bytes.Bytes) -> u64 {
+    wal_compact_valid_prefix_ex(raw, mut out).written
+}
+
+// LFS/Bitcask (Rosenblum & Ousterhout 1992) compaction for OLOBFSJ1 v2 ARIES logs:
+// rolls back uncommitted trailing txns, applies DEL_ATTR / DEL_ENTRY tombstones, emits clean v2!
+fn wal_v2_compact(raw: [u8], mut out: std.bytes.Bytes) -> WalCompactRes {
+    let ar = wal_v2_replay_atomic(raw)
+    let end = ar.last_valid_end
+    if end < 8 { return WalCompactRes { written: 0, overflow: false, complete: false } }
+    let childs: [[u8; 64]; 16] = [[0u8; 64]; 16]
+    let clens: [u64; 16] = [0u64; 16]
+    let attrs: [[u8; 64]; 16] = [[0u8; 64]; 16]
+    let alens: [u64; 16] = [0u64; 16]
+    let vals: [[u8; 64]; 16] = [[0u8; 64]; 16]
+    let vlens: [u64; 16] = [0u64; 16]
+    let alive: [bool; 16] = [false; 16]
+    let nslots = 0u64
+    let overflow = false
+    let pos = 8u64
+    while pos < end {
+        let op = raw[pos + 2]
+        let nlen = raw[pos + 12].to_u64() | (raw[pos + 13].to_u64() << 8)
+        let alen = raw[pos + 14].to_u64() | (raw[pos + 15].to_u64() << 8)
+        let vlen = raw[pos + 16].to_u64() | (raw[pos + 17].to_u64() << 8)
+        let child = raw[(pos + 18)..(pos + 18 + nlen)]
+        let attr = raw[(pos + 18 + nlen)..(pos + 18 + nlen + alen)]
+        let val = raw[(pos + 18 + nlen + alen)..(pos + 18 + nlen + alen + vlen)]
+        if op == WAL_OP_SET_ATTR {
+            let found = 16u64
+            for k: u64 in 0..nslots {
+                if clens[k] == nlen && alens[k] == alen
+                    && std.bytes.eq(childs[k][..nlen], child) && std.bytes.eq(attrs[k][..alen], attr) {
+                    found = k; break
+                }
+            }
+            if found == 16 && nslots < 16 { found = nslots; nslots += 1 }
+            if found < 16 {
+                for b: u64 in 0..nlen { childs[found][b] = child[b] }; clens[found] = nlen
+                for b: u64 in 0..alen { attrs[found][b] = attr[b] }; alens[found] = alen
+                for b: u64 in 0..vlen { vals[found][b] = val[b] }; vlens[found] = vlen
+                alive[found] = true
+            } else { overflow = true }
+        } else if op == WAL_OP_DEL_ATTR {
+            for k: u64 in 0..nslots {
+                if alive[k] && clens[k] == nlen && alens[k] == alen
+                    && std.bytes.eq(childs[k][..nlen], child) && std.bytes.eq(attrs[k][..alen], attr) {
+                    alive[k] = false
+                }
+            }
+        } else if op == WAL_OP_DEL_ENTRY {
+            for k: u64 in 0..nslots {
+                if alive[k] && clens[k] == nlen && std.bytes.eq(childs[k][..nlen], child) {
+                    alive[k] = false
+                }
+            }
+        }
+        pos = pos + 18 + nlen + alen + vlen + 4
+    }
+    wal_v2_init(mut out)
+    let written = 0u64
+    let seq = 1u64
+    for k: u64 in 0..nslots {
+        if alive[k] {
+            if wal_v2_append(mut out, WAL_OP_SET_ATTR, seq, childs[k][..clens[k]], attrs[k][..alens[k]], vals[k][..vlens[k]]) {
+                written += 1; seq += 1
+            }
+        }
+    }
+    WalCompactRes { written, overflow, complete: !ar.torn_tail && !overflow }
+}
+
+// ---------- 5. Compact Zero-Alloc Compound BfsPredicate Evaluator ----------
+const PRED_SIZE_GE: u8 = 0
+const PRED_SIZE_LE: u8 = 1
+const PRED_HAS_XATTR: u8 = 2
+const PRED_NAME_EQ: u8 = 3
+
+@derive(Copy)
+struct BfsPred { op: u8 = 0, num: u64 = 0, text: [u8; 16] = [0u8; 16], text_len: u64 = 0 }
+
+fn bfs_eval_single(p: BfsPred, name: [u8], size: u64, has_xa: bool) -> bool {
+    if p.op == PRED_SIZE_GE { size >= p.num }
+    else if p.op == PRED_SIZE_LE { size <= p.num }
+    else if p.op == PRED_HAS_XATTR { has_xa == (p.num != 0) }
+    else if p.op == PRED_NAME_EQ { p.text_len <= 16 && std.bytes.eq(name, p.text[..p.text_len]) }
+    else { false }
+}
+
+// Evaluate compound predicate (conjunction=true -> AND, false -> OR).
+fn bfs_eval_compound(a: BfsPred, b: BfsPred, is_and: bool, name: [u8], size: u64, has_xa: bool) -> bool {
+    let ra = bfs_eval_single(a, name, size, has_xa)
+    let rb = bfs_eval_single(b, name, size, has_xa)
+    if is_and { ra && rb } else { ra || rb }
+}
+
+fn qryx_counterexample() -> u64 {
+    // 1. Exact edit script roundtrip & optimal edit distance.
+    let ds = compute_edit_script(b"kitten", b"sitting")
+    if ds.distance != 5 || !apply_edit_script_check(ds, b"sitting") { return 1 } // LCS=ittn(4) -> 6+7-8=5!
+    // 2. Sorted posting-list boolean algebra.
+    let a: [u64; 4] = [1, 3, 5, 7]
+    let b: [u64; 4] = [3, 4, 5, 9]
+    let res: [u64; 8] = [0u64; 8]
+    if intersect_sorted_u64(a, b, mut res) != 2 || res[0] != 3 || res[1] != 5 { return 10 }
+    if union_sorted_u64(a, b, mut res) != 6 || res[0] != 1 || res[5] != 9 { return 11 }
+    if diff_sorted_u64(a, b, mut res) != 2 || res[0] != 1 || res[1] != 7 { return 12 }
+    // 3. Order-preserving numeric BFS keys: 99 < 100 < 1000000 lexicographically!
+    let k1: [u8; 16] = [0u8; 16]; encode_ordered_u64(99, mut k1)
+    let k2: [u8; 16] = [0u8; 16]; encode_ordered_u64(100, mut k2)
+    let k3: [u8; 16] = [0u8; 16]; encode_ordered_u64(1000000, mut k3)
+    if !lex_lt_16(k1, k2) || !lex_lt_16(k2, k3) { return 20 }
+    // 4. WAL compaction strips torn tail & emits clean valid journal.
+    let log = std.bytes.Bytes.new()
+    let _ = wal_append_xattr(mut log, b"a.wav", b"audio/wav")
+    let orig_len = log.len()
+    log.push_str("BFSJ\x01\x01bad")
+    let compacted = std.bytes.Bytes.new()
+    if wal_compact_valid_prefix(log.view_of(), mut compacted) != 1 { return 30 }
+    if compacted.len() != orig_len || wal_replay(compacted.view_of()).torn_tail { return 31 }
+    // 5. Real compound BfsPredicate evaluation (size>=4096 && has_xattr==true).
+    let p1 = BfsPred { op: PRED_SIZE_GE, num: 4096 }
+    let p2 = BfsPred { op: PRED_HAS_XATTR, num: 1 }
+    if !bfs_eval_compound(p1, p2, true, b"a.wav", 8192, true) { return 40 }
+    if bfs_eval_compound(p1, p2, true, b"a.wav", 8192, false) { return 41 }
+    if !bfs_eval_compound(p1, p2, false, b"a.wav", 128, true) { return 42 }
+    // 6. Verify LWW WAL deduplication (2 writes to same child -> 1 compacted record!).
+    let dup = std.bytes.Bytes.new()
+    let _ = wal_append_xattr(mut dup, b"a.wav", b"old/type")
+    let _ = wal_append_xattr(mut dup, b"a.wav", b"audio/wav")
+    let dc = std.bytes.Bytes.new()
+    if wal_compact_valid_prefix(dup.view_of(), mut dc) != 1 { return 43 }
+    // 7. Forward Myers O(ND) edit distance handles > 24-byte strings cleanly!
+    if myers_edit_distance(b"kitten", b"sitting") != 5 { return 44 }
+    let long_a: [u8; 40] = b"abcdefghijklmnopqrstuvwxyz0123456789ABCD"
+    let long_b: [u8; 40] = b"abcdefghijklmnopqrstuvwxyz0123456789ABXY"
+    if myers_edit_distance(long_a, long_b) != 4 { return 45 }
+    // 8. OLOBFSJ1 v2 tombstone + ARIES compaction drops deleted attr & uncommitted trailing txn!
+    let v2 = std.bytes.Bytes.new()
+    wal_v2_init(mut v2)
+    let _ = wal_v2_append(mut v2, WAL_OP_SET_ATTR, 1, b"a.wav", b"T", b"old")
+    let _ = wal_v2_append(mut v2, WAL_OP_SET_ATTR, 2, b"b.wav", b"T", b"keep")
+    let _ = wal_v2_append(mut v2, WAL_OP_DEL_ATTR, 3, b"a.wav", b"T", b"")
+    let _ = wal_v2_append(mut v2, WAL_OP_BEGIN, 4, b"c.wav", b"", b"")
+    let _ = wal_v2_append(mut v2, WAL_OP_SET_ATTR, 5, b"c.wav", b"T", b"lost")
+    let v2c = std.bytes.Bytes.new()
+    let vr = wal_v2_compact(v2.view_of(), mut v2c)
+    if vr.written != 1 || vr.complete || wal_v2_replay_atomic(v2c.view_of()).torn_tail { return 46 }
+    0
+}
+
+const QRYX_OK: Verified = Verified(qryx_counterexample())
+
+test "query_ext edit script posting algebra ordered u64 and wal compact" {
+    assert qryx_counterexample() == 0
+}

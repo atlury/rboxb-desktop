@@ -1,0 +1,37 @@
+=== Linux Kernel ===
+Linux c27009358d77 6.8.0-117-generic #117-Ubuntu SMP PREEMPT_DYNAMIC Tue May  5 19:26:24 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+blood 0.0.20 (#46d1449e, store vintage #c0ae8ad1)
+Ubuntu clang version 18.1.3 (1ubuntu1)
+=== Real Linux Header ABI Checks ===
+Linux x86_64 headers match 24 constants from src/linux_abi.blood
+=== Real Linux Kernel seccomp BPF Enforcement ===
+Linux kernel seccomp BPF verified: allow=OK(exit 0), forbidden getpid=SIGSYS(31)
+=== Build & Verify All 7 Pure Blood Linux x86_64 ELFs ===
+BUILT rbd-core (55480B)
+BUILT rbd-render (100064B)
+BUILT olo-screen (120376B)
+BUILT rbd-desk (118392B)
+BUILT rbd-auth (74656B)
+BUILT rbd-share (80352B)
+BUILT rbd-pqc (55416B)
+BUILT rbd-pqc-wire (91104B)
+=== Blood Test Suite on Linux x86_64 ===
+ok listed=0 picked=17 executed=17 passed=17 failed=0 skipped=0 refused=0
+ok listed=0 picked=4 executed=4 passed=4 failed=0 skipped=0 refused=0
+=== Runtime Suites ===
+rboxb-desktop FULL verified: theme region layout scene font raster vector wire display deskcalc vt500 query desk auth share pqc linux
+rbd-auth sha3_256=fips202_ok attenuate=ok read=allow write=deny screen0=deny expired=deny
+rbd-share read=ok sync_fail_phase=distinct remove=deny escape=deny audit_count=4
+rbd-pqc fips203_mlkem768=ntt_roundtrip+mul_comm+cbd2_ok fips204_mldsa65=ntt_roundtrip+p2r_ok
+rbd-pqc-wire mlkem768_keygen_encaps_decaps=ok fo_implicit_reject=ok rbpq_aead_seal_open=ok replay_reject=ok tamper_reject=ok
+=== Live Blood Linux Kernel Syscall Harness (memfd seal + epoll/eventfd + AF_UNIX share) ===
+rbd-linux-live memfd_seal=ok epoll_eventfd=ok af_unix_share=ok
+=== Cross-Arch Bit-Identical Golden PNG Check (macOS arm64 vs Linux x86_64) ===
+BIT-IDENTICAL classic-light       20238B sha256:03368c9f484fc872 (macOS arm64 == Linux x86_64)
+BIT-IDENTICAL classic-dark        18361B sha256:4384c61206da2b02 (macOS arm64 == Linux x86_64)
+BIT-IDENTICAL beos-light          19570B sha256:abe0c952143cbbcd (macOS arm64 == Linux x86_64)
+BIT-IDENTICAL beos-dark           18068B sha256:f2bb57e17bee090f (macOS arm64 == Linux x86_64)
+BIT-IDENTICAL classic-light-2x    55817B sha256:75acfa2f1d6b048a (macOS arm64 == Linux x86_64)
+BIT-IDENTICAL agent-screen-1      17976B sha256:5e19556fe6861d8b (macOS arm64 == Linux x86_64)
+BIT-IDENTICAL desk-suite          19820B sha256:629a904041410a6a (macOS arm64 == Linux x86_64)
+=== ALL LINUX VM CHECKS PASSED ===

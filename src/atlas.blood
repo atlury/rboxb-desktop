@@ -1,0 +1,432 @@
+namespace rbd
+
+// Two-bank Skyline glyph atlas + Robin-Hood cache + TrueType cmap/loca/head hook (pattern D11):
+// - Jylanki (2010) Skyline Bottom-Left bin packer (two banks: active + hot semi-space eviction)
+// - Celis (1986) flat Robin-Hood hash table (bounded probe distance, 0 heap pointers)
+// - Corbato (1968) clock bit for hot-bank promotion on bank rollover
+// - Bounds-checked TrueType 'head' (unitsPerEm), 'loca' (short/long), 'cmap' (format 4) loader
+//   wired directly to ttf_raster_simple_glyph() in vector.blood.
+
+const ATLAS_W: u16 = 64
+const ATLAS_H: u16 = 64
+const ATLAS_NODES: u64 = 32
+const RH_CAP: u64 = 32 // power of two
+
+@derive(Copy)
+struct SkyNode { x: u16 = 0, y: u16 = 0, w: u16 = 0 }
+
+// Jylänki (2010) §4.2.1 Waste Map: reclaims holes left under raised skyline spans.
+@derive(Copy)
+struct WasteRect { active: bool = false, x: u16 = 0, y: u16 = 0, w: u16 = 0, h: u16 = 0 }
+
+@derive(Copy)
+struct SkyBank {
+    nodes: [SkyNode; 32] = [SkyNode {}; 32],
+    node_len: u64 = 0,
+    waste: [WasteRect; 8] = [WasteRect {}; 8],
+    used_area: u64 = 0,
+}
+
+@derive(Copy)
+struct GlyphLoc { found: bool = false, bank: u8 = 0, x: u16 = 0, y: u16 = 0, w: u16 = 0, h: u16 = 0 }
+
+@derive(Copy)
+struct RhSlot {
+    key: u32 = 0,       // codepoint | (size << 21)
+    occupied: bool = false,
+    ref_bit: bool = false, // Corbato (1968) clock reference bit
+    bank: u8 = 0,
+    x: u16 = 0,
+    y: u16 = 0,
+    w: u16 = 0,
+    h: u16 = 0,
+    psl: u8 = 0,        // Celis probe sequence length
+}
+
+@derive(Copy)
+struct GlyphAtlas {
+    banks: [SkyBank; 2] = [SkyBank {}; 2],
+    active_bank: u8 = 0,
+    table: [RhSlot; 32] = [RhSlot {}; 32],
+    evictions: u64 = 0,
+    hits: u64 = 0,
+    misses: u64 = 0,
+}
+
+fn sky_bank_reset(mut b: SkyBank) {
+    b.nodes[0] = SkyNode { x: 0, y: 0, w: ATLAS_W }
+    b.node_len = 1
+    b.waste = [WasteRect {}; 8]
+    b.used_area = 0
+}
+
+fn atlas_new() -> GlyphAtlas {
+    let a = GlyphAtlas {}
+    sky_bank_reset(mut a.banks[0])
+    sky_bank_reset(mut a.banks[1])
+    a
+}
+
+fn sky_fit_y(b: SkyBank, idx: u64, w: u16, h: u16) -> i32 {
+    let x = b.nodes[idx].x
+    if x + w > ATLAS_W { return -1 }
+    let w_left = w.to_i32()
+    let i = idx
+    let y = b.nodes[idx].y
+    while w_left > 0 {
+        if i >= b.node_len { return -1 }
+        if b.nodes[i].y > y { y = b.nodes[i].y }
+        if y + h > ATLAS_H { return -1 }
+        w_left -= b.nodes[i].w.to_i32()
+        i += 1
+    }
+    y.to_i32()
+}
+
+fn sky_waste_add(mut b: SkyBank, x: u16, y: u16, w: u16, h: u16) {
+    if w < 4 || h < 4 { return }
+    for i: u64 in 0..8 {
+        if !b.waste[i].active {
+            b.waste[i] = WasteRect { active: true, x, y, w, h }
+            return
+        }
+    }
+}
+
+fn sky_waste_alloc(mut b: SkyBank, w: u16, h: u16) -> GlyphLoc {
+    for i: u64 in 0..8 {
+        let wr = b.waste[i]
+        if wr.active && wr.w >= w && wr.h >= h {
+            b.waste[i].active = false
+            // Split residual right strip if large enough.
+            if wr.w - w >= 4 {
+                sky_waste_add(mut b, wr.x + w, wr.y, wr.w - w, wr.h)
+            }
+            b.used_area += w.to_u64() * h.to_u64()
+            return GlyphLoc { found: true, bank: 0, x: wr.x, y: wr.y, w, h }
+        }
+    }
+    GlyphLoc {}
+}
+
+fn sky_bank_alloc(mut b: SkyBank, w: u16, h: u16) -> GlyphLoc {
+    if w == 0 || h == 0 || w > ATLAS_W || h > ATLAS_H { return GlyphLoc {} }
+    // Try Jylänki Waste Map first so small glyphs fill under-skyline holes!
+    let wloc = sky_waste_alloc(mut b, w, h)
+    if wloc.found { return wloc }
+    let best_h = 0xffffi32
+    let best_w = 0xffffi32
+    let best_i = ATLAS_NODES
+    let best_y = 0u16
+    for i: u64 in 0..b.node_len {
+        let y = sky_fit_y(b, i, w, h)
+        if y >= 0 {
+            let yh = y + h.to_i32()
+            let nw = b.nodes[i].w.to_i32()
+            if yh < best_h || (yh == best_h && nw < best_w) {
+                best_h = yh
+                best_w = nw
+                best_i = i
+                best_y = y.to_u16()
+            }
+        }
+    }
+    if best_i == ATLAS_NODES || b.node_len >= ATLAS_NODES { return GlyphLoc {} }
+    let px = b.nodes[best_i].x
+    // Record gap between placed rect bottom and old skyline floor into Waste Map!
+    let old_y = b.nodes[best_i].y
+    if best_y > old_y {
+        let gw = if w < b.nodes[best_i].w { w } else { b.nodes[best_i].w }
+        sky_waste_add(mut b, px, old_y, gw, best_y - old_y)
+    }
+    // Insert new skyline node at best_i.
+    let k = b.node_len
+    while k > best_i {
+        b.nodes[k] = b.nodes[k - 1]
+        k -= 1
+    }
+    b.nodes[best_i] = SkyNode { x: px, y: best_y + h, w }
+    b.node_len += 1
+    // Shrink or drop overlapped skyline spans right of best_i.
+    let i = best_i + 1
+    while i < b.node_len {
+        let prev_end = b.nodes[i - 1].x + b.nodes[i - 1].w
+        if b.nodes[i].x < prev_end {
+            let shrink = prev_end - b.nodes[i].x
+            if shrink >= b.nodes[i].w {
+                for j: u64 in i..(b.node_len - 1) { b.nodes[j] = b.nodes[j + 1] }
+                b.node_len -= 1
+            } else {
+                b.nodes[i].x += shrink
+                b.nodes[i].w -= shrink
+                break
+            }
+        } else { break }
+    }
+    // Merge adjacent equal-Y spans.
+    let m = 0u64
+    while m + 1 < b.node_len {
+        if b.nodes[m].y == b.nodes[m + 1].y {
+            b.nodes[m].w += b.nodes[m + 1].w
+            for j: u64 in (m + 1)..(b.node_len - 1) { b.nodes[j] = b.nodes[j + 1] }
+            b.node_len -= 1
+        } else { m += 1 }
+    }
+    b.used_area += w.to_u64() * h.to_u64()
+    GlyphLoc { found: true, bank: 0, x: px, y: best_y, w, h }
+}
+
+// Murmur3 fmix32-style mixing (Appleby 2011, wrapping-safe 32-bit masked multiplies)
+// so (codepoint | (size << 21)) distributes uniformly across Robin-Hood slots!
+fn rh_hash(key: u32) -> u64 {
+    let x = key.to_u64()
+    x = x ^ (x >> 16)
+    x = (x * 0x85ebca6bu64) & 0xffffffffu64
+    x = x ^ (x >> 13)
+    x = (x * 0xc2b2ae35u64) & 0xffffffffu64
+    x = x ^ (x >> 16)
+    x & (RH_CAP - 1)
+}
+
+fn atlas_lookup(mut a: GlyphAtlas, key: u32) -> GlyphLoc {
+    let idx = rh_hash(key)
+    let psl = 0u8
+    for _: u64 in 0..RH_CAP {
+        let s = a.table[idx]
+        if !s.occupied || psl > s.psl {
+            a.misses += 1
+            return GlyphLoc {}
+        }
+        if s.key == key {
+            a.table[idx].ref_bit = true
+            a.hits += 1
+            return GlyphLoc { found: true, bank: s.bank, x: s.x, y: s.y, w: s.w, h: s.h }
+        }
+        idx = (idx + 1) & (RH_CAP - 1)
+        psl += 1
+    }
+    a.misses += 1
+    GlyphLoc {}
+}
+
+fn rh_insert_checked(mut a: GlyphAtlas, ins0: RhSlot) -> bool {
+    // Pass 1: find & update existing key in-place (prevents Robin-Hood swap creating zombie duplicate!).
+    let upd = rh_hash(ins0.key)
+    let upsl = 0u16
+    for _: u64 in 0..RH_CAP {
+        if !a.table[upd].occupied { break }
+        if a.table[upd].key == ins0.key {
+            let s = ins0; s.psl = a.table[upd].psl
+            a.table[upd] = s
+            return true
+        }
+        if upsl > a.table[upd].psl { break }
+        upd = (upd + 1) & (RH_CAP - 1)
+        upsl += 1
+    }
+    // Pass 2: insert brand-new key via Robin-Hood displacement.
+    let ins = ins0
+    let idx = rh_hash(ins.key)
+    for _: u64 in 0..RH_CAP {
+        if !a.table[idx].occupied {
+            a.table[idx] = ins
+            return true
+        }
+        if ins.psl > a.table[idx].psl {
+            let tmp = a.table[idx]
+            a.table[idx] = ins
+            ins = tmp
+        }
+        idx = (idx + 1) & (RH_CAP - 1)
+        ins.psl += 1
+    }
+    false
+}
+
+fn rh_insert(mut a: GlyphAtlas, ins0: RhSlot) {
+    let _ = rh_insert_checked(mut a, ins0)
+}
+
+// Allocate & cache glyph; on active-bank exhaustion, roll over bank & evict cold (ref_bit=false) slots!
+fn atlas_insert(mut a: GlyphAtlas, key: u32, w: u16, h: u16) -> GlyphLoc {
+    // Ensure a free hash slot BEFORE allocating skyline space (prevents leak/deadlock on full table!).
+    let occ = 0u64
+    let has_key = false
+    for i: u64 in 0..RH_CAP {
+        if a.table[i].occupied {
+            occ += 1
+            if a.table[i].key == key { has_key = true }
+        }
+    }
+    if occ >= RH_CAP && !has_key {
+        let evict_i = 0u64
+        for i: u64 in 0..RH_CAP {
+            if a.table[i].occupied && !a.table[i].ref_bit { evict_i = i; break }
+        }
+        let keep0: [RhSlot; 32] = [RhSlot {}; 32]
+        let k0 = 0u64
+        for i: u64 in 0..RH_CAP {
+            if i != evict_i && a.table[i].occupied {
+                let s = a.table[i]; s.psl = 0; keep0[k0] = s; k0 += 1
+            }
+            a.table[i] = RhSlot {}
+        }
+        a.evictions += 1
+        for i: u64 in 0..k0 { rh_insert(mut a, keep0[i]) }
+    }
+    let cur = a.active_bank.to_u64()
+    let loc = sky_bank_alloc(mut a.banks[cur], w, h)
+    if !loc.found {
+        // Corbato clock rollover: clear entries belonging to the recycled bank.
+        let next = cur ^ 1
+        sky_bank_reset(mut a.banks[next])
+        // Celis backward-shift re-compaction: preserve probe chains for every surviving hot-bank slot!
+        let keep: [RhSlot; 32] = [RhSlot {}; 32]
+        let kn = 0u64
+        for i: u64 in 0..RH_CAP {
+            let s = a.table[i]
+            if s.occupied && s.bank.to_u64() == next {
+                a.evictions += 1
+            } else if s.occupied && s.bank.to_u64() == cur {
+                s.ref_bit = false
+                s.psl = 0
+                keep[kn] = s
+                kn += 1
+            }
+            a.table[i] = RhSlot {}
+        }
+        for i: u64 in 0..kn { rh_insert(mut a, keep[i]) }
+        a.active_bank = next.to_u8()
+        loc = sky_bank_alloc(mut a.banks[next], w, h)
+        if !loc.found { return GlyphLoc {} }
+    }
+    loc.bank = a.active_bank
+    if !rh_insert_checked(mut a, RhSlot {
+        key, occupied: true, ref_bit: true,
+        bank: loc.bank, x: loc.x, y: loc.y, w: loc.w, h: loc.h, psl: 0,
+    }) { return GlyphLoc {} }
+    loc
+}
+
+// ---------- Bounds-Checked TrueType head / loca / cmap(format 4) Lookup ----------
+
+@derive(Copy)
+struct TtfHead { valid: bool = false, units_per_em: i32 = 0, index_to_loc_fmt: u16 = 0 }
+
+fn ttf_parse_head(font: [u8]) -> TtfHead {
+    let tbl = ttf_find_table(font, b"head")
+    if !tbl.found || tbl.length < 52 { return TtfHead {} }
+    let upm = ttf_u16_be(font, tbl.offset + 18).to_i32()
+    let fmt = ttf_u16_be(font, tbl.offset + 50)
+    if upm <= 0 || fmt > 1 { return TtfHead {} }
+    TtfHead { valid: true, units_per_em: upm, index_to_loc_fmt: fmt }
+}
+
+// Returns byte offset range [start, end) of glyph_id inside 'glyf' table (0 length = empty glyph).
+@derive(Copy)
+struct GlyfRange { valid: bool = false, offset: u64 = 0, length: u64 = 0 }
+
+fn ttf_glyph_range(font: [u8], head: TtfHead, glyph_id: u16) -> GlyfRange {
+    let loca = ttf_find_table(font, b"loca")
+    let glyf = ttf_find_table(font, b"glyf")
+    if !head.valid || !loca.found || !glyf.found { return GlyfRange {} }
+    let gid = glyph_id.to_u64()
+    let o0 = 0u64
+    let o1 = 0u64
+    if head.index_to_loc_fmt == 0 {
+        if (gid + 2) * 2 > loca.length { return GlyfRange {} }
+        o0 = ttf_u16_be(font, loca.offset + gid * 2).to_u64() * 2
+        o1 = ttf_u16_be(font, loca.offset + (gid + 1) * 2).to_u64() * 2
+    } else {
+        if (gid + 2) * 4 > loca.length { return GlyfRange {} }
+        o0 = ttf_u32_be(font, loca.offset + gid * 4)
+        o1 = ttf_u32_be(font, loca.offset + (gid + 1) * 4)
+    }
+    if o1 < o0 || o1 > glyf.length { return GlyfRange {} }
+    GlyfRange { valid: true, offset: glyf.offset + o0, length: o1 - o0 }
+}
+
+// Format 4 BMP cmap lookup (returns glyph_id or 0).
+fn ttf_cmap_format4(cmap_sub: [u8], codepoint: u16) -> u16 {
+    if cmap_sub.len < 16 || ttf_u16_be(cmap_sub, 0) != 4 { return 0 }
+    let seg_count_x2 = ttf_u16_be(cmap_sub, 6).to_u64()
+    if (seg_count_x2 & 1) != 0 { return 0 }
+    let seg_count = seg_count_x2 / 2
+    let end_off = 14u64
+    let start_off = end_off + seg_count_x2 + 2
+    let delta_off = start_off + seg_count_x2
+    let range_off = delta_off + seg_count_x2
+    if range_off + seg_count_x2 > cmap_sub.len { return 0 }
+    for i: u64 in 0..seg_count {
+        let end_c = ttf_u16_be(cmap_sub, end_off + i * 2)
+        if codepoint <= end_c {
+            let start_c = ttf_u16_be(cmap_sub, start_off + i * 2)
+            if codepoint < start_c { return 0 }
+            let id_delta = ttf_i16_be(cmap_sub, delta_off + i * 2)
+            let ro_pos = range_off + i * 2
+            let id_range = ttf_u16_be(cmap_sub, ro_pos).to_u64()
+            if id_range == 0 {
+                return ((codepoint.to_i32() + id_delta) & 0xffff).to_u16()
+            }
+            let gpos = ro_pos + id_range + (codepoint - start_c).to_u64() * 2
+            if gpos + 1 >= cmap_sub.len { return 0 }
+            let gid = ttf_u16_be(cmap_sub, gpos)
+            if gid == 0 { return 0 }
+            return ((gid.to_i32() + id_delta) & 0xffff).to_u16()
+        }
+    }
+    0
+}
+
+fn atlas_counterexample() -> u64 {
+    // 1..20: Skyline packing packs non-overlapping rectangles inside 64x64 + Robin-Hood hit/miss.
+    let a = atlas_new()
+    let l1 = atlas_insert(mut a, 65, 24, 24)
+    let l2 = atlas_insert(mut a, 66, 24, 24)
+    let l3 = atlas_insert(mut a, 67, 24, 24)
+    if !l1.found || !l2.found || !l3.found { return 1 }
+    // Ensure l1 & l2 do not overlap!
+    let overlap12 = l1.x < l2.x + l2.w && l2.x < l1.x + l1.w && l1.y < l2.y + l2.h && l2.y < l1.y + l1.h
+    if overlap12 { return 2 }
+    // Robin-Hood lookup returns exact cached slot and bumps hits.
+    let hit = atlas_lookup(mut a, 66)
+    if !hit.found || hit.x != l2.x || hit.y != l2.y || a.hits != 1 { return 3 }
+    if atlas_lookup(mut a, 999).found || a.misses != 1 { return 4 }
+
+    // 10..15: Bank rollover triggers cleanly when bank 0 runs out of space.
+    let rolled = false
+    for g: u32 in 70..90 {
+        let gl = atlas_insert(mut a, g, 28, 28)
+        if gl.found && gl.bank == 1 { rolled = true }
+    }
+    if !rolled { return 10 }
+
+    // 20..25: TrueType cmap format 4 lookup maps 'A'(65) -> glyph 3, 'B'(66) -> glyph 4, 'Z'(90) -> 0.
+    // 2 segments: [65..66] delta=-62 (idRangeOffset=0 -> gid 3,4), sentinel [0xFFFF..0xFFFF].
+    let sub: [u8; 32] = [
+        0, 4, 0, 32, 0, 0, 0, 4, 0, 4, 0, 1, 0, 0,
+        0, 66, 0xff, 0xff,       // endCode
+        0, 0,                    // reservedPad
+        0, 65, 0xff, 0xff,       // startCode
+        0xff, 0xc2, 0, 1,        // idDelta: -62 (0xFFC2), +1
+        0, 0, 0, 0,              // idRangeOffset
+    ]
+    if ttf_cmap_format4(sub, 65) != 3 { return 20 }
+    if ttf_cmap_format4(sub, 66) != 4 { return 21 }
+    if ttf_cmap_format4(sub, 90) != 0 { return 22 }
+    // 25: Waste Map hole reclamation packs a small 6x6 glyph inside a gap left below a raised span!
+    let wb = SkyBank {}
+    sky_bank_reset(mut wb)
+    sky_waste_add(mut wb, 10, 0, 8, 8)
+    let wl = sky_bank_alloc(mut wb, 6, 6)
+    if !wl.found || wl.x != 10 || wl.y != 0 { return 25 }
+    // 26: fmix32 distributes sequential size keys without collapsing to one bucket.
+    if rh_hash(65 | (12 << 21)) == rh_hash(65 | (13 << 21)) { return 26 }
+    0
+}
+
+const ATLAS_OK: Verified = Verified(atlas_counterexample())
+
+test "skyline two-bank glyph atlas robin-hood and ttf cmap4" {
+    assert atlas_counterexample() == 0
+}

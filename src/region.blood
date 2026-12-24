@@ -1,0 +1,381 @@
+namespace rbd
+
+// Canonical YX-banded planar Region algebra (pattern D5: Steinhart 1987; Scheifler & Gettys 1986).
+// Fixed-capacity stack backing so operations are bounded, zero-alloc, and const-evaluatable.
+const MAX_REG_BANDS: u64 = 16
+const MAX_REG_SPANS: u64 = 64
+
+@derive(Copy)
+struct Rect { x1: i32 = 0, y1: i32 = 0, x2: i32 = 0, y2: i32 = 0 }
+@derive(Copy)
+struct Span { x1: i32 = 0, x2: i32 = 0 }
+@derive(Copy)
+struct Band { y1: i32 = 0, y2: i32 = 0, span_off: u64 = 0, span_len: u64 = 0 }
+@derive(Copy)
+struct Region {
+    extents: Rect = Rect {},
+    bands: [Band; 16] = [Band {}; 16],
+    band_len: u64 = 0,
+    spans: [Span; 64] = [Span {}; 64],
+    span_len: u64 = 0,
+    overflow: bool = false,
+}
+
+fn rect_empty(r: Rect) -> bool { r.x1 >= r.x2 || r.y1 >= r.y2 }
+fn rect_new(x1: i32, y1: i32, x2: i32, y2: i32) -> Rect {
+    if x1 < x2 && y1 < y2 { Rect { x1, y1, x2, y2 } } else { Rect {} }
+}
+fn rect_contains(r: Rect, x: i32, y: i32) -> bool {
+    !rect_empty(r) && x >= r.x1 && x < r.x2 && y >= r.y1 && y < r.y2
+}
+fn rect_intersect(a: Rect, b: Rect) -> Rect {
+    if rect_empty(a) || rect_empty(b) { return Rect {} }
+    let x1 = if a.x1 > b.x1 { a.x1 } else { b.x1 }
+    let y1 = if a.y1 > b.y1 { a.y1 } else { b.y1 }
+    let x2 = if a.x2 < b.x2 { a.x2 } else { b.x2 }
+    let y2 = if a.y2 < b.y2 { a.y2 } else { b.y2 }
+    rect_new(x1, y1, x2, y2)
+}
+fn rect_intersects(a: Rect, b: Rect) -> bool { !rect_empty(rect_intersect(a, b)) }
+
+fn region_empty() -> Region { Region {} }
+fn region_from_rect(r: Rect) -> Region {
+    let out = Region {}
+    if rect_empty(r) { return out }
+    out.extents = r
+    out.bands[0] = Band { y1: r.y1, y2: r.y2, span_off: 0, span_len: 1 }
+    out.band_len = 1
+    out.spans[0] = Span { x1: r.x1, x2: r.x2 }
+    out.span_len = 1
+    out
+}
+
+// Conservative Steinhart/Pixman damage fallback: on overflow, over-approximate with extents rect!
+fn region_collapse_overflow(reg: Region) -> Region {
+    if reg.overflow { region_from_rect(reg.extents) } else { reg }
+}
+
+// Binary-search canonical YX-banded point-in-region query: O(log B + log S).
+fn region_contains(reg: Region, x: i32, y: i32) -> bool {
+    if !rect_contains(reg.extents, x, y) || reg.band_len == 0 { return false }
+    let blo = 0u64
+    let bhi = reg.band_len
+    while blo < bhi {
+        let mid = blo + (bhi - blo) / 2
+        let b = reg.bands[mid]
+        if y < b.y1 { bhi = mid }
+        else if y >= b.y2 { blo = mid + 1 }
+        else {
+            let slo = 0u64
+            let shi = b.span_len
+            while slo < shi {
+                let sm = slo + (shi - slo) / 2
+                let s = reg.spans[b.span_off + sm]
+                if x < s.x1 { shi = sm }
+                else if x >= s.x2 { slo = sm + 1 }
+                else { return true }
+            }
+            return false
+        }
+    }
+    false
+}
+
+fn region_area_i64(reg: Region) -> i64 {
+    let area = 0i64
+    for i: u64 in 0..reg.band_len {
+        let b = reg.bands[i]
+        let h = b.y2.to_i64() - b.y1.to_i64()
+        for j: u64 in 0..b.span_len {
+            let s = reg.spans[b.span_off + j]
+            let w = s.x2.to_i64() - s.x1.to_i64()
+            if h > 0 && w > 0 {
+                if h > 9223372036854775807 / w { area = 9223372036854775807 }
+                else {
+                    let p = h * w
+                    if area <= 9223372036854775807 - p { area += p } else { area = 9223372036854775807 }
+                }
+            }
+        }
+    }
+    area
+}
+
+fn band_spans_equal(a: Region, bi: Band, b: Region, bj: Band) -> bool {
+    if bi.span_len != bj.span_len { return false }
+    for k: u64 in 0..bi.span_len {
+        let sa = a.spans[bi.span_off + k]
+        let sb = b.spans[bj.span_off + k]
+        if sa.x1 != sb.x1 || sa.x2 != sb.x2 { return false }
+    }
+    true
+}
+
+fn region_eq(a: Region, b: Region) -> bool {
+    if a.overflow || b.overflow { return false }
+    if a.band_len != b.band_len || a.span_len != b.span_len { return false }
+    if a.extents.x1 != b.extents.x1 || a.extents.y1 != b.extents.y1 || a.extents.x2 != b.extents.x2 || a.extents.y2 != b.extents.y2 { return false }
+    for i: u64 in 0..a.band_len {
+        let ba = a.bands[i]
+        let bb = b.bands[i]
+        if ba.y1 != bb.y1 || ba.y2 != bb.y2 || !band_spans_equal(a, ba, b, bb) { return false }
+    }
+    true
+}
+
+fn region_is_canonical(reg: Region) -> bool {
+    if reg.overflow || reg.band_len > MAX_REG_BANDS || reg.span_len > MAX_REG_SPANS { return false }
+    if reg.band_len == 0 {
+        return reg.span_len == 0
+            && reg.extents.x1 == 0 && reg.extents.y1 == 0
+            && reg.extents.x2 == 0 && reg.extents.y2 == 0
+    }
+    let min_x = 2147483647i32
+    let max_x = -2147483648i32
+    let expected_off = 0u64
+    for i: u64 in 0..reg.band_len {
+        let b = reg.bands[i]
+        if b.y1 >= b.y2 || b.span_len == 0 || b.span_off != expected_off { return false }
+        if b.span_off > reg.span_len || b.span_len > reg.span_len - b.span_off { return false }
+        if i > 0 {
+            let prev = reg.bands[i - 1]
+            if prev.y2 > b.y1 { return false }
+            if prev.y2 == b.y1 && band_spans_equal(reg, prev, reg, b) { return false }
+        }
+        for j: u64 in 0..b.span_len {
+            let s = reg.spans[b.span_off + j]
+            if s.x1 >= s.x2 { return false }
+            if j > 0 && reg.spans[b.span_off + j - 1].x2 >= s.x1 { return false }
+            if s.x1 < min_x { min_x = s.x1 }
+            if s.x2 > max_x { max_x = s.x2 }
+        }
+        expected_off += b.span_len
+    }
+    if expected_off != reg.span_len { return false }
+    let first_y = reg.bands[0].y1
+    let last_y = reg.bands[reg.band_len - 1].y2
+    reg.extents.x1 == min_x && reg.extents.y1 == first_y && reg.extents.x2 == max_x && reg.extents.y2 == last_y
+}
+
+// Push a canonical band into `out`, coalescing vertically identical touching bands.
+fn push_band(mut out: Region, y1: i32, y2: i32, row: [Span; 64], row_len: u64) {
+    if row_len == 0 || y1 >= y2 || out.overflow { return }
+    if out.band_len > 0 {
+        let prev = out.bands[out.band_len - 1]
+        if prev.y2 == y1 && prev.span_len == row_len {
+            let same = true
+            for k: u64 in 0..row_len {
+                let ps = out.spans[prev.span_off + k]
+                if ps.x1 != row[k].x1 || ps.x2 != row[k].x2 { same = false }
+            }
+            if same {
+                out.bands[out.band_len - 1].y2 = y2
+                return
+            }
+        }
+    }
+    if out.band_len >= MAX_REG_BANDS || out.span_len + row_len > MAX_REG_SPANS {
+        out.overflow = true
+        return
+    }
+    let off = out.span_len
+    for k: u64 in 0..row_len { out.spans[off + k] = row[k] }
+    out.bands[out.band_len] = Band { y1, y2, span_off: off, span_len: row_len }
+    out.band_len += 1
+    out.span_len += row_len
+}
+
+fn finalize_extents(mut out: Region) {
+    if out.band_len == 0 { out.extents = Rect {}; return }
+    let min_x = 2147483647i32
+    let max_x = -2147483648i32
+    for i: u64 in 0..out.span_len {
+        let s = out.spans[i]
+        if s.x1 < min_x { min_x = s.x1 }
+        if s.x2 > max_x { max_x = s.x2 }
+    }
+    out.extents = Rect { x1: min_x, y1: out.bands[0].y1, x2: max_x, y2: out.bands[out.band_len - 1].y2 }
+}
+
+fn push_coalesced_span(mut row: [Span; 64], mut len: u64, mut overflow: bool, x1: i32, x2: i32) {
+    if x1 >= x2 { return }
+    if len > 0 && row[len - 1].x2 >= x1 {
+        if x2 > row[len - 1].x2 { row[len - 1].x2 = x2 }
+    } else if len < MAX_REG_SPANS {
+        row[len] = Span { x1, x2 }
+        len += 1
+    } else {
+        overflow = true
+    }
+}
+
+fn find_band_at(reg: Region, y: i32) -> u64 {
+    for i: u64 in 0..reg.band_len {
+        let b = reg.bands[i]
+        if y >= b.y1 && y < b.y2 { return i }
+    }
+    MAX_REG_BANDS
+}
+
+// Sweep-line boolean op: 0 = union, 1 = intersect, 2 = subtract (A \ B).
+fn region_op(a: Region, b: Region, op: u8) -> Region {
+    let out = Region {}
+    if a.overflow || b.overflow || a.band_len > MAX_REG_BANDS || b.band_len > MAX_REG_BANDS {
+        out.overflow = true
+        return out
+    }
+    // Collect sorted distinct Y breakpoints from both regions.
+    let ys: [i32; 64] = [0i32; 64]
+    let y_len = 0u64
+    for i: u64 in 0..a.band_len {
+        ys[y_len] = a.bands[i].y1; y_len += 1
+        ys[y_len] = a.bands[i].y2; y_len += 1
+    }
+    for i: u64 in 0..b.band_len {
+        ys[y_len] = b.bands[i].y1; y_len += 1
+        ys[y_len] = b.bands[i].y2; y_len += 1
+    }
+    if y_len == 0 { return out }
+    // Insertion sort Y breakpoints (y_len <= 64).
+    for i: u64 in 1..y_len {
+        let v = ys[i]
+        let j = i
+        while j > 0 && ys[j - 1] > v { ys[j] = ys[j - 1]; j -= 1 }
+        ys[j] = v
+    }
+    // Sweep each elementary slab [y1, y2).
+    for idx: u64 in 0..(y_len - 1) {
+        let y1 = ys[idx]
+        let y2 = ys[idx + 1]
+        if y1 >= y2 { continue }
+        let ai = find_band_at(a, y1)
+        let bi = find_band_at(b, y1)
+        let row: [Span; 64] = [Span {}; 64]
+        let row_len = 0u64
+        let row_ovf = false
+        if op == 0 {
+            let pa = 0u64
+            let pb = 0u64
+            let na = if ai < a.band_len { a.bands[ai].span_len } else { 0 }
+            let nb = if bi < b.band_len { b.bands[bi].span_len } else { 0 }
+            let oa = if ai < a.band_len { a.bands[ai].span_off } else { 0 }
+            let ob = if bi < b.band_len { b.bands[bi].span_off } else { 0 }
+            while pa < na || pb < nb {
+                if pb >= nb || (pa < na && a.spans[oa + pa].x1 <= b.spans[ob + pb].x1) {
+                    push_coalesced_span(mut row, mut row_len, mut row_ovf, a.spans[oa + pa].x1, a.spans[oa + pa].x2)
+                    pa += 1
+                } else {
+                    push_coalesced_span(mut row, mut row_len, mut row_ovf, b.spans[ob + pb].x1, b.spans[ob + pb].x2)
+                    pb += 1
+                }
+            }
+        } else if op == 1 {
+            if ai < a.band_len && bi < b.band_len {
+                let pa = 0u64
+                let pb = 0u64
+                let na = a.bands[ai].span_len
+                let nb = b.bands[bi].span_len
+                let oa = a.bands[ai].span_off
+                let ob = b.bands[bi].span_off
+                while pa < na && pb < nb {
+                    let sa = a.spans[oa + pa]
+                    let sb = b.spans[ob + pb]
+                    let x1 = if sa.x1 > sb.x1 { sa.x1 } else { sb.x1 }
+                    let x2 = if sa.x2 < sb.x2 { sa.x2 } else { sb.x2 }
+                    if x1 < x2 { push_coalesced_span(mut row, mut row_len, mut row_ovf, x1, x2) }
+                    if sa.x2 <= sb.x2 { pa += 1 } else { pb += 1 }
+                }
+            }
+        } else {
+            if ai < a.band_len {
+                let na = a.bands[ai].span_len
+                let oa = a.bands[ai].span_off
+                let nb = if bi < b.band_len { b.bands[bi].span_len } else { 0 }
+                let ob = if bi < b.band_len { b.bands[bi].span_off } else { 0 }
+                let pb = 0u64
+                for pa: u64 in 0..na {
+                    let cur = a.spans[oa + pa].x1
+                    let end = a.spans[oa + pa].x2
+                    while pb < nb && b.spans[ob + pb].x2 <= cur { pb += 1 }
+                    let k = pb
+                    while k < nb && b.spans[ob + k].x1 < end {
+                        let sb = b.spans[ob + k]
+                        if sb.x1 > cur { push_coalesced_span(mut row, mut row_len, mut row_ovf, cur, sb.x1) }
+                        if sb.x2 >= end { cur = end; break }
+                        if sb.x2 > cur { cur = sb.x2 }
+                        k += 1
+                    }
+                    if cur < end { push_coalesced_span(mut row, mut row_len, mut row_ovf, cur, end) }
+                }
+            }
+        }
+        if row_ovf { out.overflow = true; return out }
+        push_band(mut out, y1, y2, row, row_len)
+    }
+    finalize_extents(mut out)
+    out
+}
+
+fn region_union(a: Region, b: Region) -> Region { region_op(a, b, 0) }
+fn region_intersect(a: Region, b: Region) -> Region { region_op(a, b, 1) }
+fn region_subtract(a: Region, b: Region) -> Region { region_op(a, b, 2) }
+
+fn region_counterexample() -> u64 {
+    let rects: [Rect; 5] = [
+        rect_new(0, 0, 4, 4),
+        rect_new(2, 2, 6, 6),
+        rect_new(4, 0, 6, 2), // touches rect 0 horizontally
+        rect_new(0, 4, 4, 6), // touches rect 0 vertically (same span!)
+        rect_new(1, 1, 3, 3), // strictly inside rect 0
+    ]
+    for i: u64 in 0..5 {
+        for j: u64 in 0..5 {
+            let a = region_from_rect(rects[i])
+            let b = region_from_rect(rects[j])
+            let u = region_union(a, b)
+            let inter = region_intersect(a, b)
+            let sub = region_subtract(a, b)
+            let base = 1 + (i * 5 + j) * 16
+            if !region_is_canonical(u) { return base + 1 }
+            if !region_is_canonical(inter) { return base + 2 }
+            if !region_is_canonical(sub) { return base + 3 }
+            // Commutativity & canonical representation uniqueness.
+            if !region_eq(u, region_union(b, a)) { return base + 4 }
+            if !region_eq(inter, region_intersect(b, a)) { return base + 5 }
+            // Exact inclusion-exclusion area law: |A U B| == |A| + |B| - |A n B|.
+            if region_area_i64(u) != region_area_i64(a) + region_area_i64(b) - region_area_i64(inter) { return base + 6 }
+            // Partition law: |A \ B| + |A n B| == |A|.
+            if region_area_i64(sub) + region_area_i64(inter) != region_area_i64(a) { return base + 7 }
+            // Exhaustive pixel-set oracle on 0..7 x 0..7.
+            for y: i32 in 0..7 {
+                for x: i32 in 0..7 {
+                    let pa = rect_contains(rects[i], x, y)
+                    let pb = rect_contains(rects[j], x, y)
+                    if region_contains(u, x, y) != (pa || pb) { return base + 8 }
+                    if region_contains(inter, x, y) != (pa && pb) { return base + 9 }
+                    if region_contains(sub, x, y) != (pa && !pb) { return base + 10 }
+                }
+            }
+        }
+    }
+    // Vertical coalescing check: rect 0 + rect 3 MUST collapse into 1 band of 1 span!
+    let merged = region_union(region_from_rect(rects[0]), region_from_rect(rects[3]))
+    if merged.band_len != 1 || merged.span_len != 1 { return 500 }
+    // Horizontal coalescing check: rect 0 + rect 2 band [0,2) has 1 span [0,6).
+    let hmerged = region_union(region_from_rect(rects[0]), region_from_rect(rects[2]))
+    if hmerged.band_len != 2 || hmerged.spans[0].x1 != 0 || hmerged.spans[0].x2 != 6 { return 501 }
+    // Self-subtraction is empty canonical.
+    let self_sub = region_subtract(region_from_rect(rects[0]), region_from_rect(rects[0]))
+    if !region_eq(self_sub, region_empty()) { return 502 }
+    // Conservative overflow fallback preserves exact extents coverage (never drops dirty pixels!).
+    let ov = Region { extents: rect_new(10, 20, 50, 60), overflow: true }
+    let co = region_collapse_overflow(ov)
+    if co.overflow || !region_is_canonical(co) || !region_contains(co, 30, 40) || region_contains(co, 9, 40) { return 503 }
+    0
+}
+
+const REGION_OK: Verified = Verified(region_counterexample())
+
+test "canonical yx-band region algebra" {
+    assert region_counterexample() == 0
+}

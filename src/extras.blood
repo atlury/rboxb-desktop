@@ -1,0 +1,119 @@
+namespace rbd
+
+// Additional rustbox-desktop apps (all pure integer, zero floats):
+// 1. Calendar — Howard Hinnant (2013) exact Gregorian civil date <-> days-since-epoch
+// 2. MediaPlayer — pure-integer phase-accumulator triangle-wave PCM DSP synthesizer
+// 3. Command Palette — Gotoh fuzzy launcher ranking over all desktop apps & commands.
+
+// ---------- 1. Calendar (Howard Hinnant Exact Integer Algorithm, 2013) ----------
+
+@derive(Copy)
+struct CivilDate { year: i64 = 1970, month: u8 = 1, day: u8 = 1 }
+
+fn days_from_civil(y0: i64, m0: u8, d0: u8) -> i64 {
+    let m = m0.to_i64()
+    let y = if m <= 2 { y0 - 1 } else { y0 }
+    let era = div_euclid_i64(y, 400)
+    let yoe = y - era * 400
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d0.to_i64() - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+fn civil_from_days(z0: i64) -> CivilDate {
+    let z = z0 + 719468
+    let era = div_euclid_i64(z, 146097)
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let yr = if m <= 2 { y + 1 } else { y }
+    CivilDate { year: yr, month: m.to_u8(), day: d.to_u8() }
+}
+
+// 0=Sun, 1=Mon, ..., 6=Sat (1970-01-01 was Thursday = 4).
+fn weekday_from_days(days: i64) -> u8 {
+    let r = (days + 4) % 7
+    (if r < 0 { r + 7 } else { r }).to_u8()
+}
+
+fn is_leap_year(y: i64) -> bool {
+    (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
+}
+
+// ---------- 2. MediaPlayer Pure-Integer Phase-Accumulator DSP Synth ----------
+
+// Generates signed 16-bit PCM triangle wave (no floats, no libm!) at 48 kHz.
+fn synth_triangle_48k(freq_hz: u32, mut out: [i16; 64]) -> i64 {
+    let phase = 0u64 // 32-bit phase accumulator in [0, 2^32)
+    let inc = (freq_hz.to_u64() << 32) / 48000
+    let peak = 0i64
+    for i: u64 in 0..64 {
+        let p = (phase >> 16) & 0xffff // [0..65535]
+        let s = if p < 32768 { (p.to_i64() - 16384) * 2 } else { (49152 - p.to_i64()) * 2 }
+        let clamped = if s > 32767 { 32767 } else if s < -32767 { -32767 } else { s }
+        out[i] = clamped.to_i16()
+        let mag = if clamped < 0 { -clamped } else { clamped }
+        if mag > peak { peak = mag }
+        phase = (phase + inc) & 0xffffffff
+    }
+    peak
+}
+
+// ---------- 3. Command Palette Ranking (Gotoh Fuzzy over All Apps) ----------
+
+fn palette_top_app(query: [u8]) -> u8 {
+    let names: [[u8; 12]; 8] = [
+        b"Tracker     ",
+        b"DeskCalc    ",
+        b"Terminal    ",
+        b"Preferences ",
+        b"Activity    ",
+        b"AgentScreens",
+        b"StyledEdit  ",
+        b"Calendar    ",
+    ]
+    let lens: [u64; 8] = [7, 8, 8, 11, 8, 12, 10, 8]
+    let best_i = 0u8
+    let best_s = -100000i32
+    for i: u64 in 0..8 {
+        let s = gotoh_fuzzy_score(query, names[i][..lens[i]])
+        if s > best_s { best_s = s; best_i = i.to_u8() }
+    }
+    best_i
+}
+
+fn extras_counterexample() -> u64 {
+    // 1..15: Howard Hinnant exact civil <-> days roundtrip across epoch, leap & century dates.
+    let d0 = days_from_civil(1970, 1, 1)
+    if d0 != 0 || weekday_from_days(d0) != 4 { return 1 } // Thursday
+    let d1 = days_from_civil(2000, 2, 29)
+    let c1 = civil_from_days(d1)
+    if c1.year != 2000 || c1.month != 2 || c1.day != 29 { return 2 }
+    if !is_leap_year(2000) || is_leap_year(1900) || !is_leap_year(2024) { return 3 }
+    let d2 = days_from_civil(2026, 12, 24)
+    let c2 = civil_from_days(d2)
+    if c2.year != 2026 || c2.month != 12 || c2.day != 24 || weekday_from_days(d2) != 4 { return 4 }
+
+    // 20..25: Integer DSP triangle synth produces bounded non-silent PCM.
+    let pcm: [i16; 64] = [0i16; 64]
+    let peak = synth_triangle_48k(440, mut pcm)
+    if peak < 10000 || peak > 32767 { return 20 }
+
+    // 30..35: Command Palette Gotoh fuzzy ranking resolves exact intended apps!
+    if palette_top_app(b"dc") != 1 { return 30 }    // DeskCalc
+    if palette_top_app(b"se") != 6 { return 31 }    // StyledEdit
+    if palette_top_app(b"cal") != 7 { return 32 }   // Calendar
+    if palette_top_app(b"as") != 5 { return 33 }    // AgentScreens
+    0
+}
+
+const EXTRAS_OK: Verified = Verified(extras_counterexample())
+
+test "calendar hinnant integer dsp synth and command palette" {
+    assert extras_counterexample() == 0
+}

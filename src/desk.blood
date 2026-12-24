@@ -1,0 +1,246 @@
+namespace rbd
+
+// B4 desktop application suite: Deskbar, Tracker, DeskCalc, Terminal, Preferences,
+// Activity, and Agent Screens — pure float-free state machine driven strictly by
+// named controls (patterns D9, D10, D14, D16, D17, D18).
+
+const APP_TRACKER: u8 = 0
+const APP_DESKCALC: u8 = 1
+const APP_TERMINAL: u8 = 2
+const APP_PREFS: u8 = 3
+const APP_ACTIVITY: u8 = 4
+const APP_AGENTS: u8 = 5
+const APP_COUNT: u8 = 6
+
+const DNAME_DESKBAR: u16 = 1
+const DNAME_TRACKER: u16 = 2
+const DNAME_DESKCALC: u16 = 3
+const DNAME_TERMINAL: u16 = 4
+const DNAME_PREFS: u16 = 5
+const DNAME_ACTIVITY: u16 = 6
+const DNAME_AGENTS: u16 = 7
+const DNAME_QUERY: u16 = 8
+const DNAME_EXPR: u16 = 9
+const DNAME_TERM_VIEW: u16 = 10
+const DNAME_THEME_NEXT: u16 = 11
+const DNAME_TAKE_CTRL: u16 = 12
+
+@derive(Copy)
+struct DesktopState {
+    focused_app: u8 = 0,
+    theme_id: u64 = 0,
+    scale: i32 = 1,
+    active_screens: u64 = 2,
+    credit: CreditState = CreditState { controller: CTRL_AGENT },
+    ewma: Ewma = Ewma { mean_us: 2400, var_us: 200 },
+    tracker: QueryIndex = QueryIndex {},
+    tracker_mask: u64 = 0,
+    calc_result: Rational = Rational {},
+    vt: VtState = VtState {},
+    actions: u64 = 0,
+}
+
+fn desktop_new() -> DesktopState {
+    let d = DesktopState {}
+    let _ = index_add(mut d.tracker, b"DESIGN.MD", 1)
+    let _ = index_add(mut d.tracker, b"PATTERNS.MD", 2)
+    let _ = index_add(mut d.tracker, b"RESULTS.TXT", 3)
+    let _ = index_add(mut d.tracker, b"README.MD", 4)
+    d.tracker_mask = index_query_mask(d.tracker, b"")
+    d.calc_result = eval_expr(b"22/7")
+    vt_feed(mut d.vt, b"\x1b[32mREADY\x1b[0m")
+    d
+}
+
+fn app_label(id: u8) -> str {
+    if id == APP_TRACKER { "Tracker" }
+    else if id == APP_DESKCALC { "DeskCalc" }
+    else if id == APP_TERMINAL { "Terminal" }
+    else if id == APP_PREFS { "Preferences" }
+    else if id == APP_ACTIVITY { "Activity" }
+    else { "Agent Screens" }
+}
+
+fn theme_label(id: u64) -> str {
+    if id == 0 { "classic-light" }
+    else if id == 1 { "classic-dark" }
+    else if id == 2 { "beos-light" }
+    else { "beos-dark" }
+}
+
+fn count_bits(mask: u64) -> u64 {
+    let m = mask
+    let c = 0u64
+    while m != 0 { c += m & 1; m = m >> 1 }
+    c
+}
+
+// Single-source-of-truth control arena covering Deskbar tabs + active app controls.
+fn desk_arena() -> SceneArena {
+    let a = SceneArena { len: 8 }
+    a.nodes[0] = ControlNode { role: ROLE_WINDOW, depth: 0, subtree_len: 7, name_id: DNAME_DESKBAR,
+        rect: to_rect_i16(rect_new(468, 0, 640, 210)) }
+    for i: u64 in 0..6 {
+        let ry = 38 + i.to_i32() * 26
+        a.nodes[1 + i] = ControlNode {
+            role: ROLE_BUTTON, depth: 1, subtree_len: 1,
+            name_id: (DNAME_TRACKER + i.to_u16()),
+            action_id: (200 + i.to_u32()),
+            rect: to_rect_i16(rect_new(476, ry, 632, ry + 22)),
+        }
+    }
+    a.nodes[7] = ControlNode { role: ROLE_WINDOW, depth: 0, subtree_len: 1, name_id: DNAME_EXPR,
+        rect: to_rect_i16(rect_new(24, 54, 444, 360)) }
+    a
+}
+
+fn desk_launch(mut d: DesktopState, app: u8, actor: u8) -> u8 {
+    if actor == CTRL_AGENT && d.credit.controller == CTRL_HUMAN { return OLO_ERR_HUMAN_CTRL }
+    if app >= APP_COUNT { return OLO_ERR_NOT_FOUND }
+    d.focused_app = app
+    d.actions += 1
+    ewma_update(mut d.ewma, 2200)
+    OLO_OK
+}
+
+fn desk_filter(mut d: DesktopState, needle: [u8]) {
+    d.tracker_mask = index_query_mask(d.tracker, needle)
+    d.focused_app = APP_TRACKER
+    d.actions += 1
+}
+
+fn desk_eval(mut d: DesktopState, expr: [u8]) -> Rational {
+    let r = eval_expr(expr)
+    d.calc_result = r
+    d.focused_app = APP_DESKCALC
+    d.actions += 1
+    r
+}
+
+fn desk_cycle_theme(mut d: DesktopState) {
+    d.theme_id = (d.theme_id + 1) & 3
+    d.focused_app = APP_PREFS
+    d.actions += 1
+}
+
+fn desk_term_feed(mut d: DesktopState, bytes: [u8]) {
+    vt_feed(mut d.vt, bytes)
+    d.focused_app = APP_TERMINAL
+    d.actions += 1
+}
+
+fn desk_render_fb(d: DesktopState) -> Framebuffer {
+    let p = build_palette(d.theme_id)
+    let dark = seed_at(d.theme_id).dark
+    let fb = fb_new(640, 400, p.desktop)
+    let clip = fb_bounds(fb)
+
+    // Top-right Deskbar with all 6 live apps.
+    let db = rect_new(468, 0, 640, 210)
+    fb_draw_shadow(mut fb, db, clip, 5, 80, 3)
+    fb_fill_rect(mut fb, db, clip, p.panel)
+    fb_draw_bevel_frame(mut fb, db, clip, bevel_rings(p, dark, true), 1)
+    let hdr = rect_new(db.x1 + 6, db.y1 + 6, db.x2 - 6, db.y1 + 32)
+    fb_fill_gradient_v(mut fb, hdr, clip, p.button_normal.top, p.button_normal.bottom)
+    fb_draw_text(mut fb, hdr.x1 + 10, hdr.y1 + 9, b"RBOXB DESK", 1, clip, p.ink)
+    fb_draw_circle(mut fb, hdr.x2 - 12, hdr.y1 + 13, 4, clip,
+        if d.credit.controller == CTRL_HUMAN { p.unread_dot } else { p.success })
+
+    let names: [[u8; 12]; 6] = [
+        b"TRACKER     ", b"DESKCALC    ", b"TERMINAL    ",
+        b"PREFERENCES ", b"ACTIVITY    ", b"AGENT SCRNS ",
+    ]
+    for i: u64 in 0..6 {
+        let ry = 38 + i.to_i32() * 26
+        let rr = rect_new(476, ry, 632, ry + 22)
+        let active = d.focused_app == i.to_u8()
+        if active { fb_fill_rect(mut fb, rr, clip, p.selection_bg) }
+        fb_draw_circle(mut fb, rr.x1 + 10, ry + 11, 3, clip, if active { p.tab_active.top } else { p.status_dot })
+        fb_draw_text(mut fb, rr.x1 + 22, ry + 7, names[i], 1, clip, if active { p.on_selection } else { p.ink })
+    }
+
+    // Active workspace window (left): stacked Terminal + DeskCalc + Tracker summary.
+    let w1 = rect_new(24, 54, 444, 198)
+    fb_draw_window(mut fb, w1, b"TERMINAL VT500", p, dark, false, 1, clip)
+    let tdoc = rect_new(w1.x1 + 12, w1.y1 + 18, w1.x2 - 12, w1.y2 - 14)
+    fb_fill_rect(mut fb, tdoc, clip, p.term_bg)
+    let row0: [u8; 16] = [0u8; 16]
+    for col: u64 in 0..16 { row0[col] = d.vt.cells[col] }
+    fb_draw_text(mut fb, tdoc.x1 + 12, tdoc.y1 + 16, row0, 2, clip, p.term_fg)
+    fb_draw_text(mut fb, tdoc.x1 + 12, tdoc.y1 + 48, b"STATE: TOTAL 14X256", 1, clip, p.success)
+
+    let w2 = rect_new(24, 240, 246, 368)
+    fb_draw_window(mut fb, w2, b"DESKCALC", p, dark, true, 1, clip)
+    let disp = rect_new(w2.x1 + 14, w2.y1 + 18, w2.x2 - 14, w2.y1 + 58)
+    fb_fill_rect(mut fb, disp, clip, p.document)
+    let ft = rat_format(d.calc_result)
+    fb_draw_text(mut fb, disp.x1 + 14, disp.y1 + 14, ft.view_of(), 2, clip, p.on_document)
+    fb_draw_text(mut fb, w2.x1 + 14, w2.y1 + 76, b"PRATT + STEIN GCD", 1, clip, p.muted_ink)
+    fb_draw_text(mut fb, w2.x1 + 14, w2.y1 + 96, b"EXACT RATIONAL", 1, clip, p.ink)
+
+    let w3 = rect_new(264, 240, 444, 368)
+    fb_draw_window(mut fb, w3, b"TRACKER", p, dark, false, 1, clip)
+    let doc3 = rect_new(w3.x1 + 12, w3.y1 + 18, w3.x2 - 12, w3.y2 - 14)
+    fb_fill_rect(mut fb, doc3, clip, p.document)
+    let y = doc3.y1 + 10
+    for i: u64 in 0..d.tracker.len {
+        if (d.tracker_mask & (1u64 << i)) != 0 {
+            let entry = d.tracker.docs[i]
+            fb_draw_text(mut fb, doc3.x1 + 8, y, entry.name[..entry.len], 1, clip, p.on_document)
+            y += 18
+        }
+    }
+    fb
+}
+
+fn desk_render_png(d: DesktopState) -> std.bytes.Bytes {
+    let fb = desk_render_fb(d)
+    encode_png_rgba(fb.width, fb.height, fb.pixels.view_of())
+}
+
+fn desk_counterexample() -> u64 {
+    let d = desktop_new()
+    // 1..10: Deskbar control arena validity & hit-test agreement.
+    let arena = desk_arena()
+    if !validate_preorder(arena) { return 1 }
+    for i: u64 in 0..6 {
+        let n = arena.nodes[1 + i]
+        let cx = (n.rect.x1.to_i32() + n.rect.x2.to_i32()) / 2
+        let cy = (n.rect.y1.to_i32() + n.rect.y2.to_i32()) / 2
+        if hit_test_pruned(arena, cx, cy) != 1 + i { return 10 + i }
+    }
+    // 20..30: Tracker live query filters exact matching entries via Bloom + raw-byte check.
+    desk_filter(mut d, b".MD")
+    if count_bits(d.tracker_mask) != 3 { return 20 } // DESIGN.MD, PATTERNS.MD, README.MD
+    desk_filter(mut d, b"MISSING")
+    if d.tracker_mask != 0 { return 21 }
+    desk_filter(mut d, b".TXT")
+    if count_bits(d.tracker_mask) != 1 { return 22 }
+    // 30..40: DeskCalc exact rational expressions.
+    if !rat_eq(desk_eval(mut d, b"1/3 + 1/6"), 1, 2) { return 30 }
+    if desk_eval(mut d, b"1/0").err != CALC_ERR_DIV_ZERO { return 31 }
+    // 40..50: Terminal VT500 renders SGR green text cleanly.
+    vt_clear(mut d.vt)
+    desk_term_feed(mut d, b"\x1b[32mOK\x1b[0m")
+    if d.vt.cells[0] != 79 || d.vt.fgs[0] != 2 || d.vt.cells[1] != 75 || d.vt.fgs[1] != 2 { return 40 }
+    // 50..60: Preferences cycles all 4 themes with WCAG AA/AAA guarantees intact.
+    for _: u64 in 0..4 {
+        desk_cycle_theme(mut d)
+        let p = build_palette(d.theme_id)
+        if !meets_contrast(p.ink, p.panel, CONTRAST_AA_TEXT_X100) { return 50 + d.theme_id }
+        if !meets_contrast(p.term_fg, p.term_bg, CONTRAST_AAA_TERM_X100) { return 54 + d.theme_id }
+    }
+    // 60..70: Agent Screens Take Control mutex blocks agent app launch; give unblocks.
+    credit_take_human(mut d.credit)
+    if desk_launch(mut d, APP_ACTIVITY, CTRL_AGENT) != OLO_ERR_HUMAN_CTRL { return 60 }
+    if desk_launch(mut d, APP_ACTIVITY, CTRL_HUMAN) != OLO_OK { return 61 }
+    credit_give_agent(mut d.credit)
+    if desk_launch(mut d, APP_AGENTS, CTRL_AGENT) != OLO_OK { return 62 }
+    0
+}
+
+const DESK_OK: Verified = Verified(desk_counterexample())
+
+test "desktop suite end-to-end invariants" {
+    assert desk_counterexample() == 0
+}

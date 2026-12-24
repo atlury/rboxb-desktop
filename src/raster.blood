@@ -1,0 +1,513 @@
+namespace rbd
+
+// Integer Porter-Duff compositing (Blinn div255), Q15 erf analytic drop shadows,
+// Night Mode warmth LUT, and BeOS R5 / Olo 6-line bevel + yellow tab renderer (pattern D13).
+
+const ERF_Q15_LUT: [u16; 129] = [
+    0, 1155, 2308, 3456, 4598, 5731, 6852, 7961, 9055, 10131, 11189, 12227,
+    13242, 14234, 15201, 16142, 17056, 17941, 18798, 19625, 20422, 21189, 21925, 22629,
+    23303, 23946, 24558, 25140, 25693, 26215, 26709, 27175, 27614, 28026, 28412, 28773,
+    29111, 29425, 29718, 29990, 30242, 30474, 30689, 30888, 31070, 31237, 31390, 31530,
+    31657, 31774, 31879, 31975, 32062, 32140, 32211, 32274, 32331, 32382, 32428, 32469,
+    32506, 32538, 32567, 32592, 32615, 32635, 32652, 32668, 32681, 32693, 32703, 32712,
+    32720, 32727, 32733, 32738, 32742, 32746, 32749, 32752, 32755, 32757, 32758, 32760,
+    32761, 32762, 32763, 32764, 32765, 32765, 32766, 32766, 32766, 32767, 32767, 32767,
+    32767, 32767, 32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768,
+    32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768,
+    32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768,
+]
+
+// Jim Blinn (IEEE CG&A 1994) exact branchless rounded division by 255 for t in 0..=65025.
+fn blinn_div255(t: u32) -> u32 {
+    let x = t + 128
+    (x + (x >> 8)) >> 8
+}
+
+// Straight-alpha Porter-Duff Source-Over onto opaque RGBA8 pixel (0 floats).
+fn blend_over(dst: Rgba, src: Rgba) -> Rgba {
+    let sa = src.a.to_u32()
+    if sa == 255 { return src }
+    if sa == 0 { return dst }
+    let inv = 255 - sa
+    let r = blinn_div255(src.r.to_u32() * sa + dst.r.to_u32() * inv).to_u8()
+    let g = blinn_div255(src.g.to_u32() * sa + dst.g.to_u32() * inv).to_u8()
+    let b = blinn_div255(src.b.to_u32() * sa + dst.b.to_u32() * inv).to_u8()
+    Rgba { r, g, b, a: 255 }
+}
+
+// Piecewise-linear integer erf(z_q8 / 256) in Q15 (-32768..=32768).
+fn erf_q15_from_q8(z_q8: i32) -> i32 {
+    let neg = z_q8 < 0
+    let az = (if neg { -z_q8.to_i64() } else { z_q8.to_i64() }).to_u64()
+    let idx = az >> 3
+    let val = if idx >= 128 { 32768i32 }
+        else {
+            let frac = (az & 7).to_i32()
+            let v0 = ERF_Q15_LUT[idx].to_i32()
+            let v1 = ERF_Q15_LUT[idx + 1].to_i32()
+            v0 + (((v1 - v0) * frac + 4) >> 3)
+        }
+    if neg { -val } else { val }
+}
+
+fn erf_box_1d_q15(lo: i32, hi: i32, p: i32, sigma_x2: i32) -> u64 {
+    let f2 = p.to_i64() * 2 + 1
+    let z2 = clamp_i64(((hi.to_i64() * 2 - f2) * 181) / sigma_x2.to_i64(), -2147483648, 2147483647).to_i32()
+    let z1 = clamp_i64(((lo.to_i64() * 2 - f2) * 181) / sigma_x2.to_i64(), -2147483648, 2147483647).to_i32()
+    let raw = (erf_q15_from_q8(z2) - erf_q15_from_q8(z1)) >> 1
+    if raw < 0 { 0 } else if raw > 32768 { 32768 } else { raw.to_u64() }
+}
+
+// Porter & Duff (1984) exact 24-bit linear-light Source-Over reusing theme.blood's
+// IEC 61966-2-1 SRGB_LIN_U24 table & linear_u24_to_srgb (eliminates dark fringing on colored AA edges!).
+fn blend_over_linear(dst: Rgba, src: Rgba) -> Rgba {
+    let sa = src.a.to_u64()
+    if sa == 255 { return src }
+    if sa == 0 { return dst }
+    let inv = 255u64 - sa
+    let rl = ((SRGB_LIN_U24[src.r.to_u64()].to_u64() * sa + SRGB_LIN_U24[dst.r.to_u64()].to_u64() * inv + 127) / 255).to_u32()
+    let gl = ((SRGB_LIN_U24[src.g.to_u64()].to_u64() * sa + SRGB_LIN_U24[dst.g.to_u64()].to_u64() * inv + 127) / 255).to_u32()
+    let bl = ((SRGB_LIN_U24[src.b.to_u64()].to_u64() * sa + SRGB_LIN_U24[dst.b.to_u64()].to_u64() * inv + 127) / 255).to_u32()
+    Rgba { r: linear_u24_to_srgb(rl), g: linear_u24_to_srgb(gl), b: linear_u24_to_srgb(bl), a: 255 }
+}
+
+// Ulichney (1987) 4x4 ordered Bayer dithering matrix (eliminates 8-bit gradient banding!).
+const BAYER4_TAB: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+
+fn bayer4_dither_u8(val_q4: i32, x: i32, y: i32) -> u8 {
+    let t = BAYER4_TAB[((y & 3) * 4 + (x & 3)).to_u64()].to_i32() // 0..15
+    let out = (val_q4 + t) >> 4
+    if out < 0 { 0u8 } else if out > 255 { 255u8 } else { out.to_u8() }
+}
+
+// Separable 1D erf shadow profile (Evan Wallace 2016: W+H LUT calls instead of 2*W*H!).
+fn shadow_precompute_1d(lo: i32, hi: i32, origin: i32, len: u64, sigma_x2: u8, mut out: [u16]) {
+    let s = if sigma_x2 == 0 { 1i32 } else { sigma_x2.to_i32() }
+    for i: u64 in 0..len {
+        out[i] = erf_box_1d_q15(lo, hi, origin + i.to_i32(), s).to_u16()
+    }
+}
+
+// Separable 2D Gaussian box shadow coverage mask in 0..=255 (0 floats).
+fn analytic_box_shadow_mask(box_rect: Rect, sigma_x2: u8, px: i32, py: i32) -> u8 {
+    if rect_empty(box_rect) || sigma_x2 == 0 { return 0 }
+    let s = sigma_x2.to_i32()
+    let cx = erf_box_1d_q15(box_rect.x1, box_rect.x2, px, s)
+    let cy = erf_box_1d_q15(box_rect.y1, box_rect.y2, py, s)
+    let prod = (cx * cy) >> 15
+    let m = (prod * 255 + 16384) >> 15
+    if m > 255 { 255 } else { m.to_u8() }
+}
+
+// Zero-float Night Mode Kelvin warmth filter (identity at warmth_pct == 0).
+fn night_warmth_px(c: Rgba, warmth_pct: u8) -> Rgba {
+    if warmth_pct == 0 { return c }
+    let w = (if warmth_pct > 100 { 100 } else { warmth_pct }).to_u32()
+    let g_scale = 256 - (w * 26) / 100
+    let b_scale = 256 - (w * 72) / 100
+    Rgba {
+        r: c.r,
+        g: ((c.g.to_u32() * g_scale) >> 8).to_u8(),
+        b: ((c.b.to_u32() * b_scale) >> 8).to_u8(),
+        a: c.a,
+    }
+}
+
+struct Framebuffer { width: u32, height: u32, pixels: std.bytes.Bytes }
+
+fn fb_new(width: u32, height: u32, bg: Rgba) -> Framebuffer {
+    let px = std.bytes.Bytes.new()
+    let row = std.bytes.Bytes.new()
+    let w = width.to_u64()
+    for _: u64 in 0..w {
+        row.push_byte(bg.r)
+        row.push_byte(bg.g)
+        row.push_byte(bg.b)
+        row.push_byte(255)
+    }
+    let rv = row.view_of()
+    for _: u64 in 0..height.to_u64() {
+        px.push_bytes(rv)
+    }
+    Framebuffer { width, height, pixels: px }
+}
+
+fn fb_bounds(fb: Framebuffer) -> Rect { rect_new(0, 0, fb.width.to_i32(), fb.height.to_i32()) }
+
+fn fb_put_px(mut fb: Framebuffer, x: i32, y: i32, src: Rgba) {
+    if x < 0 || y < 0 || x >= fb.width.to_i32() || y >= fb.height.to_i32() { return }
+    let off = (y.to_u64() * fb.width.to_u64() + x.to_u64()) * 4
+    if src.a == 255 {
+        let buf = fb.pixels.slice_mut(off, off + 4)
+        buf[0] = src.r; buf[1] = src.g; buf[2] = src.b; buf[3] = 255
+        return
+    }
+    if src.a == 0 { return }
+    let dst = Rgba {
+        r: fb.pixels.byte(off),
+        g: fb.pixels.byte(off + 1),
+        b: fb.pixels.byte(off + 2),
+        a: 255,
+    }
+    let out = blend_over(dst, src)
+    let buf = fb.pixels.slice_mut(off, off + 4)
+    buf[0] = out.r
+    buf[1] = out.g
+    buf[2] = out.b
+    buf[3] = 255
+}
+
+fn fb_fill_rect(mut fb: Framebuffer, r: Rect, clip: Rect, color: Rgba) {
+    let vis = rect_intersect(rect_intersect(r, clip), fb_bounds(fb))
+    if rect_empty(vis) || color.a == 0 { return }
+    if color.a == 255 {
+        // Opaque row-span fast path: 1 slice_mut per scanline, zero dst reads, zero blend_over!
+        let fbw = fb.width.to_u64()
+        let x1 = vis.x1.to_u64()
+        let row_bytes = (vis.x2 - vis.x1).to_u64() * 4
+        let cr = color.r; let cg = color.g; let cb = color.b
+        for y: i32 in vis.y1..vis.y2 {
+            let off = (y.to_u64() * fbw + x1) * 4
+            let row = fb.pixels.slice_mut(off, off + row_bytes)
+            let p = 0u64
+            while p < row_bytes {
+                row[p] = cr; row[p + 1] = cg; row[p + 2] = cb; row[p + 3] = 255
+                p += 4
+            }
+        }
+        return
+    }
+    for y: i32 in vis.y1..vis.y2 {
+        for x: i32 in vis.x1..vis.x2 { fb_put_px(mut fb, x, y, color) }
+    }
+}
+
+fn fb_fill_gradient_v(mut fb: Framebuffer, r: Rect, clip: Rect, top: Rgba, bot: Rgba) {
+    let vis = rect_intersect(rect_intersect(r, clip), fb_bounds(fb))
+    if rect_empty(vis) { return }
+    let h = r.y2 - r.y1
+    if h <= 1 { fb_fill_rect(mut fb, r, clip, top); return }
+    let fbw = fb.width.to_u64()
+    let x1 = vis.x1.to_u64()
+    let row_bytes = (vis.x2 - vis.x1).to_u64() * 4
+    for y: i32 in vis.y1..vis.y2 {
+        let pct = (((y - r.y1).to_u32()) * 100) / (h - 1).to_u32()
+        let c = mix_srgb_pct(top, bot, pct)
+        if c.a == 255 {
+            let off = (y.to_u64() * fbw + x1) * 4
+            let row = fb.pixels.slice_mut(off, off + row_bytes)
+            let cr = c.r; let cg = c.g; let cb = c.b
+            let p = 0u64
+            while p < row_bytes {
+                row[p] = cr; row[p + 1] = cg; row[p + 2] = cb; row[p + 3] = 255
+                p += 4
+            }
+        } else {
+            for x: i32 in vis.x1..vis.x2 { fb_put_px(mut fb, x, y, c) }
+        }
+    }
+}
+
+fn fb_draw_shadow(mut fb: Framebuffer, r: Rect, clip: Rect, sigma_x2: u8, alpha: u8, dy: i32) {
+    let pad = sigma_x2.to_i32() * 2
+    let shifted = rect_new(r.x1, r.y1 + dy, r.x2, r.y2 + dy)
+    let area = rect_new(shifted.x1 - pad, shifted.y1 - pad, shifted.x2 + pad, shifted.y2 + pad)
+    let vis = rect_intersect(rect_intersect(area, clip), fb_bounds(fb))
+    if rect_empty(vis) || sigma_x2 == 0 || alpha == 0 { return }
+    let vw = (vis.x2 - vis.x1).to_u64()
+    let vh = (vis.y2 - vis.y1).to_u64()
+    if vw <= 2048 && vh <= 2048 {
+        // Evan Wallace (2016) separable 1D erf shadow: W+H erf evaluations instead of 2*W*H!
+        // Bit-identical to analytic_box_shadow_mask (verified by RASTER case 70412).
+        let px_p: [u16; 2048] = [0u16; 2048]
+        let py_p: [u16; 2048] = [0u16; 2048]
+        shadow_precompute_1d(shifted.x1, shifted.x2, vis.x1, vw, sigma_x2, mut px_p)
+        shadow_precompute_1d(shifted.y1, shifted.y2, vis.y1, vh, sigma_x2, mut py_p)
+        let fbw = fb.width.to_u64()
+        let x1_u = vis.x1.to_u64()
+        let row_bytes = vw * 4
+        let al = alpha.to_u32()
+        for iy: u64 in 0..vh {
+            let cy = py_p[iy].to_u64()
+            if cy == 0 { continue }
+            let off = ((vis.y1.to_u64() + iy) * fbw + x1_u) * 4
+            let row = fb.pixels.slice_mut(off, off + row_bytes)
+            for ix: u64 in 0..vw {
+                let prod = (px_p[ix].to_u64() * cy) >> 15
+                let m = (prod * 255 + 16384) >> 15
+                if m > 255 { m = 255 }
+                let a = blinn_div255(m.to_u32() * al)
+                if a > 0 {
+                    let p = ix * 4
+                    let inv = 255 - a
+                    row[p] = blinn_div255(row[p].to_u32() * inv).to_u8()
+                    row[p + 1] = blinn_div255(row[p + 1].to_u32() * inv).to_u8()
+                    row[p + 2] = blinn_div255(row[p + 2].to_u32() * inv).to_u8()
+                    row[p + 3] = 255
+                }
+            }
+        }
+        return
+    }
+    for y: i32 in vis.y1..vis.y2 {
+        for x: i32 in vis.x1..vis.x2 {
+            let m = analytic_box_shadow_mask(shifted, sigma_x2, x, y)
+            let a = blinn_div255(m.to_u32() * alpha.to_u32()).to_u8()
+            if a > 0 { fb_put_px(mut fb, x, y, Rgba { r: 0, g: 0, b: 0, a }) }
+        }
+    }
+}
+
+fn fb_draw_circle(mut fb: Framebuffer, cx: i32, cy: i32, rad: i32, clip: Rect, color: Rgba) {
+    let box_r = rect_new(cx - rad, cy - rad, cx + rad + 1, cy + rad + 1)
+    let vis = rect_intersect(rect_intersect(box_r, clip), fb_bounds(fb))
+    let r2 = rad * rad
+    for y: i32 in vis.y1..vis.y2 {
+        let dy = y - cy
+        for x: i32 in vis.x1..vis.x2 {
+            let dx = x - cx
+            if dx * dx + dy * dy <= r2 { fb_put_px(mut fb, x, y, color) }
+        }
+    }
+}
+
+// Crisp scaled 5x7 ASCII text rendering (0 floats).
+fn fb_draw_text(mut fb: Framebuffer, x0: i32, y0: i32, text: [u8], scale: i32, clip: Rect, color: Rgba) {
+    let sc = if scale < 1 { 1 } else { scale }
+    let x = x0
+    for ch in text {
+        for row: u64 in 0..7 {
+            let bits = glyph_row_5x7(ch, row)
+            for col: u64 in 0..5 {
+                let mask = 1u8 << (4 - col).to_u8()
+                if (bits & mask) != 0 {
+                    fb_fill_rect(mut fb, rect_new(x + col.to_i32() * sc, y0 + row.to_i32() * sc,
+                        x + (col.to_i32() + 1) * sc, y0 + (row.to_i32() + 1) * sc), clip, color)
+                }
+            }
+        }
+        x += 6 * sc
+    }
+}
+
+// Exact Olo 6-line frame bevel formula matching rustbox-desktop/engines/theme/src/lib.rs.
+fn bevel_rings(p: Palette, dark: bool, focused: bool) -> [Rgba; 6] {
+    let black = rgba_black()
+    let white = rgba_white()
+    let l0 = if !dark {
+        mix_srgb_pct(p.panel, p.ink, if focused { 50 } else { 37 })
+    } else {
+        mix_srgb_pct(p.panel, black, if focused { 77 } else { 63 })
+    }
+    let l1 = if !dark {
+        mix_srgb_pct(p.panel, white, if focused { 85 } else { 80 })
+    } else {
+        mix_srgb_pct(p.panel, p.ink, if focused { 29 } else { 20 })
+    }
+    let l2 = if !dark {
+        mix_srgb_pct(p.panel, white, if focused { 0 } else { 20 })
+    } else {
+        mix_srgb_pct(p.panel, p.ink, if focused { 8 } else { 4 })
+    }
+    let l4 = if !dark {
+        mix_srgb_pct(p.panel, p.ink, if focused { 30 } else { 22 })
+    } else {
+        mix_srgb_pct(p.panel, black, if focused { 30 } else { 26 })
+    }
+    [l0, l1, l2, l2, l4, l0]
+}
+
+// Authentic BeOS R5 / Olo 6-line bevel frame + bottom-right resize notches.
+fn fb_draw_bevel_frame(mut fb: Framebuffer, r: Rect, clip: Rect, rings: [Rgba; 6], sc: i32) {
+    let fw = 6 * sc
+    let tls: [Rgba; 6] = [rings[0], rings[1], rings[2], rings[3], rings[4], rings[5]]
+    let brs: [Rgba; 6] = [rings[0], rings[4], rings[2], rings[3], rings[1], rings[5]]
+    for i: u64 in 0..6 {
+        let d0 = i.to_i32() * sc
+        let rx1 = r.x1 + d0
+        let ry1 = r.y1 + d0
+        let rx2 = r.x2 - d0
+        let ry2 = r.y2 - d0
+        if rx2 - rx1 <= sc || ry2 - ry1 <= sc { break }
+        fb_fill_rect(mut fb, rect_new(rx1, ry1, rx2, ry1 + sc), clip, tls[i])
+        fb_fill_rect(mut fb, rect_new(rx1, ry1 + sc, rx1 + sc, ry2), clip, tls[i])
+        fb_fill_rect(mut fb, rect_new(rx2 - sc, ry1 + sc, rx2, ry2), clip, brs[i])
+        fb_fill_rect(mut fb, rect_new(rx1 + sc, ry2 - sc, rx2 - sc, ry2), clip, brs[i])
+    }
+    // Bottom-right BeOS corner resize joint notches.
+    if r.x2 - r.x1 >= 48 * sc && r.y2 - r.y1 >= 48 * sc {
+        let notch = 19 * sc
+        let outer = sc
+        let inner = fw - sc
+        fb_fill_rect(mut fb, rect_new(r.x2 - notch, r.y2 - inner, r.x2 - notch + sc, r.y2 - outer), clip, rings[4])
+        fb_fill_rect(mut fb, rect_new(r.x2 - notch + sc, r.y2 - inner, r.x2 - notch + 2 * sc, r.y2 - outer), clip, rings[1])
+        fb_fill_rect(mut fb, rect_new(r.x2 - inner, r.y2 - notch, r.x2 - outer, r.y2 - notch + sc), clip, rings[4])
+        fb_fill_rect(mut fb, rect_new(r.x2 - inner, r.y2 - notch + sc, r.x2 - outer, r.y2 - notch + 2 * sc), clip, rings[1])
+    }
+}
+
+fn fb_draw_button(mut fb: Framebuffer, r: Rect, clip: Rect, f: Face, label: [u8], sc: i32) {
+    fb_fill_gradient_v(mut fb, r, clip, f.top, f.bottom)
+    // 1-px outer border + top inner highlight.
+    fb_fill_rect(mut fb, rect_new(r.x1, r.y1, r.x2, r.y1 + sc), clip, f.border)
+    fb_fill_rect(mut fb, rect_new(r.x1, r.y2 - sc, r.x2, r.y2), clip, f.border)
+    fb_fill_rect(mut fb, rect_new(r.x1, r.y1, r.x1 + sc, r.y2), clip, f.border)
+    fb_fill_rect(mut fb, rect_new(r.x2 - sc, r.y1, r.x2, r.y2), clip, f.border)
+    fb_fill_rect(mut fb, rect_new(r.x1 + sc, r.y1 + sc, r.x2 - sc, r.y1 + 2 * sc), clip, f.inner_hi)
+    let tw = label.len.to_i32() * 6 * sc
+    let tx = r.x1 + (r.x2 - r.x1 - tw) / 2
+    let ty = r.y1 + (r.y2 - r.y1 - 7 * sc) / 2
+    fb_draw_text(mut fb, tx, ty, label, sc, clip, f.fg)
+}
+
+fn fb_draw_window(mut fb: Framebuffer, body: Rect, title: [u8], p: Palette, dark: bool, focused: bool, sc: i32, clip: Rect) {
+    let tab_h = METRIC_TAB_HEIGHT * sc
+    let tab_w = (title.len.to_i32() * 6 + 56) * sc
+    let min_tw = METRIC_TAB_MIN_WIDTH * sc
+    if tab_w < min_tw { tab_w = min_tw }
+    let tab = rect_new(body.x1, body.y1 - tab_h + sc, body.x1 + tab_w, body.y1 + sc)
+    // Analytic Q15 erf drop shadows under window and tab.
+    fb_draw_shadow(mut fb, body, clip, (6 * sc).to_u8(), 96, 4 * sc)
+    fb_draw_shadow(mut fb, tab, clip, (4 * sc).to_u8(), 70, 2 * sc)
+    // Window interior + 6-line bevel frame.
+    let rings = bevel_rings(p, dark, focused)
+    fb_fill_rect(mut fb, body, clip, p.panel)
+    fb_draw_bevel_frame(mut fb, body, clip, rings, sc)
+    // Glossy yellow BeOS window tab (three-sided open frame joining window top).
+    let tf = if focused { p.tab_active } else { p.tab_inactive }
+    fb_fill_gradient_v(mut fb, tab, clip, tf.top, tf.bottom)
+    fb_fill_rect(mut fb, rect_new(tab.x1, tab.y1, tab.x2, tab.y1 + sc), clip, rings[0])
+    fb_fill_rect(mut fb, rect_new(tab.x1, tab.y1, tab.x1 + sc, tab.y2), clip, rings[0])
+    fb_fill_rect(mut fb, rect_new(tab.x2 - sc, tab.y1, tab.x2, tab.y2), clip, rings[0])
+    fb_fill_rect(mut fb, rect_new(tab.x1 + sc, tab.y1 + sc, tab.x2 - sc, tab.y1 + 2 * sc), clip, tf.inner_hi)
+    // Close box (left) & zoom box (right) on yellow tab.
+    let bs = 12 * sc
+    let by = tab.y1 + (tab_h - bs) / 2
+    let cb = rect_new(tab.x1 + 6 * sc, by, tab.x1 + 6 * sc + bs, by + bs)
+    let zb = rect_new(tab.x2 - 6 * sc - bs, by, tab.x2 - 6 * sc, by + bs)
+    fb_draw_button(mut fb, cb, clip, tf, b"", sc)
+    fb_draw_button(mut fb, zb, clip, tf, b"", sc)
+    fb_draw_text(mut fb, cb.x2 + 8 * sc, tab.y1 + (tab_h - 7 * sc) / 2, title, sc, clip, tf.fg)
+}
+
+// Render an authentic BeOS / Olo desktop golden frame (0 floats, 100% deterministic).
+fn render_desktop_png(theme_id: u64, scale: i32) -> std.bytes.Bytes {
+    let sc = if scale < 1 { 1 } else if scale > 2 { 2 } else { scale }
+    let w = 640 * sc
+    let h = 400 * sc
+    let p = build_palette(theme_id)
+    let dark = seed_at(theme_id).dark
+    let fb = fb_new(w.to_u32(), h.to_u32(), p.desktop)
+    let clip = fb_bounds(fb)
+
+    // Top-right 172 px foldable Deskbar with clock well and status dots.
+    let db_w = METRIC_DESKBAR_WIDTH * sc
+    let db = rect_new(w - db_w, 0, w, 196 * sc)
+    fb_draw_shadow(mut fb, db, clip, (5 * sc).to_u8(), 80, 3 * sc)
+    fb_fill_rect(mut fb, db, clip, p.panel)
+    fb_draw_bevel_frame(mut fb, db, clip, bevel_rings(p, dark, true), sc)
+    let bar_hdr = rect_new(db.x1 + 6 * sc, db.y1 + 6 * sc, db.x2 - 6 * sc, db.y1 + 32 * sc)
+    fb_fill_gradient_v(mut fb, bar_hdr, clip, p.button_normal.top, p.button_normal.bottom)
+    fb_draw_text(mut fb, bar_hdr.x1 + 10 * sc, bar_hdr.y1 + 9 * sc, b"OLO DESKBAR", sc, clip, p.ink)
+    fb_draw_circle(mut fb, bar_hdr.x2 - 12 * sc, bar_hdr.y1 + 13 * sc, 4 * sc, clip, p.status_dot)
+    fb_draw_circle(mut fb, bar_hdr.x2 - 24 * sc, bar_hdr.y1 + 13 * sc, 4 * sc, clip, p.unread_dot)
+    let rows_y = bar_hdr.y2 + 6 * sc
+    let items: [[u8; 10]; 4] = [b"TRACKER   ", b"DESKCALC  ", b"TERMINAL  ", b"AGENT SCRN"]
+    for i: u64 in 0..4 {
+        let ry = rows_y + i.to_i32() * 24 * sc
+        let rr = rect_new(db.x1 + 8 * sc, ry, db.x2 - 8 * sc, ry + 22 * sc)
+        if i == 1 { fb_fill_rect(mut fb, rr, clip, p.selection_bg) }
+        fb_draw_circle(mut fb, rr.x1 + 10 * sc, ry + 11 * sc, 3 * sc, clip, if i == 3 { p.unread_dot } else { p.status_dot })
+        fb_draw_text(mut fb, rr.x1 + 22 * sc, ry + 7 * sc, items[i], sc, clip, if i == 1 { p.on_selection } else { p.ink })
+    }
+    let clk = rect_new(db.x1 + 8 * sc, db.y2 - 34 * sc, db.x2 - 8 * sc, db.y2 - 10 * sc)
+    fb_fill_rect(mut fb, clk, clip, p.document)
+    fb_draw_text(mut fb, clk.x1 + 42 * sc, clk.y1 + 9 * sc, b"09:59:00", sc, clip, p.on_document)
+
+    // Background unfocused window: Tracker.
+    let tr = rect_new(24 * sc, 54 * sc, 320 * sc, 250 * sc)
+    fb_draw_window(mut fb, tr, b"TRACKER", p, dark, false, sc, clip)
+    let tr_doc = rect_new(tr.x1 + 10 * sc, tr.y1 + 30 * sc, tr.x2 - 10 * sc, tr.y2 - 12 * sc)
+    fb_fill_rect(mut fb, tr_doc, clip, p.document)
+    fb_draw_text(mut fb, tr.x1 + 16 * sc, tr.y1 + 14 * sc, b"FILE  VIEW  QUERY", sc, clip, p.ink)
+    fb_fill_rect(mut fb, rect_new(tr_doc.x1 + 4 * sc, tr_doc.y1 + 4 * sc, tr_doc.x2 - 4 * sc, tr_doc.y1 + 22 * sc), clip, p.selection_bg)
+    fb_draw_text(mut fb, tr_doc.x1 + 10 * sc, tr_doc.y1 + 10 * sc, b"RBOXB-DESKTOP", sc, clip, p.on_selection)
+    fb_draw_text(mut fb, tr_doc.x1 + 10 * sc, tr_doc.y1 + 32 * sc, b"DESIGN.MD", sc, clip, p.on_document)
+    fb_draw_text(mut fb, tr_doc.x1 + 10 * sc, tr_doc.y1 + 52 * sc, b"PATTERNS.MD", sc, clip, p.on_document)
+    fb_draw_text(mut fb, tr_doc.x1 + 10 * sc, tr_doc.y1 + 72 * sc, b"RESULTS.TXT", sc, clip, p.on_document)
+
+    // Foreground focused window: DeskCalc.
+    let dc = rect_new(200 * sc, 150 * sc, 424 * sc, 368 * sc)
+    fb_draw_window(mut fb, dc, b"DESKCALC", p, dark, true, sc, clip)
+    let disp = rect_new(dc.x1 + 16 * sc, dc.y1 + 18 * sc, dc.x2 - 16 * sc, dc.y1 + 56 * sc)
+    fb_fill_rect(mut fb, disp, clip, p.document)
+    fb_fill_rect(mut fb, rect_new(disp.x1, disp.y1, disp.x2, disp.y1 + sc), clip, p.border)
+    fb_fill_rect(mut fb, rect_new(disp.x1, disp.y2 - sc, disp.x2, disp.y2), clip, p.border)
+    fb_draw_text(mut fb, disp.x2 - 64 * sc, disp.y1 + 16 * sc, b"22/7", sc, clip, p.on_document)
+    let labels: [[u8; 1]; 16] = [b"7", b"8", b"9", b"/", b"4", b"5", b"6", b"X", b"1", b"2", b"3", b"-", b"0", b".", b"=", b"+"]
+    for row: u64 in 0..4 {
+        for col: u64 in 0..4 {
+            let idx = row * 4 + col
+            let bx = dc.x1 + (16 + col.to_i32() * 49) * sc
+            let by = dc.y1 + (68 + row.to_i32() * 35) * sc
+            let br = rect_new(bx, by, bx + 44 * sc, by + 29 * sc)
+            let face = if idx == 14 { p.tab_active } else { p.button_normal }
+            fb_draw_button(mut fb, br, clip, face, labels[idx], sc)
+        }
+    }
+    encode_png_rgba(fb.width, fb.height, fb.pixels.view_of())
+}
+
+fn raster_counterexample() -> u64 {
+    // 1..513: Blinn div255 exact on all boundary multiples and midpoint pairs.
+    for a: u32 in 0..256 {
+        if blinn_div255(a * 255) != a { return 1 + a.to_u64() }
+    }
+    for t: u32 in 0..65026 {
+        let got = blinn_div255(t)
+        let exact = (t + 127) / 255
+        if got != exact { return 300 + t.to_u64() }
+    }
+    // 70000+: blend_over identity (alpha=0), overwrite (alpha=255), monotonicity.
+    let dst = Rgba { r: 20, g: 80, b: 140, a: 255 }
+    let src = Rgba { r: 220, g: 40, b: 60, a: 255 }
+    if !rgba_eq(blend_over(dst, Rgba { r: 99, g: 99, b: 99, a: 0 }), dst) { return 70000 }
+    if !rgba_eq(blend_over(dst, src), src) { return 70001 }
+    let half = blend_over(dst, Rgba { r: 220, g: 40, b: 60, a: 128 })
+    if half.r <= dst.r || half.r >= src.r || half.a != 255 { return 70002 }
+    // 70100+: ERF_Q15_LUT monotonic, odd symmetry, shadow mask bounds.
+    if erf_q15_from_q8(0) != 0 || erf_q15_from_q8(1024) != 32768 { return 70100 }
+    if erf_q15_from_q8(-256) != -erf_q15_from_q8(256) { return 70101 }
+    for i: u64 in 1..129 {
+        if ERF_Q15_LUT[i] < ERF_Q15_LUT[i - 1] { return 70110 + i }
+    }
+    if analytic_box_shadow_mask(Rect {}, 8, 0, 0) != 0 { return 70300 }
+    let center_m = analytic_box_shadow_mask(rect_new(0, 0, 100, 100), 8, 50, 50)
+    let far_m = analytic_box_shadow_mask(rect_new(0, 0, 100, 100), 8, 500, 500)
+    if center_m < 240 || far_m != 0 { return 70301 }
+    // 70400+: Night warmth 0% exact identity, 100% strictly reduces blue.
+    let w0 = night_warmth_px(rgba_rgb(0x4080ff), 0)
+    let w1 = night_warmth_px(rgba_rgb(0x4080ff), 100)
+    if !rgba_eq(w0, rgba_rgb(0x4080ff)) { return 70400 }
+    if w1.r != w0.r || w1.b >= w0.b { return 70401 }
+    // 70410+: Linear-light blend brighter than naive sRGB mid-mix for saturated red over green!
+    let naive = blend_over(Rgba { r: 0, g: 255, b: 0, a: 255 }, Rgba { r: 255, g: 0, b: 0, a: 128 })
+    let lin = blend_over_linear(Rgba { r: 0, g: 255, b: 0, a: 255 }, Rgba { r: 255, g: 0, b: 0, a: 128 })
+    if lin.r <= naive.r || lin.g <= naive.g { return 70410 }
+    // Bayer 4x4 dither breaks midpoint 127.5 (2040 q4) into alternating 127/128 values.
+    if bayer4_dither_u8(127 * 16 + 8, 0, 0) == bayer4_dither_u8(127 * 16 + 8, 1, 0) { return 70411 }
+    // Separable 1D shadow profile matches analytic_box_shadow_mask exactly!
+    let px_p: [u16; 16] = [0u16; 16]
+    let py_p: [u16; 16] = [0u16; 16]
+    shadow_precompute_1d(4, 12, 0, 16, 8, mut px_p)
+    shadow_precompute_1d(4, 12, 0, 16, 8, mut py_p)
+    let sep = ((((px_p[8].to_u64() * py_p[8].to_u64()) >> 15) * 255 + 16384) >> 15).to_u8()
+    if sep != analytic_box_shadow_mask(rect_new(4, 4, 12, 12), 8, 8, 8) { return 70412 }
+    0
+}
+
+const RASTER_OK: Verified = Verified(raster_counterexample())
+
+test "raster blinn erf shadow warmth invariants" {
+    assert raster_counterexample() == 0
+}
