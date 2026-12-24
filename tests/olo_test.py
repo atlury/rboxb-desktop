@@ -32,7 +32,7 @@ def main():
     assert p1.stdout == p2.stdout, "non-deterministic olo-screen --look PNG"
     decode_and_verify_png(p1.stdout, 640, 400)
     snap = ROOT / "tests" / "golden" / "agent-screen-1.png"
-    snap.write_bytes(p1.stdout)
+    assert snap.read_bytes() == p1.stdout, f"frame changed from {snap.name}"
     digest = hashlib.sha256(p1.stdout).hexdigest()[:16]
     print(f"olo-screen transcript OK (20 nodes, 7+5=12, human Take Control enforced, screen0 untouched)")
     print(f"PNG agent-screen-1     640x400 {len(p1.stdout):8}B sha256:{digest} deterministic+valid")

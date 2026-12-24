@@ -101,24 +101,25 @@ fn handle_live_repl_line(mut l: LiveDesktop, mut cache: Framebuffer, mut has_cac
         return false
     } else if equal(cmd, b"key") {
         let a = split_ws(line, 1)
-        if a.len >= 1 { live_handle_key(mut l, a[0]) }
-        has_png = false
+        if equal(a, b"space") { live_handle_key(mut l, 32) }
+        else if equal(a, b"tab") { live_handle_key(mut l, 9) }
+        else if equal(a, b"esc") { live_handle_key(mut l, 27) }
+        else if equal(a, b"backspace") { live_handle_key(mut l, 8) }
+        else if a.len == 1 { live_handle_key(mut l, a[0]) }
+        else { std.sys.Stdio.write_out("err\n")?; return true }
         std.sys.Stdio.write_out("ok\n")?
     } else if equal(cmd, b"palette") {
         let q = split_ws(line, 1)
         if q.len == 0 { live_toggle_palette(mut l) } else { live_set_palette_query(mut l, q) }
-        has_png = false
         std.sys.Stdio.write_out("ok\n")?
     } else if equal(cmd, b"rollup") {
         live_toggle_rollup(mut l)
-        has_png = false
         std.sys.Stdio.write_out("ok\n")?
     } else if equal(cmd, b"drag") {
         let a1 = split_ws(line, 1); let a2 = split_ws(line, 2)
         let dx = if a1.len > 0 { parse_i32_arg(a1) } else { 28i32 }
         let dy = if a2.len > 0 { parse_i32_arg(a2) } else { 12i32 }
         live_drag_edit(mut l, dx, dy)
-        has_png = false
         std.sys.Stdio.write_out("ok\n")?
     } else if equal(cmd, b"resize") {
         let es = split_ws(line, 1)
@@ -129,38 +130,30 @@ fn handle_live_repl_line(mut l: LiveDesktop, mut cache: Framebuffer, mut has_cac
         let dx = parse_i32_arg(split_ws(line, 2))
         let dy = parse_i32_arg(split_ws(line, 3))
         live_resize_edit(mut l, edge, dx, dy)
-        has_png = false
         std.sys.Stdio.write_out("ok\n")?
     } else if equal(cmd, b"max") {
         live_toggle_max_edit(mut l)
-        has_png = false
         std.sys.Stdio.write_out("ok\n")?
     } else if equal(cmd, b"min") {
         live_minimize_edit(mut l)
-        has_png = false
         std.sys.Stdio.write_out("ok\n")?
     } else if equal(cmd, b"restore") {
         live_restore_edit(mut l)
-        has_png = false
         std.sys.Stdio.write_out("ok\n")?
     } else if equal(cmd, b"close") {
         live_close_edit(mut l)
-        has_png = false
         std.sys.Stdio.write_out("ok\n")?
     } else if equal(cmd, b"reopen") {
         live_reopen_edit(mut l)
-        has_png = false
         std.sys.Stdio.write_out("ok\n")?
     } else if equal(cmd, b"snap") {
         let s = split_ws(line, 1)
         let side = if equal(s, b"l") { SNAP_LEFT } else if equal(s, b"r") { SNAP_RIGHT } else if equal(s, b"top") { SNAP_MAX } else { SNAP_NONE }
         live_snap_edit(mut l, side)
-        has_png = false
         std.sys.Stdio.write_out("ok\n")?
     } else if equal(cmd, b"dblclick") {
         let t = parse_i32_arg(split_ws(line, 1))
         let hit = live_dblclick_titlebar(mut l, if t < 0 { 0u64 } else { t.to_u64() })
-        if hit { has_png = false }
         std.sys.Stdio.write_out(if hit { "max_toggle\n" } else { "click\n" })?
     } else if equal(cmd, b"wmstate") {
         let o = std.bytes.Bytes.new()
@@ -178,13 +171,11 @@ fn handle_live_repl_line(mut l: LiveDesktop, mut cache: Framebuffer, mut has_cac
         let py = parse_i32_arg(split_ws(line, 2))
         let t = parse_i32_arg(split_ws(line, 3))
         let z = live_pointer_click(mut l, px, py, if t < 0 { 0u64 } else { t.to_u64() })
-        has_png = false
         let o = std.bytes.Bytes.new()
         o.push_str("zone="); o.push_u64(z.to_u64()); o.push_str(" focus="); o.push_u64(l.focused_win_id.to_u64()); o.push_byte(10)
         std.sys.Stdio.write_out(o.view_of())?
     } else if equal(cmd, b"alttab") {
         let f = live_alt_tab(mut l)
-        has_png = false
         let o = std.bytes.Bytes.new()
         o.push_str("focus="); o.push_u64(f.to_u64()); o.push_byte(10)
         std.sys.Stdio.write_out(o.view_of())?
@@ -194,7 +185,6 @@ fn handle_live_repl_line(mut l: LiveDesktop, mut cache: Framebuffer, mut has_cac
         let cw = if w < 80 { 80 } else if w > 4096 { 4096 } else { w }
         let ch = if h < 70 { 70 } else if h > 4096 { 4096 } else { h }
         live_reclamp_edit(mut l, rect_new(0, 22, cw, ch))
-        has_png = false
         std.sys.Stdio.write_out("ok\n")?
     } else if equal(cmd, b"olobounds") {
         let o = std.bytes.Bytes.new()
@@ -207,11 +197,9 @@ fn handle_live_repl_line(mut l: LiveDesktop, mut cache: Framebuffer, mut has_cac
         std.sys.Stdio.write_out(o.view_of())?
     } else if equal(cmd, b"filter") {
         live_set_tracker_filter(mut l, split_ws(line, 1))
-        has_png = false
         std.sys.Stdio.write_out("ok\n")?
     } else if equal(cmd, b"tick") {
         live_tick(mut l)
-        has_png = false
         std.sys.Stdio.write_out("ok\n")?
     } else if equal(cmd, b"raw") {
         let redrawn = live_render_fb_cached(mut l, mut cache, mut has_cache)

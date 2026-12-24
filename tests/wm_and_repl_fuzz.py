@@ -39,7 +39,7 @@ def fuzz_repl(desk_bin):
 
     try:
         # 1. Deterministic pointer button routing (close/reopen, zoom, min/restore, titlebar dblclick, alttab).
-        assert send("pointer 20 10 100") == "zone=3 focus=1" # HIT_CLOSE on wm_edit (x=16,y=24 -> ty1=2)
+        assert send("pointer 20 10 100") == "zone=3 focus=2" # HIT_CLOSE on wm_edit (x=16,y=24 -> ty1=2)
         st, *_ = check_invariants(send, step="ptr-close")
         assert st == 5
         assert send("alttab") == "focus=2" # skips closed wm_edit!

@@ -57,38 +57,27 @@ fn live_new() -> LiveDesktop {
 
 // Handle real interactive events (used by macOS window, QEMU evdev loop, and tests).
 fn live_handle_key(mut l: LiveDesktop, ch: u8) {
-    l.events_handled += 1
-    if ch == 27 { // ESC closes Command Palette
-        l.palette_open = false
-        return
-    }
-    if ch == 9 { // TAB toggles tab roll-up on StyledEdit!
-        wm_toggle_rollup(mut l.wm_edit)
-        return
-    }
-    if ch == 16 { // Ctrl+P toggles Command Palette anytime without hijacking literal SPACE!
-        l.palette_open = !l.palette_open
-        return
-    }
-    if ch == 32 && !l.palette_open && l.events_handled == 1 {
-        l.palette_open = true
-        return
-    }
+    if ch == 16 || (ch == 27 && l.palette_open) { live_toggle_palette(mut l); return }
+    let erase = ch == 8 || ch == 127
+    let printable = ch >= 32 && ch <= 126
     if l.palette_open {
-        if ch == 8 || ch == 127 {
-            if l.query_len > 0 { l.query_len -= 1 }
-        } else if ch >= 32 && ch <= 126 && l.query_len < 16 {
+        if erase && l.query_len > 0 { l.query_len -= 1 }
+        else if printable && l.query_len < 16 {
             l.query_buf[l.query_len] = ch
             l.query_len += 1
-        }
+        } else { return }
     } else {
-        if ch == 8 || ch == 127 {
-            let _ = gb_backspace(mut l.editor)
-        } else if ch >= 32 && ch <= 126 {
+        if l.focused_win_id != l.wm_edit.id || !wm_is_visible(l.wm_edit) { return }
+        if ch == 9 { live_toggle_rollup(mut l); return }
+        if l.wm_edit.rolled { return }
+        if erase {
+            if !gb_backspace(mut l.editor) { return }
+        } else if printable {
             let one: [u8; 1] = [ch]
-            let _ = gb_insert_bytes(mut l.editor, one)
-        }
+            if !gb_insert_bytes(mut l.editor, one) { return }
+        } else { return }
     }
+    l.events_handled += 1
 }
 
 fn live_toggle_palette(mut l: LiveDesktop) {
@@ -130,22 +119,34 @@ fn live_snap_edit(mut l: LiveDesktop, side: u8) {
 }
 
 fn live_minimize_edit(mut l: LiveDesktop) {
+    if !wm_is_visible(l.wm_edit) { return }
     wm_minimize(mut l.wm_edit)
+    l.focused_win_id = l.wm_tiles.id
+    l.dbl = DblClickState {}
     l.events_handled += 1
 }
 
 fn live_restore_edit(mut l: LiveDesktop) {
+    if l.wm_edit.state == WIN_CLOSED { return }
     wm_restore(mut l.wm_edit)
+    l.focused_win_id = l.wm_edit.id
+    l.dbl = DblClickState {}
     l.events_handled += 1
 }
 
 fn live_close_edit(mut l: LiveDesktop) {
+    if l.wm_edit.state == WIN_CLOSED { return }
     wm_close(mut l.wm_edit)
+    l.focused_win_id = l.wm_tiles.id
+    l.dbl = DblClickState {}
     l.events_handled += 1
 }
 
 fn live_reopen_edit(mut l: LiveDesktop) {
+    if l.wm_edit.state != WIN_CLOSED { return }
     wm_reopen(mut l.wm_edit)
+    l.focused_win_id = l.wm_edit.id
+    l.dbl = DblClickState {}
     l.events_handled += 1
 }
 
@@ -160,31 +161,34 @@ fn live_reclamp_edit(mut l: LiveDesktop, new_work: Rect) {
     l.events_handled += 1
 }
 
-// Multi-window pointer click & Z-order routing via WmManager + wm_hit_zone!
-fn live_pointer_click(mut l: LiveDesktop, px: i32, py: i32, now_ms: u64) -> u8 {
-    // Deskbar pill restores/reopens hidden StyledEdit.
-    if !wm_is_visible(l.wm_edit) && px >= 476 && px < 628 && py >= 370 && py < 392 {
-        if l.wm_edit.state == WIN_MINIMIZED { wm_restore(mut l.wm_edit) } else { wm_reopen(mut l.wm_edit) }
-        l.focused_win_id = l.wm_edit.id
-        l.events_handled += 1
-        return HIT_TITLEBAR
-    }
+fn live_stack(l: LiveDesktop) -> WmManager {
     let mgr = WmManager { count: 2 }
     mgr.wins[0] = l.wm_edit
     mgr.wins[1] = l.wm_tiles
-    if l.focused_win_id == 2 { mgr.order[0] = 0; mgr.order[1] = 1 } else { mgr.order[0] = 1; mgr.order[1] = 0 }
-    let hit = wm_mgr_hit(mgr, px, py, 6)
+    if l.focused_win_id == l.wm_tiles.id { mgr.order[0] = 0; mgr.order[1] = 1 } else { mgr.order[0] = 1; mgr.order[1] = 0 }
+    mgr
+}
+
+fn live_pointer_click(mut l: LiveDesktop, px: i32, py: i32, now_ms: u64) -> u8 {
+    if l.palette_open { return HIT_NONE }
+    if !wm_is_visible(l.wm_edit) && px >= 476 && px < 628 && py >= 370 && py < 392 {
+        if l.wm_edit.state == WIN_MINIMIZED { live_restore_edit(mut l) } else { live_reopen_edit(mut l) }
+        return HIT_TITLEBAR
+    }
+    let hit = wm_mgr_hit(live_stack(l), px, py, 6)
     if !hit.found { return HIT_NONE }
-    let _ = wm_mgr_raise(mut mgr, hit.win_id)
-    l.focused_win_id = hit.win_id
-    l.events_handled += 1
+    if hit.win_id != l.focused_win_id {
+        l.dbl = DblClickState {}
+        l.focused_win_id = hit.win_id
+        l.events_handled += 1
+    }
     if hit.win_id == l.wm_edit.id {
-        if hit.zone == HIT_CLOSE { wm_close(mut l.wm_edit) }
-        else if hit.zone == HIT_ZOOM { wm_toggle_maximize(mut l.wm_edit, rect_new(0, 22, 480, 396)) }
-        else if hit.zone == HIT_MINIMIZE { wm_minimize(mut l.wm_edit) }
+        if hit.zone == HIT_CLOSE { live_close_edit(mut l) }
+        else if hit.zone == HIT_ZOOM { live_toggle_max_edit(mut l) }
+        else if hit.zone == HIT_MINIMIZE { live_minimize_edit(mut l) }
         else if hit.zone == HIT_TITLEBAR {
             if wm_check_dblclick(mut l.dbl, l.wm_edit.id, px, py, now_ms) {
-                wm_toggle_maximize(mut l.wm_edit, rect_new(0, 22, 480, 396))
+                live_toggle_max_edit(mut l)
             }
         }
     }
@@ -192,13 +196,14 @@ fn live_pointer_click(mut l: LiveDesktop, px: i32, py: i32, now_ms: u64) -> u8 {
 }
 
 fn live_alt_tab(mut l: LiveDesktop) -> u8 {
-    let mgr = WmManager { count: 2 }
-    mgr.wins[0] = l.wm_edit
-    mgr.wins[1] = l.wm_tiles
-    if l.focused_win_id == 2 { mgr.order[0] = 0; mgr.order[1] = 1 } else { mgr.order[0] = 1; mgr.order[1] = 0 }
+    if l.palette_open { return l.focused_win_id }
+    let mgr = live_stack(l)
     let nxt = wm_mgr_alt_tab(mut mgr)
-    if nxt != 0 { l.focused_win_id = nxt }
-    l.events_handled += 1
+    if nxt != 0 {
+        l.dbl = DblClickState {}
+        l.focused_win_id = nxt
+        l.events_handled += 1
+    }
     l.focused_win_id
 }
 
@@ -218,38 +223,8 @@ fn live_tick(mut l: LiveDesktop) {
         l.dsp_freq = if l.dsp_freq == 440 { 660 } else { 440 }
     }
     l.ticks += 1
+    l.events_handled += 1
     lazy_screen_tick(mut l.lazy, 16, 640, 400)
-}
-
-fn live_digest(l: LiveDesktop) -> u64 {
-    let h = 14695981039346656037u64
-    let snap: [u8; 128] = [0u8; 128]
-    let n = gb_snapshot(l.editor, mut snap)
-    let lens: [u8; 3] = [n.to_u8(), l.query_len.to_u8(), l.tracker_filter_len.to_u8()]
-    h = fnv1a_update(h, lens)
-    h = fnv1a_update(h, snap[..n])
-    h = fnv1a_update(h, l.query_buf[..l.query_len])
-    h = fnv1a_update(h, l.tracker_filter[..l.tracker_filter_len])
-    let meta: [u8; 40] = [0u8; 40]
-    meta[0] = if l.palette_open { 1 } else { 0 }
-    meta[1] = if l.wm_edit.rolled { 1 } else { 0 }
-    meta[2] = (l.theme_id & 255).to_u8()
-    meta[3] = (l.editor.gap_start & 255).to_u8()
-    let wx = l.wm_edit.x.to_u32(); let wy = l.wm_edit.y.to_u32()
-    let ww = l.wm_edit.w.to_u32(); let wh = l.wm_edit.h.to_u32()
-    for i: u64 in 0..4 {
-        meta[4 + i] = ((wx >> (i * 8).to_u32()) & 255).to_u8()
-        meta[8 + i] = ((wy >> (i * 8).to_u32()) & 255).to_u8()
-        meta[32 + i] = ((ww >> (i * 8).to_u32()) & 255).to_u8()
-        meta[36 + i] = ((wh >> (i * 8).to_u32()) & 255).to_u8()
-    }
-    meta[3] = meta[3] ^ (l.wm_edit.state << 5)
-    for i: u64 in 0..8 {
-        meta[12 + i] = ((l.ticks >> (i * 8).to_u32()) & 255).to_u8()
-        meta[20 + i] = ((l.events_handled >> (i * 8).to_u32()) & 255).to_u8()
-    }
-    for i: u64 in 0..4 { meta[28 + i] = ((l.dsp_freq >> (i * 8).to_u32()) & 255).to_u8() }
-    fnv1a_update(h, meta)
 }
 
 // Blit a 16x16 HVIF RGBA8888 icon buffer onto Framebuffer at (ox, oy).
@@ -319,27 +294,34 @@ fn live_badge_hvif(r: u8, g: u8, b: u8) -> HvifIcon {
 
 // Damage-skipping cached renderer: returns true if re-rasterized, false if skipped (zero work!).
 fn live_render_fb_cached(mut l: LiveDesktop, mut cache: Framebuffer, mut has_cache: bool) -> bool {
-    let should = idle_should_render(mut l.idle, live_digest(l))
+    let should = idle_should_render(mut l.idle, l.events_handled)
     if has_cache && !should { return false }
     cache = live_render_fb(mut l)
     has_cache = true
     true
 }
 
-// Render the complete live-wired 640x400 BeOS/Olo desktop calling ALL 6 new modules directly!
-fn live_render_fb(mut l: LiveDesktop) -> Framebuffer {
-    let p = build_palette(l.theme_id)
-    let dark = seed_at(l.theme_id).dark
-    let fb = fb_new(640, 400, p.desktop)
-    let clip = fb_bounds(fb)
-    let _ = idle_should_render(mut l.idle, live_digest(l))
+// Use the same title extent and control rectangles as wm_hit_zone.
+fn live_frame(mut fb: Framebuffer, r: Rect, title: [u8], p: Palette, dark: bool, active: bool, rolled: bool, edit: bool, clip: Rect) {
+    let tab = rect_new(r.x1, r.y1 - METRIC_TAB_HEIGHT, r.x2, r.y1)
+    let t = if active { p.tab_active } else { p.tab_inactive }
+    if !rolled {
+        fb_draw_shadow(mut fb, r, clip, 6, 96, 4)
+        fb_fill_rect(mut fb, r, clip, p.panel)
+        fb_draw_bevel_frame(mut fb, r, clip, bevel_rings(p, dark, active), 1)
+    }
+    fb_fill_gradient_v(mut fb, tab, clip, t.top, t.bottom)
+    fb_draw_text(mut fb, tab.x1 + 23, tab.y1 + 7, title, 1, clip, t.fg)
+    if edit {
+        let xs: [i32; 3] = [tab.x1 + 4, tab.x2 - 36, tab.x2 - 18]
+        for i: u64 in 0..3 {
+            let x = xs[i]
+            fb_draw_button(mut fb, rect_new(x, tab.y1 + 4, x + 14, tab.y1 + 18), clip, t, b"", 1)
+        }
+    }
+}
 
-    let folder_ic = live_folder_hvif()
-    let calc_ic = live_badge_hvif(250, 195, 45)
-    let cal_ic = live_badge_hvif(70, 175, 110)
-    let tile_ic = live_badge_hvif(80, 130, 220)
-
-    // --- 1. StyledEdit (live UTF-8 GapBuffer + full WmWindow state machine!) ---
+fn live_draw_edit(mut l: LiveDesktop, mut fb: Framebuffer, p: Palette, dark: bool, active: bool, clip: Rect) {
     let er = rect_new(l.wm_edit.x, l.wm_edit.y, l.wm_edit.x + l.wm_edit.w, l.wm_edit.y + wm_effective_height(l.wm_edit))
     if !wm_is_visible(l.wm_edit) {
         // Hidden while minimized or closed; Deskbar pill stays visible for restore/reopen.
@@ -347,21 +329,9 @@ fn live_render_fb(mut l: LiveDesktop) -> Framebuffer {
         fb_fill_rect(mut fb, pill, clip, p.button_normal.top)
         let pill_lbl: [u8; 19] = if l.wm_edit.state == WIN_MINIMIZED { b"STYLEDEDIT [MIN]   " } else { b"STYLEDEDIT [CLOSED]" }
         fb_draw_text(mut fb, pill.x1 + 8, pill.y1 + 7, pill_lbl, 1, clip, p.ink)
-    } else if l.wm_edit.rolled {
-        let tab = rect_new(er.x1, er.y1, er.x1 + 160, er.y1 + 22)
-        fb_fill_gradient_v(mut fb, tab, clip, p.tab_active.top, p.tab_active.bottom)
-        fb_draw_text(mut fb, tab.x1 + 24, tab.y1 + 7, b"STYLEDEDIT [ROLLED]", 1, clip, p.ink)
-        fb_blit_hvif16(mut fb, er.x1 + 6, er.y1 - 19, folder_ic, clip)
     } else {
-        let title: [u8; 10] = b"STYLEDEDIT"
-        fb_draw_window(mut fb, er, title, p, dark, true, 1, clip)
-        if l.wm_edit.state == WIN_MAXIMIZED {
-            fb_draw_text(mut fb, er.x1 + 100, er.y1 - 14, b"[MAX]", 1, clip, p.tab_active.fg)
-        } else if l.wm_edit.state == WIN_SNAPPED_L {
-            fb_draw_text(mut fb, er.x1 + 100, er.y1 - 14, b"[L]", 1, clip, p.tab_active.fg)
-        } else if l.wm_edit.state == WIN_SNAPPED_R {
-            fb_draw_text(mut fb, er.x1 + 100, er.y1 - 14, b"[R]", 1, clip, p.tab_active.fg)
-        }
+        live_frame(mut fb, er, b"STYLEDEDIT", p, dark, active, l.wm_edit.rolled, true, clip)
+        if l.wm_edit.rolled { return }
         let edoc = rect_new(er.x1 + 10, er.y1 + 14, er.x2 - 10, er.y2 - 10)
         fb_fill_rect(mut fb, edoc, clip, p.document)
         let snap: [u8; 128] = [0u8; 128]
@@ -370,19 +340,20 @@ fn live_render_fb(mut l: LiveDesktop) -> Framebuffer {
         fb_draw_text(mut fb, edoc.x1 + 8, edoc.y1 + 12, snap[..show], 1, clip, p.on_document)
         // Blinking integer cursor bar at GapBuffer gap_start.
         let cx = edoc.x1 + 8 + l.editor.gap_start.to_i32() * 6
-        if cx < edoc.x2 - 4 { fb_fill_rect(mut fb, rect_new(cx, edoc.y1 + 10, cx + 2, edoc.y1 + 22), clip, p.unread_dot) }
+        if active && cx < edoc.x2 - 4 { fb_fill_rect(mut fb, rect_new(cx, edoc.y1 + 10, cx + 2, edoc.y1 + 22), clip, p.unread_dot) }
         fb_draw_text(mut fb, edoc.x1 + 8, edoc.y1 + 36, b"GAPBUFFER UTF-8 LIVE", 1, clip, p.muted_ink)
-        fb_draw_text(mut fb, edoc.x1 + 8, edoc.y1 + 52, b"TAB:ROLL  SPACE:PALETTE", 1, clip, p.muted_ink)
+        fb_draw_text(mut fb, edoc.x1 + 8, edoc.y1 + 52, b"TAB ROLL  CTRL-P PALETTE", 1, clip, p.muted_ink)
         fb_draw_text(mut fb, edoc.x1 + 8, edoc.y1 + 70, b"SKIP:", 1, clip, p.ink)
         fb_draw_u64(mut fb, edoc.x1 + 44, edoc.y1 + 70, l.idle.skipped, clip, p.success)
         fb_draw_text(mut fb, edoc.x1 + 80, edoc.y1 + 70, b"TICK:", 1, clip, p.ink)
         fb_draw_u64(mut fb, edoc.x1 + 116, edoc.y1 + 70, l.ticks, clip, p.success)
-        fb_blit_hvif16(mut fb, er.x1 + 6, er.y1 - 19, folder_ic, clip)
     }
+}
 
-    // --- 2. CSR 32x32 Tile-Binned Live Preview + TrueType Vector Glyph Atlas Panel ---
-    let tr = rect_new(258, 24, 466, 178)
-    fb_draw_window(mut fb, tr, b"CSR TILES + TTF", p, dark, false, 1, clip)
+fn live_draw_tiles(mut l: LiveDesktop, mut fb: Framebuffer, p: Palette, dark: bool, active: bool, clip: Rect, folder_ic: HvifIcon, calc_ic: HvifIcon) {
+    let w = l.wm_tiles
+    let tr = rect_new(w.x, w.y, w.x + w.w, w.y + w.h)
+    live_frame(mut fb, tr, b"CSR TILES + TTF", p, dark, active, false, false, clip)
     let prims: [TilePrim; 3] = [
         TilePrim { x1: 0, y1: 0, x2: 128, y2: 128, color: Rgba { r: 34, g: 70, b: 112, a: 255 } },
         TilePrim { x1: 0, y1: 0, x2: 64, y2: 64, color: Rgba { r: 220, g: 158, b: 40, a: 255 } },
@@ -426,7 +397,18 @@ fn live_render_fb(mut l: LiveDesktop) -> Framebuffer {
     fb_draw_u64(mut fb, tr.x1 + 140, tr.y1 + 92, skipped, clip, p.success)
     fb_draw_text(mut fb, tr.x1 + 14, tr.y1 + 109, b"SKYLINE 2-BANK ATLAS", 1, clip, p.muted_ink)
     fb_draw_text(mut fb, tr.x1 + 14, tr.y1 + 125, b"WANG Q8 BEZIER + CMAP4", 1, clip, p.muted_ink)
-    fb_blit_hvif16(mut fb, tr.x1 + 6, tr.y1 - 19, tile_ic, clip)
+}
+
+// Render the complete live-wired 640x400 BeOS/Olo desktop calling ALL 6 new modules directly!
+fn live_render_fb(mut l: LiveDesktop) -> Framebuffer {
+    let p = build_palette(l.theme_id)
+    let dark = seed_at(l.theme_id).dark
+    let fb = fb_new(640, 400, p.desktop)
+    let clip = fb_bounds(fb)
+
+    let folder_ic = live_folder_hvif()
+    let calc_ic = live_badge_hvif(250, 195, 45)
+    let cal_ic = live_badge_hvif(70, 175, 110)
 
     // --- 3. Live Tracker (16B POD PMA + Crochemore-Perrin Two-Way O(n) exact search!) ---
     let kr = rect_new(16, 208, 240, 384)
@@ -484,6 +466,14 @@ fn live_render_fb(mut l: LiveDesktop) -> Framebuffer {
     fb_draw_u64(mut fb, wbox.x1 + 56, wbox.y1 + 4, l.dsp_freq.to_u64(), clip, p.tab_active.top)
     fb_blit_hvif16(mut fb, cr.x1 + 6, cr.y1 - 19, cal_ic, clip)
 
+    let stack = live_stack(l)
+    for i: u64 in 0..stack.count {
+        let w = stack.wins[stack.order[i].to_u64()]
+        let active = !l.palette_open && w.id == l.focused_win_id
+        if w.id == l.wm_edit.id { live_draw_edit(mut l, mut fb, p, dark, active, clip) }
+        else { live_draw_tiles(mut l, mut fb, p, dark, active, clip, folder_ic, calc_ic) }
+    }
+
     // --- 5. Right-side Deskbar with HVIF icons + live module status ---
     let db = rect_new(478, 0, 640, 260)
     fb_draw_shadow(mut fb, db, clip, 5, 80, 3)
@@ -491,22 +481,12 @@ fn live_render_fb(mut l: LiveDesktop) -> Framebuffer {
     fb_draw_bevel_frame(mut fb, db, clip, bevel_rings(p, dark, true), 1)
     let hdr = rect_new(db.x1 + 6, db.y1 + 6, db.x2 - 6, db.y1 + 30)
     fb_fill_gradient_v(mut fb, hdr, clip, p.button_normal.top, p.button_normal.bottom)
-    // Live chrome/damage/RT-guard wiring from kit_ext + gfx_ext:
-    let title_buf: [u8; 64] = [0u8; 64]
-    let tn = truncate_ellipsis_px(b"RBOXB LIVE 37G", 140, 6, mut title_buf)
-    fb_draw_text(mut fb, hdr.x1 + 8, hdr.y1 + 8, title_buf[..tn], 1, clip, p.ink)
-    let _ = aqua_traffic_light_x(er.x1, 0)
-    let _ = modern_bar_button_x(hdr.x2, 0)
-    let _ = rt_tier_for_window(true, true)
-    let dmg = DoubleBufferDamage {}
-    db_damage_push(mut dmg, er)
-    let _ = db_damage_swap(mut dmg)
-    let _ = compute_visible_back(tr, er)
+    fb_draw_text(mut fb, hdr.x1 + 8, hdr.y1 + 8, b"RBOXB LIVE", 1, clip, p.ink)
     let items: [[u8; 11]; 8] = [
         b"TRACKER    ", b"DESKCALC   ", b"TERMINAL   ", b"PREFERENCES",
         b"ACTIVITY   ", b"AGNT SCRNS ", b"STYLEDEDIT ", b"CALENDAR   ",
     ]
-    let top_idx = if l.query_len > 0 { palette_top_app(l.query_buf[..l.query_len]) } else { 6 }
+    let top_idx = if l.palette_open { palette_top_app(l.query_buf[..l.query_len]) } else if l.focused_win_id == l.wm_edit.id { 6u8 } else { 255u8 }
     for i: u64 in 0..8 {
         let ry = 36 + i.to_i32() * 22
         let rr = rect_new(486, ry, 632, ry + 19)
@@ -517,7 +497,7 @@ fn live_render_fb(mut l: LiveDesktop) -> Framebuffer {
     fb_draw_text(mut fb, 490, 224, b"EVTS:", 1, clip, p.ink)
     fb_draw_u64(mut fb, 526, 224, l.events_handled, clip, p.success)
     fb_draw_text(mut fb, 490, 240, b"EV:", 1, clip, p.muted_ink)
-    fb_draw_text(mut fb, 512, 240, if l.palette_open { b"PALETTE" } else { b"EDITOR " }, 1, clip, p.ink)
+    fb_draw_text(mut fb, 512, 240, if l.palette_open { b"PALETTE" } else if l.focused_win_id == l.wm_edit.id { b"EDITOR " } else { b"TILES  " }, 1, clip, p.ink)
 
     // --- 6. Live Gotoh Fuzzy Command Palette Overlay ---
     if l.palette_open {
@@ -553,11 +533,11 @@ fn live_counterexample() -> u64 {
     if bins.total != 29 || bins.overflow { return 1 }
     if !live_folder_hvif().valid || !live_badge_hvif(250, 195, 45).valid { return 2 }
     if !atlas_lookup(mut l.atlas, 65).found || l.atlas.hits != 1 { return 3 }
-    // Verify Gotoh Command Palette overlay mutates state & changes digest!
-    let d0 = live_digest(l)
+    let d0 = l.events_handled
     live_set_palette_query(mut l, b"cal")
     if !l.palette_open || palette_top_app(l.query_buf[..l.query_len]) != 7 { return 4 }
-    if live_digest(l) == d0 { return 5 }
+    if l.events_handled == d0 { return 5 }
+    live_toggle_palette(mut l)
     // Verify live tab roll-up, drag clamp, tracker Two-Way filter & wheel ticks!
     live_toggle_rollup(mut l)
     if !l.wm_edit.rolled || wm_effective_height(l.wm_edit) != 22 { return 6 }
@@ -567,6 +547,19 @@ fn live_counterexample() -> u64 {
     if l.tracker_filter_len != 3 { return 8 }
     for _: u64 in 0..4 { live_tick(mut l) }
     if l.ticks != 4 || l.dsp_freq != 660 { return 9 }
+    // Cross focus, visibility, roll-up and modal ownership.
+    for mask: u8 in 0..16 {
+        let x = LiveDesktop {}
+        if (mask & 1) != 0 { x.focused_win_id = 2 }
+        if (mask & 2) != 0 { x.wm_edit.state = WIN_MINIMIZED }
+        x.wm_edit.rolled = (mask & 4) != 0
+        x.palette_open = (mask & 8) != 0
+        live_handle_key(mut x, 65)
+        if (x.editor.gap_start == 1) != (mask == 0) { return 10 }
+        if (x.query_len == 1) != x.palette_open { return 11 }
+        live_handle_key(mut x, 8)
+        if x.editor.gap_start != 0 || x.query_len != 0 { return 12 }
+    }
     0
 }
 

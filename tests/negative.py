@@ -109,6 +109,8 @@ MODEL_MUTATIONS = [
      "if !hvif_decode_16(bad).valid { return 5 }", 5),
     ("EXTRAS", "extras.blood", "if palette_top_app(b\"dc\") != 1 { return 30 }",
      "if palette_top_app(b\"dc\") == 1 { return 30 }", 30),
+    ("LIVE", "live.blood", "if l.focused_win_id != l.wm_edit.id || !wm_is_visible(l.wm_edit) { return }",
+     "if !wm_is_visible(l.wm_edit) { return }", 10),
     ("LIVE", "live.blood", "if bins.total != 29 || bins.overflow { return 1 }",
      "if bins.total != 0 || bins.overflow { return 1 }", 1),
     ("AUDIO", "audio.blood", "if last_dec >= 0 { return 10 }",

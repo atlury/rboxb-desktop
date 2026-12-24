@@ -47,7 +47,7 @@ def main():
         assert p1.stdout == p2.stdout, f"non-deterministic PNG for {label}"
         decode_and_verify_png(p1.stdout, w, h)
         out = GOLDEN_DIR / f"{label}.png"
-        out.write_bytes(p1.stdout)
+        assert out.read_bytes() == p1.stdout, f"frame changed from {out.name}"
         digest = hashlib.sha256(p1.stdout).hexdigest()[:16]
         print(f"PNG {label:18} {w}x{h:3} {len(p1.stdout):8}B sha256:{digest} deterministic+valid")
     print(f"Verified {len(CASES)} golden PNG frames (independent CRC-32 + zlib + Paeth)")
