@@ -63,10 +63,7 @@ docker run --rm \
     [ -d "$compiler/std-store" ] && export BLOOD_STD_STORE="$compiler/std-store"
     export PATH="$compiler:$PATH"
     mkdir -p "$tmp/pkg" /out/initrd/bin /out/initrd/lib/x86_64-linux-gnu /out/initrd/lib64
-    for m in check theme region layout scene font raster vector wire display deskcalc vt500 query desk auth share pqc linux_abi pma kit tile atlas hvif extras live audio compositor apps2 bfs_wal codec_ext live24 deep desk_main; do
-      cp "/work/src/$m.blood" "$tmp/pkg/$m.blood"
-    done
-    printf "Package { name: \"rbd\", entry: \"rbd.main\", caps: [.Stdio, .Env] }\n" > "$tmp/pkg/package.blood"
+    PYTHONPATH=/work python3 -B -c "import build,sys;build.package(build.Path(sys.argv[1]), \"rbd-desk\")" "$tmp/pkg"
     (cd "$tmp/pkg" && blood build --release --opt z -o /out/initrd/bin/rbd-desk >/dev/null)
     gcc -O2 -static /work/platform/kms_ci_init.c -o /out/initrd/init
     chmod +x /out/initrd/init /out/initrd/bin/rbd-desk

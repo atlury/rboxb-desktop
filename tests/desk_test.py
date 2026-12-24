@@ -16,6 +16,9 @@ def live_frames(desk):
     def text(pixels):
         return b"".join(pixels[4*(640*y+26):4*(640*y+230)] for y in range(38, 66))
 
+    seq = b"damage\ndamage\nalttab\ndamage\nkey X\ndamage\nquit\n"
+    stream = sp.check_output([desk, "--live-repl"], input=seq, timeout=10)
+    assert stream == b"rgba\n" + frame()[1] + b"idle\nfocus=2\nrgba\n" + frame("alttab")[1] + b"ok\nidle\nbye\n"
     base = frame()[1]
     typed = frame("key X")[1]
     assert text(base) != text(typed)

@@ -343,8 +343,8 @@ fn live_draw_edit(mut l: LiveDesktop, mut fb: Framebuffer, p: Palette, dark: boo
         if active && cx < edoc.x2 - 4 { fb_fill_rect(mut fb, rect_new(cx, edoc.y1 + 10, cx + 2, edoc.y1 + 22), clip, p.unread_dot) }
         fb_draw_text(mut fb, edoc.x1 + 8, edoc.y1 + 36, b"GAPBUFFER UTF-8 LIVE", 1, clip, p.muted_ink)
         fb_draw_text(mut fb, edoc.x1 + 8, edoc.y1 + 52, b"TAB ROLL  CTRL-P PALETTE", 1, clip, p.muted_ink)
-        fb_draw_text(mut fb, edoc.x1 + 8, edoc.y1 + 70, b"SKIP:", 1, clip, p.ink)
-        fb_draw_u64(mut fb, edoc.x1 + 44, edoc.y1 + 70, l.idle.skipped, clip, p.success)
+        fb_draw_text(mut fb, edoc.x1 + 8, edoc.y1 + 70, b"BYTES", 1, clip, p.ink)
+        fb_draw_u64(mut fb, edoc.x1 + 44, edoc.y1 + 70, n, clip, p.success)
         fb_draw_text(mut fb, edoc.x1 + 80, edoc.y1 + 70, b"TICK:", 1, clip, p.ink)
         fb_draw_u64(mut fb, edoc.x1 + 116, edoc.y1 + 70, l.ticks, clip, p.success)
     }
@@ -382,15 +382,14 @@ fn live_draw_tiles(mut l: LiveDesktop, mut fb: Framebuffer, p: Palette, dark: bo
     let gc = VecCanvas {}
     let _ = ttf_raster_simple_glyph(box_glyf, 250, mut gc)
     let ga = vec_resolve(gc)
-    let _ = atlas_lookup(mut l.atlas, 65)
+    let glyph = atlas_lookup(mut l.atlas, 65)
     let atlas_box = rect_new(tr.x1 + 92, tr.y1 + 22, tr.x1 + 188, tr.y1 + 86)
     fb_fill_rect(mut fb, atlas_box, clip, p.document)
     fb_blit_alpha16(mut fb, atlas_box.x1 + 10, atlas_box.y1 + 10, ga, p.on_document, clip)
     fb_blit_hvif16(mut fb, atlas_box.x1 + 38, atlas_box.y1 + 10, folder_ic, clip)
     fb_blit_hvif16(mut fb, atlas_box.x1 + 66, atlas_box.y1 + 10, calc_ic, clip)
     fb_draw_text(mut fb, atlas_box.x1 + 8, atlas_box.y1 + 38, b"GLYPH+HVIF", 1, clip, p.muted_ink)
-    fb_draw_text(mut fb, atlas_box.x1 + 8, atlas_box.y1 + 50, b"HIT:", 1, clip, p.ink)
-    fb_draw_u64(mut fb, atlas_box.x1 + 34, atlas_box.y1 + 50, l.atlas.hits, clip, p.success)
+    if glyph.found { fb_draw_text(mut fb, atlas_box.x1 + 8, atlas_box.y1 + 50, b"U+0041", 1, clip, p.ink) }
     fb_draw_text(mut fb, tr.x1 + 14, tr.y1 + 92, b"CSR REFS:", 1, clip, p.ink)
     fb_draw_u64(mut fb, tr.x1 + 74, tr.y1 + 92, bins.total, clip, p.success)
     fb_draw_text(mut fb, tr.x1 + 106, tr.y1 + 92, b"SKIP:", 1, clip, p.ink)

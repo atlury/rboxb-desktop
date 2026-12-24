@@ -39,7 +39,9 @@ _Alignas(64) static _Atomic size_t g_head = 0;
 _Alignas(64) static size_t g_tail_cached = 0;
 _Alignas(64) static _Atomic size_t g_tail = 0;
 _Alignas(64) static size_t g_head_cached = 0;
-_Alignas(64) static _Atomic int g_stop = 0;
+static pthread_barrier_t start;
+static int input_policy;
+static unsigned audio_callbacks, input_during_stall, late_periods;
 static _Atomic int g_win_a_stalled = 0;
 static _Atomic uint64_t g_win_b_commits = 0;
 static _Atomic uint64_t g_audio_periods = 0;
@@ -71,6 +73,8 @@ static void *input_thread(void *arg) {
     struct sched_param sp = { .sched_priority = 20 };
     (void)pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
 #endif
+    input_policy = sched_getscheduler(0);
+    pthread_barrier_wait(&start);
     for (uint32_t i = 0; i < 32; i++) {
         size_t h = atomic_load_explicit(&g_head, memory_order_relaxed);
         if (h - g_tail_cached >= RING_CAP) {
@@ -90,18 +94,21 @@ static void *input_thread(void *arg) {
 static void *audio_thread(void *arg) {
     (void)arg;
     int tfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC);
+    pthread_barrier_wait(&start);
     if (tfd < 0) return (void *)1;
     struct itimerspec its = {
         .it_value = { .tv_sec = 0, .tv_nsec = 5000000 },
         .it_interval = { .tv_sec = 0, .tv_nsec = 5000000 }, // exact 5ms (240 frames @ 48 kHz)
     };
     if (timerfd_settime(tfd, 0, &its, NULL) != 0) { close(tfd); return (void *)1; }
-    while (!atomic_load_explicit(&g_stop, memory_order_acquire)) {
+    while (atomic_load(&g_audio_periods) < 16) {
         uint64_t exp = 0;
         ssize_t r;
         do { r = read(tfd, &exp, sizeof(exp)); } while (r < 0 && errno == EINTR);
-        if (r == 8) atomic_fetch_add_explicit(&g_audio_periods, exp, memory_order_relaxed);
-        if (atomic_load_explicit(&g_audio_periods, memory_order_relaxed) >= 16) break;
+        if (r != sizeof(exp)) { close(tfd); return (void *)1; }
+        if (atomic_load(&g_win_a_stalled)) ++audio_callbacks;
+        late_periods += exp - 1;
+        atomic_fetch_add(&g_audio_periods, exp);
     }
     close(tfd);
     return NULL;
@@ -110,6 +117,7 @@ static void *audio_thread(void *arg) {
 static void *win_a_stalled_thread(void *arg) {
     (void)arg;
     atomic_store_explicit(&g_win_a_stalled, 1, memory_order_release);
+    pthread_barrier_wait(&start);
     usleep(80000); // simulate 80ms hung/stalled client renderer (ZERO global lock held!)
     atomic_store_explicit(&g_win_a_stalled, 0, memory_order_release);
     return NULL;
@@ -118,17 +126,20 @@ static void *win_a_stalled_thread(void *arg) {
 static void *win_b_fast_thread(void *arg) {
     (void)arg;
     // Per-window ownership: commits freely & drains input ring while Win A is stalled!
-    for (int i = 0; i < 40; i++) {
+    pthread_barrier_wait(&start);
+    for (int i = 0; i < 500 && atomic_load(&g_input_recv) < 32; i++) {
         size_t t = atomic_load_explicit(&g_tail, memory_order_relaxed);
         if (t >= g_head_cached) {
             g_head_cached = atomic_load_explicit(&g_head, memory_order_acquire);
         }
         while (t < g_head_cached) {
+            if (g_ring[t & RING_MASK].code != t + 1) return (void *)1;
+            if (atomic_load(&g_win_a_stalled)) ++input_during_stall;
             atomic_fetch_add_explicit(&g_input_recv, 1, memory_order_relaxed);
             t++;
             atomic_store_explicit(&g_tail, t, memory_order_release);
         }
-        if (atomic_load_explicit(&g_win_a_stalled, memory_order_acquire) || i < 40) {
+        if (atomic_load_explicit(&g_win_a_stalled, memory_order_acquire)) {
             atomic_fetch_add_explicit(&g_win_b_commits, 1, memory_order_relaxed);
         }
         usleep(2000);
@@ -139,6 +150,7 @@ static void *win_b_fast_thread(void *arg) {
 int main(void) {
     pthread_t ti, ta, twa, twb;
     void *ares = NULL;
+    if (pthread_barrier_init(&start, NULL, 4)) return 6;
     if (pthread_create(&ta, NULL, audio_thread, NULL) != 0) return 1;
     if (pthread_create(&twa, NULL, win_a_stalled_thread, NULL) != 0) return 2;
     if (pthread_create(&ti, NULL, input_thread, NULL) != 0) return 3;
@@ -147,21 +159,21 @@ int main(void) {
     pthread_join(twa, NULL);
     pthread_join(ti, NULL);
     pthread_join(twb, NULL);
-    atomic_store_explicit(&g_stop, 1, memory_order_release);
     pthread_join(ta, &ares);
+    pthread_barrier_destroy(&start);
 
     uint64_t bc = atomic_load(&g_win_b_commits);
     uint64_t ap = atomic_load(&g_audio_periods);
     uint64_t is = atomic_load(&g_input_sent);
     uint64_t ir = atomic_load(&g_input_recv);
-    if (ares != NULL || bc < 20 || ap < 10 || is != 32 || ir == 0) {
+    if (ares != NULL || bc == 0 || audio_callbacks == 0 || input_during_stall == 0 || is != 32 || ir != is) {
         fprintf(stderr, "BEOS_RT FAIL bc=%llu ap=%llu in=%llu/%llu\n",
                 (unsigned long long)bc, (unsigned long long)ap,
                 (unsigned long long)ir, (unsigned long long)is);
         return 5;
     }
-    printf("BEOS_RT LIVE OK: win_b_commits=%llu audio_periods=%llu input_rx=%llu/%llu win_a_stall=80ms spsc_pad=64B sched=deadline_or_fallback global_lock=none\n",
-           (unsigned long long)bc, (unsigned long long)ap,
-           (unsigned long long)ir, (unsigned long long)is);
+    printf("BEOS_RT LIVE OK: during_stall commits=%llu timer_reads=%u inputs=%u total_periods=%llu late=%u received=%llu/32 policy=%d\n",
+           (unsigned long long)bc, audio_callbacks, input_during_stall, (unsigned long long)ap,
+           late_periods, (unsigned long long)ir, input_policy);
     return 0;
 }

@@ -2,7 +2,7 @@
 # Run full rboxb-desktop verification inside the Linux x86_64 Docker VM (colima rboxv).
 set -eu
 ROOT=$(cd "$(dirname "$0")" && pwd -P)
-docker run --rm \
+docker run --rm --network=none \
   -v rbd-linux-blood:/cache:ro \
   -v "$ROOT:/work:ro" \
   rbd-linux:24.04 bash -euo pipefail -c '
@@ -54,6 +54,7 @@ docker run --rm \
     (cd "$tmp/pkg-rbd-pqc-wire" && blood test)
     (cd "$tmp/pkg-rbd-mldsa" && blood test)
     echo "=== Runtime Suites ==="
+    python3 -B /work/tests/desk_test.py "$tmp/bin/rbd-desk"
     "$tmp/bin/rbd-core"
     "$tmp/bin/rbd-auth"
     "$tmp/bin/rbd-share"
@@ -137,18 +138,20 @@ for label, cmd in cases:
     assert linux_png == mac_png, f"MISMATCH {label}: linux={hl} mac={hm}"
     print(f"BIT-IDENTICAL {label:18} {len(linux_png):6}B sha256:{hl} (macOS arm64 == Linux x86_64)")
 PY
-    echo "=== Pillar 1: Live BeOS 3-Thread Runtime (HP input + timerfd audio + stalled-vs-fast win) ==="
+    echo "=== Four-thread clock and input fixture (timerfd and simulated window stall) ==="
+    gcc -O2 -Wall -Wextra -Werror -pthread /work/tests/kms_io.c -o "$tmp/bin/kms_io"
+    timeout 10 "$tmp/bin/kms_io"
     cp /work/platform/beos_rt_live.c "$tmp/beos_rt_live.c"
     gcc -O2 -Wall -Wextra -Werror -pthread "$tmp/beos_rt_live.c" -o "$tmp/bin/beos_rt_live"
-    "$tmp/bin/beos_rt_live"
+    timeout 10 "$tmp/bin/beos_rt_live"
     echo "=== Pillar 2: Live Sandbox Enforcement (RO seccomp + RLIMIT + timerfd deadline + SO_PEERCRED) ==="
     cp /work/platform/rbd_sandbox_live.c "$tmp/rbd_sandbox_live.c"
     gcc -O2 -Wall -Wextra -Werror "$tmp/rbd_sandbox_live.c" -o "$tmp/bin/rbd_sandbox_live"
     "$tmp/bin/rbd_sandbox_live"
-    echo "=== Pillar 3: Live Direct Qt/GTK C-ABI Client (sealed memfd + SCM_RIGHTS + named click, zero Wayland/X11) ==="
+    echo "=== Native C ABI fixture (sealed memfd + SCM_RIGHTS + named click, zero Wayland/X11) ==="
     cp /work/platform/client-abi/rbd_client.h /work/platform/client-abi/rbd_client.c /work/platform/client-abi/rbd_client_live.c "$tmp/"
     gcc -O2 -Wall -Wextra -Werror "$tmp/rbd_client.c" "$tmp/rbd_client_live.c" -o "$tmp/bin/rbd_client_live"
-    "$tmp/bin/rbd_client_live"
+    timeout 10 "$tmp/bin/rbd_client_live"
     echo "=== Pillar 5: Live USB Sysfs Deny-by-Default Policy Probe ==="
     cp /work/platform/usb_policy_probe.c "$tmp/usb_policy_probe.c"
     gcc -O2 -Wall -Wextra -Werror "$tmp/usb_policy_probe.c" -o "$tmp/bin/usb_policy_probe"

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build & boot a real QEMU x86_64 dual-head virtio-gpu (/dev/dri/card0) KMS live image
 # with evdev (virtio-keyboard/tablet), hardware cursor BO, and DRM_CLIENT_CAP_ATOMIC check,
-# running rboxb-desktop's 23-gate pure-Blood `rbd-desk --raw` ELF as PID 1 scanout!
+# running rboxb-desktop's Blood `rbd-desk --raw` ELF as PID 1 scanout!
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 OUT0="$ROOT/platform/qemu-kms-live-before.png"
@@ -41,7 +41,7 @@ if [ ! -f "$KCACHE/vmlinuz-virt" ] || [ ! -f "$KCACHE/.stamp" ]; then
   touch "$KCACHE/.stamp"
 fi
 
-echo "[2/4] Building static kms_init (/init), 23-gate pure-Blood rbd-desk ELF, and CPIO initramfs..."
+echo "[2/4] Building static kms_init (/init), Blood rbd-desk ELF, and CPIO initramfs..."
 WORK=$(mktemp -d "$ROOT/.kms-work.XXXXXX")
 QMP_SOCK="/tmp/rbd-qmp-$$.sock"
 SERIAL_LOG="$WORK/serial.log"
@@ -74,12 +74,9 @@ docker run --rm \
     [ -d "$compiler/std-store" ] && export BLOOD_STD_STORE="$compiler/std-store"
     export PATH="$compiler:$PATH"
     mkdir -p "$tmp/pkg" /out/initrd/bin /out/initrd/lib/x86_64-linux-gnu /out/initrd/lib64
-    for m in check theme region layout scene font raster vector wire display deskcalc vt500 query desk auth share pqc linux_abi pma kit tile atlas hvif extras live audio compositor apps2 bfs_wal desk_main; do
-      cp "/work/src/$m.blood" "$tmp/pkg/$m.blood"
-    done
-    printf "Package { name: \"rbd\", entry: \"rbd.main\", caps: [.Stdio, .Env] }\n" > "$tmp/pkg/package.blood"
+    PYTHONPATH=/work python3 -B -c "import build,sys;build.package(build.Path(sys.argv[1]), \"rbd-desk\")" "$tmp/pkg"
     (cd "$tmp/pkg" && blood build --release --opt z -o /out/initrd/bin/rbd-desk >/dev/null)
-    gcc -O2 -static /work/platform/kms_init.c -o /out/initrd/init
+    gcc -O2 -static -pthread -Wall -Wextra /work/platform/kms_init.c -o /out/initrd/init
     chmod +x /out/initrd/init /out/initrd/bin/rbd-desk
     cp /lib/x86_64-linux-gnu/libc.so.6 /out/initrd/lib/x86_64-linux-gnu/libc.so.6
     cp /lib64/ld-linux-x86-64.so.2 /out/initrd/lib64/ld-linux-x86-64.so.2
@@ -126,7 +123,7 @@ QEMU_BIN="/opt/homebrew/bin/qemu-system-x86_64"
 [ -x "$QEMU_BIN" ] || QEMU_BIN="qemu-system-x86_64"
 
 "$QEMU_BIN" \
-  -accel tcg -cpu max -m 256M -display none -vga none \
+  -nic none -accel tcg -cpu max -m 256M -display none -vga none \
   -device virtio-gpu-pci,id=gpu0,max_outputs=2,xres=1280,yres=800 \
   -device virtio-keyboard-pci \
   -device virtio-tablet-pci \
@@ -184,6 +181,12 @@ def save_head(head, ppm, dst):
     rgb = data[i+1:i+1 + w*h*3]
     non_dark = sum(1 for b in rgb[::97] if b > 40)
     assert non_dark > 500, f"head {head} blank ({non_dark})"
+    assert w >= 1280 and h >= 800, (w, h)
+    if head == 1:
+        # Compare only the centered desktop when connectors select different modes.
+        x, y = (w-1280)//2, (h-800)//2
+        return b"".join(rgb[3*(w*j+x):3*(w*j+x+1280)] for j in range(y, y+800))
+    assert (w, h) == (1280, 800)
     rows = bytearray()
     for y in range(h):
         rows.append(0); rows.extend(rgb[y*w*3:(y+1)*w*3])
@@ -199,18 +202,30 @@ def save_head(head, ppm, dst):
 
 # Capture BEFORE keypress (live wired desktop with StyledEdit + CSR + TTF + HVIF + Tracker + Calendar + DSP).
 rgb_before = save_head(0, ppm0, png0)
-# Inject real QMP KEY_SPACE -> evdev -> rbd-desk --live-repl -> Gotoh Command Palette overlay -> LIVE KMS REDRAW!
-qmp("send-key", {"keys": [{"type": "qcode", "data": "spc"}]})
+assert "heads=2" in ready, ready
+assert save_head(1, ppm1, None) == rgb_before
+# Esc on a closed palette must not submit any work.
+qmp("send-key", {"keys": [{"type": "qcode", "data": "esc"}]})
+time.sleep(0.3)
+assert "[RBD-KMS-REDRAW]" not in open(serial_log).read()
+# Open the command palette on both heads.
+qmp("send-key", {"keys": [{"type": "qcode", "data": "f1"}]})
 time.sleep(0.8)
 rgb_after = save_head(0, ppm1, png1)
+assert save_head(1, ppm0, None) == rgb_after
 delta = sum(1 for a, b in zip(rgb_before, rgb_after) if a != b)
 print(f"  LIVE EVDEV->BLOOD->KMS CRTC PIXEL DELTA: {delta} subpixels updated!")
 assert delta > 50000, f"expected live Command Palette redraw delta > 50000, got {delta}"
-# Inject real QMP F12 -> epoll evdev -> hot-unplug rescue disconnecting Head 1 CRTC!
+# Remove head 1 and confirm keyboard updates still reach the surviving display.
 qmp("send-key", {"keys": [{"type": "qcode", "data": "f12"}]})
 time.sleep(0.35)
+qmp("send-key", {"keys": [{"type": "qcode", "data": "a"}]})
+time.sleep(0.7)
+assert save_head(0, ppm0, ppm0 + ".png") != rgb_after
 qmp("quit"); s.close()
 txt_end = open(serial_log, errors="replace").read()
+assert "[RBD-KMS-HOTUNPLUG]" in txt_end and "[RBD-KMS-FAIL]" not in txt_end
+assert txt_end.count("[RBD-KMS-REDRAW]") == 2
 for ln in txt_end.splitlines():
     if "[RBD-KMS-EVDEV-ACT]" in ln or "[RBD-KMS-REDRAW]" in ln or "[RBD-KMS-HOTUNPLUG]" in ln:
         print(" ", ln)

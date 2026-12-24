@@ -1,4 +1,4 @@
-// Interactive PID 1 /init DRM/KMS scanout harness for rboxb-desktop (24-gate live wired).
+// Interactive PID 1 /init DRM/KMS scanout harness for rboxb-desktop.
 // Spawns pure-Blood `/bin/rbd-desk --live-repl` over pipes, renders initial 640x400 RGBA8
 // frame onto real dual-head /dev/dri/card0 dumb buffers, opens /dev/input/event*, and
 // ROUTES LIVE EVDEV KEYPRESSES DIRECTLY INTO `rbd-desk --live-repl` -> REDRAWS KMS CRTC!
@@ -10,7 +10,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/epoll.h>
+#include <linux/input.h>
+#include <pthread.h>
+#include <poll.h>
+#include <signal.h>
+#include <time.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
@@ -186,7 +190,8 @@ static int probe_evdev(int fds[8]) {
     return count;
 }
 
-static FILE *g_to = NULL, *g_from = NULL;
+static int g_to, g_from;
+static pid_t renderer;
 
 static int start_live_repl(void) {
     int ip[2], op[2];
@@ -205,78 +210,120 @@ static int start_live_repl(void) {
         _exit(127);
     }
     close(ip[0]); close(op[1]);
-    g_to = fdopen(ip[1], "w");
-    if (!g_to) { close(ip[1]); close(op[0]); return -1; }
-    g_from = fdopen(op[0], "r");
-    if (!g_from) { fclose(g_to); g_to = NULL; close(op[0]); return -1; }
+    renderer = pid;
+    g_to = ip[1]; g_from = op[0];
+    signal(SIGPIPE, SIG_IGN);
+    return fcntl(g_to, F_SETFL, O_NONBLOCK);
+}
+
+static int64_t now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static int reply(void *dst, size_t len, int64_t until) {
+    struct pollfd p = { g_from, POLLIN, 0 };
+    while (len) {
+        int64_t left = until - now_ms();
+        if (left <= 0) return -1;
+        int n = poll(&p, 1, (int)left);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return -1;
+        ssize_t r = read(g_from, dst, len);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return -1;
+        dst = (uint8_t *)dst + r;
+        len -= (size_t)r;
+    }
     return 0;
 }
 
-static void repl_cmd(const char *cmd) {
-    if (!g_to || !g_from) return;
-    if (fprintf(g_to, "%s\n", cmd) < 0 || fflush(g_to) != 0) return;
-    char line[128];
-    while (fgets(line, sizeof(line), g_from) != NULL) {
-        size_t n = strlen(line);
-        if (n > 0 && line[n - 1] == '\n') break;
-    }
+// One outstanding request. Never display partial data or replay uncertain input.
+static int render(const char *cmd, uint8_t *dst, size_t len) {
+    char req[48], hdr[5];
+    int n = snprintf(req, sizeof(req), "%s%sdamage\n", cmd, *cmd ? "\n" : "");
+    int64_t until = now_ms() + 5000;
+    if (n <= 0 || n >= (int)sizeof(req) || write(g_to, req, n) != n) return -1;
+    if (*cmd && (reply(hdr, 3, until) || memcmp(hdr, "ok\n", 3))) return -1;
+    if (reply(hdr, 5, until)) return -1;
+    if (!memcmp(hdr, "idle\n", 5)) return 0;
+    return memcmp(hdr, "rgba\n", 5) || reply(dst, len, until) ? -1 : 1;
 }
 
-static int repl_raw(uint8_t *dst, size_t expect) {
-    fprintf(g_to, "raw\n"); fflush(g_to);
-    size_t got = 0;
-    while (got < expect) {
-        size_t r = fread(dst + got, 1, expect - got, g_from);
-        if (r == 0) break;
-        got += r;
-    }
-    return got == expect ? 0 : -1;
-}
-
-static void blit_head(uint8_t *map, uint32_t pitch, uint32_t mw, uint32_t mh,
-                      const uint8_t *rgba, uint32_t rw, uint32_t rh, int drm, uint32_t fb_id) {
-    uint32_t sc = (mw >= rw * 2 && mh >= rh * 2) ? 2 : 1;
-    uint32_t dw = rw * sc, dh = rh * sc;
-    uint32_t ox = (mw > dw) ? (mw - dw) / 2 : 0;
-    uint32_t oy = (mh > dh) ? (mh - dh) / 2 : 0;
-    for (uint32_t y = 0; y < dh && oy + y < mh; y++) {
-        uint32_t sy = y / sc;
-        uint32_t *row = (uint32_t *)(map + (size_t)(oy + y) * pitch);
-        for (uint32_t x = 0; x < dw && ox + x < mw; x++) {
-            uint32_t sx = x / sc;
-            const uint8_t *p = rgba + ((size_t)sy * rw + sx) * 4;
-            row[ox + x] = ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | (uint32_t)p[2];
+// The two heads mirror the same scene. Compare cached RAM, never read back scanout.
+static unsigned blit_head(struct drm_buf_info *b, const uint8_t *rgba, const uint8_t *old,
+                          uint32_t rw, uint32_t rh, int drm) {
+    unsigned sc = b->w >= rw * 2 && b->h >= rh * 2 ? 2 : 1;
+    unsigned ox = b->w > rw * sc ? (b->w - rw * sc) / 2 : 0;
+    unsigned oy = b->h > rh * sc ? (b->h - rh * sc) / 2 : 0;
+    struct drm_clip_rect clip = { b->w, b->h, 0, 0 };
+    unsigned written = 0;
+    for (unsigned y = 0; y < rh && oy+y*sc < b->h; ++y) {
+        size_t offset = (size_t)y * rw * 4;
+        if (old && !memcmp(rgba+offset, old+offset, rw*4)) continue;
+        for (unsigned x = 0; x < rw && ox+x*sc < b->w; ++x) {
+            size_t i = offset + 4*x;
+            if (old && !memcmp(rgba+i, old+i, 4)) continue;
+            uint32_t color = (rgba[i]<<16) | (rgba[i+1]<<8) | rgba[i+2];
+            unsigned x0 = ox+x*sc, y0 = oy+y*sc;
+            if (x0 < clip.x1) clip.x1 = x0;
+            if (y0 < clip.y1) clip.y1 = y0;
+            if (x0+sc > clip.x2) clip.x2 = x0+sc;
+            clip.y2 = y0+sc;
+            for (unsigned j = 0; j < sc; ++j) {
+                uint32_t *row = (uint32_t *)(b->map + (size_t)(y0+j)*b->pitch);
+                row[x0] = color;
+                if (sc == 2) row[x0+1] = color;
+            }
+            written += sc*sc;
         }
     }
-    uint32_t x2 = ox + dw < mw ? ox + dw : mw;
-    uint32_t y2 = oy + dh < mh ? oy + dh : mh;
-    if (x2 > ox && y2 > oy) {
-        struct drm_clip_rect clip;
-        clip.x1 = (uint16_t)ox;
-        clip.y1 = (uint16_t)oy;
-        clip.x2 = (uint16_t)x2;
-        clip.y2 = (uint16_t)y2;
-        struct drm_mode_fb_dirty_cmd dirty;
-        memset(&dirty, 0, sizeof(dirty));
-        dirty.fb_id = fb_id;
-        dirty.num_clips = 1;
-        dirty.clips_ptr = (uint64_t)(uintptr_t)&clip;
-        (void)ioctl(drm, DRM_IOCTL_MODE_DIRTYFB, &dirty);
+    if (written) {
+        struct drm_mode_fb_dirty_cmd d = { .fb_id = b->fb_id, .num_clips = 1, .clips_ptr = (uintptr_t)&clip };
+        if (ioctl(drm, DRM_IOCTL_MODE_DIRTYFB, &d) && errno != ENOSYS && errno != EOPNOTSUPP)
+            perror("DIRTYFB");
     }
+    return written;
 }
 
-// Minimal Linux evdev keycode -> live command mapping (for interactive QEMU verification).
-static const char *evdev_to_cmd(uint16_t code) {
-    switch (code) {
-        case 57: return "palette cal"; // KEY_SPACE -> open Gotoh Command Palette ranking "cal"!
-        case 15: return "rollup";      // KEY_TAB   -> toggle StyledEdit tab roll-up!
-        case 1:  return "palette";     // KEY_ESC   -> toggle/close palette!
-        case 30: return "key A";       // KEY_A
-        case 48: return "key B";       // KEY_B
-        case 46: return "key C";       // KEY_C
-        case 14: return "tick";        // KEY_BACKSPACE -> wheel tick + DSP pulse
-        default: return NULL;
+struct input_queue { struct pollfd devices[8]; int count, out; };
+
+// Single producer. A full queue cancels the interaction instead of dropping a key silently.
+static void *input_loop(void *arg) {
+    struct input_queue *q = arg;
+    for (;;) {
+        int n = poll(q->devices, q->count, -1);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) break;
+        for (int i = 0; i < q->count; ++i) {
+            struct pollfd *p = &q->devices[i];
+            if (!p->revents) continue;
+            struct input_event ev;
+            ssize_t r = read(p->fd, &ev, sizeof(ev));
+            if (r < 0 && (errno == EAGAIN || errno == EINTR)) continue;
+            if (r != sizeof(ev)) { close(p->fd); p->fd = -1; continue; }
+            if (ev.type == EV_SYN && ev.code == SYN_DROPPED) goto cancel;
+            if (ev.type != EV_KEY || ev.value != 1) continue;
+            if (write(q->out, &ev.code, sizeof(ev.code)) != sizeof(ev.code)) goto cancel;
+        }
     }
+cancel:
+    close(q->out);
+    return NULL;
+}
+
+static const char *evdev_to_cmd(uint16_t code, char key[6]) {
+    if (code == KEY_F1) return "palette";
+    if (code == KEY_SPACE) return "key space";
+    if (code == KEY_TAB) return "key tab";
+    if (code == KEY_ESC) return "key esc";
+    if (code == KEY_BACKSPACE) return "key backspace";
+    if (code >= KEY_Q && code <= KEY_P) key[4] = "qwertyuiop"[code - KEY_Q];
+    else if (code >= KEY_A && code <= KEY_L) key[4] = "asdfghjkl"[code - KEY_A];
+    else if (code >= KEY_Z && code <= KEY_M) key[4] = "zxcvbnm"[code - KEY_Z];
+    else return NULL;
+    return key;
 }
 
 int main(void) {
@@ -286,7 +333,7 @@ int main(void) {
     mount("proc", "/proc", "proc", 0, NULL);
     mount("sysfs", "/sys", "sysfs", 0, NULL);
 
-    printf("[RBD-KMS] PID 1 starting (24-gate live-wired rboxb-desktop)\n");
+    printf("[RBD-KMS] PID 1 starting (rboxb-desktop)\n");
     load_modules();
     usleep(300000);
     int evfds[8]; int ev_count = probe_evdev(evfds);
@@ -296,15 +343,15 @@ int main(void) {
         drm = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
         if (drm < 0) usleep(100000);
     }
-    if (drm < 0) { printf("[RBD-KMS-FAIL] open /dev/dri/card0\n"); for (;;) sleep(1); }
+    if (drm < 0) { printf("[RBD-KMS-FAIL] open /dev/dri/card0\n"); for (;;) pause(); }
 
     struct drm_set_client_cap acap = { DRM_CLIENT_CAP_ATOMIC, 1 };
     int atomic_ok = (ioctl(drm, DRM_IOCTL_SET_CLIENT_CAP, &acap) == 0);
-    if (start_live_repl() != 0) { printf("[RBD-KMS-FAIL] spawn rbd-desk --live-repl\n"); for (;;) sleep(1); }
+    if (start_live_repl() != 0) { printf("[RBD-KMS-FAIL] spawn rbd-desk --live-repl\n"); for (;;) pause(); }
 
     struct drm_mode_card_res res; memset(&res, 0, sizeof(res));
     if (ioctl(drm, DRM_IOCTL_MODE_GETRESOURCES, &res) != 0) {
-        printf("[RBD-KMS-FAIL] GETRESOURCES count\n"); for (;;) sleep(1);
+        printf("[RBD-KMS-FAIL] GETRESOURCES count\n"); for (;;) pause();
     }
     uint32_t conns[16] = {0}, crtcs[16] = {0}, encs[16] = {0};
     res.count_fbs = 0;
@@ -315,7 +362,7 @@ int main(void) {
     if (res.count_crtcs > 16) res.count_crtcs = 16;
     if (res.count_encoders > 16) res.count_encoders = 16;
     if (ioctl(drm, DRM_IOCTL_MODE_GETRESOURCES, &res) != 0) {
-        printf("[RBD-KMS-FAIL] GETRESOURCES fill\n"); for (;;) sleep(1);
+        printf("[RBD-KMS-FAIL] GETRESOURCES fill\n"); for (;;) pause();
     }
     // Re-clamp after fill ioctl in case a display hotplugged between count and fill!
     if (res.count_connectors > 16) res.count_connectors = 16;
@@ -324,8 +371,8 @@ int main(void) {
 
     const uint32_t rw = 640, rh = 400;
     size_t rsz = (size_t)rw * rh * 4;
-    uint8_t *rgba = malloc(rsz);
-    if (!rgba || repl_raw(rgba, rsz) != 0) { printf("[RBD-KMS-FAIL] initial raw frame\n"); for (;;) sleep(1); }
+    uint8_t *rgba = malloc(rsz), *next = malloc(rsz);
+    if (!rgba || !next || render("", rgba, rsz) != 1) { printf("[RBD-KMS-FAIL] initial raw frame\n"); for (;;) pause(); }
 
     struct drm_buf_info head_bufs[2];
     memset(head_bufs, 0, sizeof(head_bufs));
@@ -380,7 +427,7 @@ int main(void) {
             bi.map = map;
 
             memset(map, heads == 0 ? 0x20 : 0x10, creq.size);
-            blit_head(map, creq.pitch, modes[0].hdisplay, modes[0].vdisplay, rgba, rw, rh, drm, fb_id);
+            blit_head(&bi, rgba, NULL, rw, rh, drm);
             struct drm_mode_crtc crtc; memset(&crtc, 0, sizeof(crtc));
             crtc.crtc_id = crtcs[heads]; crtc.fb_id = fb_id;
             crtc.set_connectors_ptr = (uint64_t)(uintptr_t)&conn.connector_id;
@@ -392,64 +439,47 @@ int main(void) {
             heads++;
         }
     }
-    if (!head_bufs[0].map) { printf("[RBD-KMS-FAIL] no head0\n"); for (;;) sleep(1); }
-    printf("[RBD-KMS-SCANOUT-READY] card=/dev/dri/card0 heads=%d evdev=%d atomic=%s live_repl=true\n",
-           heads, ev_count, atomic_ok ? "true" : "false");
-
-    // REAL epoll_create1 + epoll_wait interactive evdev -> pure-Blood rbd-desk --live-repl -> KMS CRTC loop!
-    int ep = epoll_create1(EPOLL_CLOEXEC);
-    for (int i = 0; i < ev_count && ep >= 0; i++) {
-        struct epoll_event ev; memset(&ev, 0, sizeof(ev));
-        ev.events = EPOLLIN; ev.data.fd = evfds[i];
-        epoll_ctl(ep, EPOLL_CTL_ADD, evfds[i], &ev);
-    }
-    struct epoll_event ready_ev[8];
-    uint8_t evbuf[24];
-    int redraws = 0;
+    if (!head_bufs[0].map) { printf("[RBD-KMS-FAIL] no head0\n"); for (;;) pause(); }
+    int keys[2];
+    struct input_queue q = { .count = ev_count };
+    for (int i = 0; i < ev_count; i++) q.devices[i] = (struct pollfd){ evfds[i], POLLIN, 0 };
+    pthread_t input;
+    if (pipe2(keys, O_CLOEXEC) || fcntl(keys[1], F_SETFL, O_NONBLOCK)) goto fail;
+    q.out = keys[1];
+    if (pthread_create(&input, NULL, input_loop, &q)) goto fail;
+    struct sched_param sp = { .sched_priority = 10 };
+    int rt = pthread_setschedparam(input, SCHED_FIFO, &sp) == 0;
+    printf("[RBD-KMS-SCANOUT-READY] heads=%d evdev=%d atomic=%d input=%s\n",
+           heads, ev_count, atomic_ok, rt ? "fifo" : "normal");
+    unsigned redraws = 0;
     for (;;) {
-        int nf = ep >= 0 ? epoll_wait(ep, ready_ev, 8, -1) : 0; // block indefinitely — zero background polling!
-        if (nf < 0 && errno == EINTR) continue;
-        int dirty = 0;
-        for (int k = 0; k < nf; k++) {
-            int fd = ready_ev[k].data.fd;
-            if ((ready_ev[k].events & (EPOLLERR | EPOLLHUP)) != 0) {
-                (void)epoll_ctl(ep, EPOLL_CTL_DEL, fd, NULL);
-                close(fd);
-                continue;
-            }
-            ssize_t r;
-            while ((r = read(fd, evbuf, sizeof(evbuf))) == (ssize_t)sizeof(evbuf)) {
-                uint16_t type = (uint16_t)(evbuf[16] | (evbuf[17] << 8));
-                uint16_t code = (uint16_t)(evbuf[18] | (evbuf[19] << 8));
-                int32_t val = (int32_t)((uint32_t)evbuf[20] | ((uint32_t)evbuf[21] << 8)
-                                        | ((uint32_t)evbuf[22] << 16) | ((uint32_t)evbuf[23] << 24));
-                if (type == 1 && val == 1) { // EV_KEY press
-                    if (code == 88 && heads >= 2) { // KEY_F12 hot-unplug rescue + BO/FB/mmap cleanup!
-                        struct drm_mode_crtc off; memset(&off, 0, sizeof(off));
-                        off.crtc_id = crtcs[1];
-                        (void)ioctl(drm, DRM_IOCTL_MODE_SETCRTC, &off);
-                        cleanup_drm_buf(drm, &head_bufs[1]);
-                        heads = 1;
-                        printf("[RBD-KMS-HOTUNPLUG] head=1 off active_heads=1 rescued=all\n");
-                        continue;
-                    }
-                    const char *cmd = evdev_to_cmd(code);
-                    if (cmd) {
-                        repl_cmd(cmd);
-                        dirty = 1;
-                        printf("[RBD-KMS-EVDEV-ACT] code=%u cmd=%s\n", code, cmd);
-                    }
-                }
-            }
-            if (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
-                (void)epoll_ctl(ep, EPOLL_CTL_DEL, fd, NULL);
-                close(fd);
-            }
+        uint16_t code;
+        struct pollfd wait[] = {{ keys[0], POLLIN, 0 }, { g_from, 0, 0 }};
+        int n = poll(wait, 2, -1);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 || wait[1].revents || wait[0].revents != POLLIN || read(keys[0], &code, sizeof(code)) != sizeof(code)) break;
+        if (code == KEY_F12 && heads == 2) {
+            struct drm_mode_crtc off = { .crtc_id = crtcs[1] };
+            if (ioctl(drm, DRM_IOCTL_MODE_SETCRTC, &off)) continue;
+            cleanup_drm_buf(drm, &head_bufs[1]);
+            heads = 1;
+            printf("[RBD-KMS-HOTUNPLUG] head=1 off active_heads=1\n");
+            continue;
         }
-        if (dirty && repl_raw(rgba, rsz) == 0) {
-            blit_head(head_bufs[0].map, head_bufs[0].pitch, head_bufs[0].w, head_bufs[0].h, rgba, rw, rh, drm, head_bufs[0].fb_id);
-            redraws++;
-            printf("[RBD-KMS-REDRAW] count=%d\n", redraws);
-        }
+        char key[6] = "key ?";
+        const char *cmd = evdev_to_cmd(code, key);
+        if (!cmd) continue;
+        int result = render(cmd, next, rsz);
+        if (result < 0) break;
+        if (!result) continue;
+        unsigned written = 0;
+        for (int i = 0; i < heads; ++i) written += blit_head(&head_bufs[i], next, rgba, rw, rh, drm);
+        uint8_t *temp = next; next = rgba; rgba = temp;
+        printf("[RBD-KMS-REDRAW] count=%u pixels=%u heads=%d\n", ++redraws, written, heads);
     }
+fail:
+    printf("[RBD-KMS-FAIL] input or renderer unavailable, last frame retained\n");
+    kill(renderer, SIGKILL);
+    waitpid(renderer, NULL, 0);
+    for (;;) pause();
 }

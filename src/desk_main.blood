@@ -201,13 +201,18 @@ fn handle_live_repl_line(mut l: LiveDesktop, mut cache: Framebuffer, mut has_cac
     } else if equal(cmd, b"tick") {
         live_tick(mut l)
         std.sys.Stdio.write_out("ok\n")?
-    } else if equal(cmd, b"raw") {
-        let redrawn = live_render_fb_cached(mut l, mut cache, mut has_cache)
-        if redrawn { has_png = false }
-        std.sys.Stdio.write_out(cache.pixels.view_of())?
-    } else if equal(cmd, b"png") {
-        let redrawn = live_render_fb_cached(mut l, mut cache, mut has_cache)
-        if redrawn || !has_png {
+    } else if equal(cmd, b"raw") || equal(cmd, b"png") || equal(cmd, b"damage") {
+        if equal(cmd, b"damage") && has_cache && l.idle.last_digest == l.events_handled {
+            std.sys.Stdio.write_out("idle\n")?
+            return true
+        }
+        if live_render_fb_cached(mut l, mut cache, mut has_cache) { has_png = false }
+        if !equal(cmd, b"png") {
+            if equal(cmd, b"damage") { std.sys.Stdio.write_out("rgba\n")? }
+            std.sys.Stdio.write_out(cache.pixels.view_of())?
+            return true
+        }
+        if !has_png {
             png_cache = encode_png_rgba(cache.width, cache.height, cache.pixels.view_of())
             has_png = true
         }
