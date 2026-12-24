@@ -1,5 +1,6 @@
 """Disposable-copy negative controls for rboxb-desktop B0+B1 (pattern R2)."""
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 import subprocess as sp, sys, tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -270,7 +271,7 @@ def check_mutation(scope: str, fname: str, old: str, new: str, expected_id):
             assert actual == expected_id, f"{scope} expected case {expected_id}, got {actual} for {old!r}"
         else:
             assert actual > 0, f"{scope} replayed 0 for {old!r}"
-        print(f"{scope} {fname} rejected check+build case {actual}")
+        return f"{scope} {fname} rejected check+build case {actual}"
 
 def check_ffi_refusal():
     with tempfile.TemporaryDirectory(prefix="rbd-ffi-") as d:
@@ -290,8 +291,9 @@ def check_ffi_refusal():
         print("FFI main.blood rejected unauthorized extern service (missing .Ffi capability)")
 
 def main():
-    for row in MODEL_MUTATIONS:
-        check_mutation(*row)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for result in pool.map(lambda row: check_mutation(*row), MODEL_MUTATIONS):
+            print(result)
     check_ffi_refusal()
     print(f"Rejected {len(MODEL_MUTATIONS) + 1} faulty builds ({len(MODEL_MUTATIONS)} model faults at check+build)")
 
