@@ -262,7 +262,7 @@ fn olo_click_as(mut srv: DisplayServer, screen_id: u64, actor: u8, role: u8, nam
         credit_retire(mut srv.screens[screen_id].credit)
         return OLO_ERR_AMBIGUOUS
     }
-    if sel.status == SEL_NOT_FOUND {
+    if sel.status == SEL_NOT_FOUND || !node_actionable(arena.nodes[sel.index].flags) {
         credit_retire(mut srv.screens[screen_id].credit)
         return OLO_ERR_NOT_FOUND
     }

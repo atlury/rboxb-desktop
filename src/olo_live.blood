@@ -13,7 +13,7 @@ const EV_REMOVED: u8 = 3
 // Returned when caller's snapshot epoch does not match live tree_epoch (clickjacking/TOCTOU defense!).
 const OLO_ERR_STALE_EPOCH: u8 = 7
 // Marks widget label/text sourced from untrusted app/network content (prompt-injection boundary!).
-const FLAG_UNTRUSTED_LABEL: u8 = 4
+const FLAG_UNTRUSTED_LABEL: u8 = 8
 
 @derive(Copy)
 struct LiveAppSlot {
@@ -66,7 +66,12 @@ fn olo_pop_ev(mut b: LiveTreeBroker, mut out: SemanticEvent) -> bool {
 
 // Register or publish a dynamic widget tree update from a live app (emits ONLY changed diffs!).
 fn olo_publish_tree(mut b: LiveTreeBroker, screen_id: u8, app_id: u16, next: LiveAppSlot) -> u64 {
-    if next.node_count > 8 { return 0 }
+    if next.node_count > 8 || screen_id.to_u64() >= MAX_SCREENS { return 0 }
+    for i: u64 in 0..next.node_count.to_u64() {
+        for j: u64 in 0..i {
+            if next.node_ids[i] != 0 && next.node_ids[i] == next.node_ids[j] { return 0 }
+        }
+    }
     let slot = MAX_LIVE_APPS
     for i: u64 in 0..MAX_LIVE_APPS {
         if b.apps[i].active && b.apps[i].app_id == app_id { slot = i; break }
@@ -88,6 +93,7 @@ fn olo_publish_tree(mut b: LiveTreeBroker, screen_id: u8, app_id: u16, next: Liv
     }
     // ID-keyed diff against previous snapshot: inserting/reordering emits ONLY genuine changes!
     let prev = b.apps[slot]
+    if prev.screen_id != screen_id || prev.tree_epoch == 0xffffffffffffffff { return 0 }
     let ep = prev.tree_epoch + 1
     let diffs = 0u64
     let old_n = prev.node_count.to_u64()
@@ -134,20 +140,21 @@ fn olo_publish_tree(mut b: LiveTreeBroker, screen_id: u8, app_id: u16, next: Liv
     ep
 }
 
-// Epoch-guarded semantic drive: expected_tree_epoch == 0 skips check (legacy), >0 enforces TOCTOU!
+// Every action must name the revision the caller inspected.
 fn olo_live_drive_epoch(b: LiveTreeBroker, sock_class: u8, peer_uid: u32, console_uid: u32, app_id: u16, role: u8, name_id: u16, is_xy_human: bool, expected_tree_epoch: u64) -> u8 {
     if is_xy_human && !socket_op_allowed(sock_class, peer_uid, console_uid, true) {
         return OLO_ERR_HUMAN_CTRL
     }
+    if !is_xy_human && (sock_class != SOCK_CLASS_AGENT || peer_uid != console_uid) { return OLO_ERR_HUMAN_CTRL }
     for i: u64 in 0..MAX_LIVE_APPS {
         if b.apps[i].active && b.apps[i].app_id == app_id {
             if !is_xy_human && b.apps[i].controller == CTRL_HUMAN { return OLO_ERR_HUMAN_CTRL }
-            if expected_tree_epoch != 0 && b.apps[i].tree_epoch != expected_tree_epoch {
+            if expected_tree_epoch == 0 || b.apps[i].tree_epoch != expected_tree_epoch {
                 return OLO_ERR_STALE_EPOCH
             }
             let matches = 0u64
             for k: u64 in 0..b.apps[i].node_count.to_u64() {
-                if b.apps[i].node_roles[k] == role && b.apps[i].node_names[k] == name_id && (b.apps[i].node_flags[k] & FLAG_ENABLED) != 0 {
+                if b.apps[i].node_roles[k] == role && b.apps[i].node_names[k] == name_id && node_actionable(b.apps[i].node_flags[k]) {
                     matches += 1
                 }
             }
@@ -157,10 +164,6 @@ fn olo_live_drive_epoch(b: LiveTreeBroker, sock_class: u8, peer_uid: u32, consol
         }
     }
     OLO_ERR_SCREEN
-}
-
-fn olo_live_drive(b: LiveTreeBroker, sock_class: u8, peer_uid: u32, console_uid: u32, app_id: u16, role: u8, name_id: u16, is_xy_human: bool) -> u8 {
-    olo_live_drive_epoch(b, sock_class, peer_uid, console_uid, app_id, role, name_id, is_xy_human, 0)
 }
 
 // Compact deterministic JSON node descriptor (ready for MCP / JSON-RPC bridge outside pure Blood).
@@ -217,19 +220,19 @@ fn olol_counterexample() -> u64 {
     if !olo_pop_ev(mut b, mut ev) || ev.kind != EV_CHANGED || ev.name_id != 10 { return 4 }
 
     // Agent drives Screen 1 button by name; ambiguous duplicate MUST return OLO_ERR_AMBIGUOUS!
-    if olo_live_drive(b, SOCK_CLASS_AGENT, 1000, 1000, 100, ROLE_BUTTON, 10, false) != OLO_OK { return 5 }
+    if olo_live_drive_epoch(b, SOCK_CLASS_AGENT, 1000, 1000, 100, ROLE_BUTTON, 10, false, 2) != OLO_OK { return 5 }
     s.node_names[1] = 10
     let _ = olo_publish_tree(mut b, 1, 100, s)
-    if olo_live_drive(b, SOCK_CLASS_AGENT, 1000, 1000, 100, ROLE_BUTTON, 10, false) != OLO_ERR_AMBIGUOUS { return 6 }
+    if olo_live_drive_epoch(b, SOCK_CLASS_AGENT, 1000, 1000, 100, ROLE_BUTTON, 10, false, 3) != OLO_ERR_AMBIGUOUS { return 6 }
 
     // Human xy click MUST be denied on agent socket even with matching UID!
-    if olo_live_drive(b, SOCK_CLASS_AGENT, 1000, 1000, 100, ROLE_BUTTON, 10, true) != OLO_ERR_HUMAN_CTRL { return 7 }
+    if olo_live_drive_epoch(b, SOCK_CLASS_AGENT, 1000, 1000, 100, ROLE_BUTTON, 10, true, 2) != OLO_ERR_HUMAN_CTRL { return 7 }
 
     // Screen 0 app defaults to CTRL_HUMAN -> agent drive MUST be denied!
     let s0 = LiveAppSlot { node_count: 1 }
     s0.node_names[0] = 20; s0.node_roles[0] = ROLE_BUTTON; s0.node_flags[0] = FLAG_VISIBLE | FLAG_ENABLED
     let _ = olo_publish_tree(mut b, 0, 200, s0)
-    if olo_live_drive(b, SOCK_CLASS_AGENT, 1000, 1000, 200, ROLE_BUTTON, 20, false) != OLO_ERR_HUMAN_CTRL { return 8 }
+    if olo_live_drive_epoch(b, SOCK_CLASS_AGENT, 1000, 1000, 200, ROLE_BUTTON, 20, false, 1) != OLO_ERR_HUMAN_CTRL { return 8 }
 
     // Deterministic JSON serialization + untrusted-label taint tagging (prompt-injection defense!).
     let j = olo_format_node_json(100, ROLE_BUTTON, 10, 10, 20, 90, 48)
@@ -255,6 +258,18 @@ fn olol_counterexample() -> u64 {
     if !olo_pop_ev(mut b2, mut ev) || ev.kind != EV_ADDED || ev.name_id != 3 { return 13 }
     if olo_live_drive_epoch(b2, SOCK_CLASS_AGENT, 1000, 1000, 300, ROLE_BUTTON, 1, false, 1) != OLO_ERR_STALE_EPOCH { return 14 }
     if olo_live_drive_epoch(b2, SOCK_CLASS_AGENT, 1000, 1000, 300, ROLE_BUTTON, 1, false, 2) != OLO_OK { return 15 }
+    if olo_live_drive_epoch(b2, SOCK_CLASS_AGENT, 1000, 1000, 300, ROLE_BUTTON, 1, false, 0) != OLO_ERR_STALE_EPOCH { return 16 }
+    if olo_publish_tree(mut b2, 0, 300, k2) != 0 { return 17 }
+    if olo_live_drive_epoch(b2, SOCK_CLASS_AGENT, 1001, 1000, 300, ROLE_BUTTON, 1, false, 2) != OLO_ERR_HUMAN_CTRL { return 18 }
+    for flags: u8 in 0..16 {
+        k2.node_flags[1] = flags
+        let rev = olo_publish_tree(mut b2, 1, 300, k2)
+        let rc = olo_live_drive_epoch(b2, SOCK_CLASS_AGENT, 1000, 1000, 300, ROLE_BUTTON, 1, false, rev)
+        let allow = (flags & 5) == 5
+        if (rc == OLO_OK) != allow { return 19 }
+    }
+    k2.node_ids[0] = 101
+    if olo_publish_tree(mut b2, 1, 300, k2) != 0 { return 20 }
     0
 }
 

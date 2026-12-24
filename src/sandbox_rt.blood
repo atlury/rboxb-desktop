@@ -81,19 +81,23 @@ struct DeadlineTable {
 fn dl_register(mut dt: DeadlineTable, client_id: u8, req_id: u32, now_ns: u64, timeout_ns: u64) -> bool {
     if timeout_ns == 0 || timeout_ns > 60000000000 { return false } // cap 60s
     if now_ns > 18446744073709551615u64 - timeout_ns { return false }
+    let slot = MAX_DEADLINES
     for i: u64 in 0..MAX_DEADLINES {
-        if !dt.slots[i].active {
-            dt.slots[i] = DeadlineSlot { active: true, client_id, req_id, deadline_ns: now_ns + timeout_ns }
-            return true
-        }
+        let s = dt.slots[i]
+        if !s.active { slot = i }
+        else if s.client_id == client_id && s.req_id == req_id { return false }
     }
-    false
+    if slot == MAX_DEADLINES { return false }
+    dt.slots[slot] = DeadlineSlot { active: true, client_id, req_id, deadline_ns: now_ns + timeout_ns }
+    true
 }
 
-fn dl_complete(mut dt: DeadlineTable, client_id: u8, req_id: u32) -> bool {
+fn dl_complete(mut dt: DeadlineTable, client_id: u8, req_id: u32, now_ns: u64) -> bool {
     for i: u64 in 0..MAX_DEADLINES {
-        if dt.slots[i].active && dt.slots[i].client_id == client_id && dt.slots[i].req_id == req_id {
+        let s = dt.slots[i]
+        if s.active && s.client_id == client_id && s.req_id == req_id {
             dt.slots[i].active = false
+            if now_ns >= s.deadline_ns { dt.reaped += 1; return false }
             return true
         }
     }
@@ -180,8 +184,12 @@ fn sbox_counterexample() -> u64 {
     if dl_register(mut dt, 1, 1, 1000, 0) { return 9 }
     if !dl_register(mut dt, 1, 10, 1000, 50000000) { return 10 } // 50ms
     if !dl_register(mut dt, 2, 20, 1000, 200000000) { return 11 } // 200ms
-    if !dl_complete(mut dt, 2, 20) { return 12 }
+    if dl_register(mut dt, 2, 20, 1001, 6000) { return 22 }
+    if !dl_complete(mut dt, 2, 20, 2000) { return 12 }
     if dl_reap_expired(mut dt, 60000000) != 1 || dt.reaped != 1 { return 13 }
+
+    if !dl_register(mut dt, 1, 11, 100, 50) || dl_complete(mut dt, 1, 11, 150) { return 23 }
+    if dl_reap_expired(mut dt, 151) != 0 || dt.reaped != 2 { return 24 }
 
     // openat2 strict sandbox resolve flags MUST include BENEATH | NO_SYMLINKS | NO_MAGICLINKS.
     if !openat2_flags_safe(RESOLVE_STRICT_SANDBOX | RESOLVE_NO_XDEV) { return 14 }

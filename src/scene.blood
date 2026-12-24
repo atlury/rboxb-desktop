@@ -16,6 +16,10 @@ const FLAG_ENABLED: u8 = 1
 const FLAG_FOCUSED: u8 = 2
 const FLAG_VISIBLE: u8 = 4
 
+fn node_actionable(flags: u8) -> bool {
+    (flags & (FLAG_ENABLED | FLAG_VISIBLE)) == (FLAG_ENABLED | FLAG_VISIBLE)
+}
+
 const SEL_NOT_FOUND: u8 = 0
 const SEL_FOUND: u8 = 1
 const SEL_AMBIGUOUS: u8 = 2
