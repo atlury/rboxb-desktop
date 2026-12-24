@@ -1,13 +1,22 @@
 # rboxb-desktop
 
-A clean-room, **100% integer (float-free)**, BeOS-inspired windowing desktop and capability-isolated **Agent Screens** (`olo-screen`) stack written in **Blood**, built with the same engineering discipline as [rboxb](../rboxb):
+A BeOS-inspired desktop and private agent screens built in Blood. The interactive desktop, agent screens and Linux client adapter are working prototypes at different stages of integration. [DESIGN.md](DESIGN.md#integration-status) tracks evidence and the remaining acceptance tests.
 
-- Isolated Blood packages with minimal `caps` and per-binary `ffi.symbols` allowlists.
-- Compile-time proof-by-enumeration gates (`type Verified = u64 where self == 0`) evaluated directly on production functions.
-- Mandatory negative controls in disposable copies: every mutated invariant must fail **both** `blood check` and `blood build` and replay its counterexample Case ID.
-- Honest evidence boundaries: finite Blood checks, abstract Lean 4 / TLA+ models, golden PNG frames, and host/platform tests are tracked separately.
+The core uses integer rendering and standalone executables with limited Blood effects. Optional platform code connects to AppKit, Linux input, shared memory and DRM/KMS. Local operation has no dependency on an enterprise directory, Samba or AD.
 
-Rebuilds the strongest scientific engines and architecture from [rustbox-desktop](../rustbox-desktop) (`61,508` LoC Rust) without its late-wave bloat, targeting a tight **~12K–16K LoC Blood** core. Neither `rboxb` nor `rustbox-desktop` is modified.
+## Try the desktop
+
+After building with the toolchain below, try a window transition, inspect a private screen or run the dual-output VM check.
+
+```sh
+printf 'wmstate\nalttab\nkey X\nwmstate\nquit\n' | bin/rbd-desk --live-repl
+printf 'tree 1\nset 1 7+5=\nwindows\n' | bin/olo-screen --agent-repl
+sh platform/build-qemu-kms.sh
+```
+
+The VM uses Ctrl+P or F1 for the palette, Escape to dismiss it, Alt+Tab to switch windows and F12 to disconnect the second display. Keyboard input covers lowercase letters, space, backspace and tab. The live renderer sends a frame on request. The `damage` request returns `idle` for unchanged content or `rgba` followed by 640 × 400 × 4 bytes. Both headers end with a newline.
+
+Use `olo-screen --repl` only from a trusted local console. The [Unix socket adapter](platform/olo_daemon.py) uses `--agent-repl`. Run `python3 platform/olo_daemon.py serve bin/olo-screen` and pass the printed socket path to `python3 platform/olo_daemon.py send PATH tree 1`. The private directory must belong to this user. Clients on this socket share screen 1. One request can execute at a time. Concurrent callers may receive `err busy`. Stop the adapter locally with Ctrl+C.
 
 ## Documents
 
@@ -30,7 +39,7 @@ Verified inside Ubuntu 24.04 Linux `6.8.0-117-generic x86_64` (`colima` profile 
 
 - **Real Linux header ABI check (`tests/linux_abi_check.py`):** `29` constants in `src/linux_abi.blood` verified via `_Static_assert` (caught & fixed swapped `EPOLL_CTL_DEL=2` / `EPOLL_CTL_MOD=3`!).
 - **Real Linux kernel `seccomp` BPF enforcement (`tests/linux_seccomp_live.py`):** allowed syscalls wrote `OK` (`exit 0`); forbidden `getpid` was killed by the kernel with `SIGSYS (31)`.
-- **All 9 pure Blood Linux `x86_64` ELFs:** `rbd-core` (`55,608B`), `rbd-pqc` (`55,416B`), `rbd-auth` (`75,104B`), `rbd-share` (`81,440B`), `rbd-pqc-wire` (`98,336B`), `rbd-mldsa` (`101,280B`), `rbd-render` (`105,800B`), `olo-screen` (`150,216B`), `rbd-desk` (`290,184B`), `blood test` `45/45` + `4/4` + `3/3` PASS, all 6 runtime suites PASS.
+- [Linux results](RESULTS-LINUX.txt) list sizes of the nine standalone executables and the tests run against them.
 - **Two-process `AF_UNIX` PQC wire exchange (`tests/pqc_ipc_test.py`):** separate server & client OS processes perform FIPS 203 `ML-KEM-768` handshake (`ek=1184B`, `ct=1088B`, `ss=32B`, streaming `SHAKE-128` `SampleNTT`), FIPS 204 `ML-DSA-65`-signed `SsoToken` verification (`sig=3309B`), `"RBP2"` v2 transcript-bound (`H(ek || ct)`) separate `k_enc`/`k_mac` streaming `SHAKE-256` framing, and live replay/tamper/permission rejection (`rbp2_v2=ok`).
 - **Live Blood Linux kernel harness (`tests/linux_live.blood` → `rbd-linux-live`):** `memfd_create` + `F_ADD_SEALS` (`EPERM` on write after seal), `eventfd` + `epoll_wait`, and `AF_UNIX` `socketpair` `rbd-auth`/`rbd-share` exchange (`memfd_seal=ok epoll_eventfd=ok af_unix_share=ok`).
 - **Live Linux `SCM_RIGHTS` + `timerfd` + `signalfd` + `seccomp` harness (`tests/linux_scm_live.c`):** `EINTR`-safe `write_all`/`read_all`/`waitpid_retry`, sealed `memfd` FD passed across forked OS processes via `sendmsg`/`recvmsg` `SCM_RIGHTS` (`EPERM` on write after seal), `timerfd_create`/`timerfd_settime` expiry, `signalfd` `SIGUSR1` receipt, and forked kernel `seccomp-bpf` killing forbidden `SYS_getpid` (`scm_rights_memfd=ok timerfd=ok signalfd=ok seccomp_sigsys=31`).
@@ -40,21 +49,21 @@ Verified inside Ubuntu 24.04 Linux `6.8.0-117-generic x86_64` (`colima` profile 
 - **WM + REPL + `RBP2` v2 adversarial fuzzing (`tests/wm_and_repl_fuzz.py`):** deterministic pointer routing, 11 overflow/oversized inputs, 400 randomized property-fuzz steps asserting strict bounds/anchor/`olobounds` invariants, and 4 malformed/truncated/huge-length `RBP2` v2 wire cases (`ptr_routing=ok adv=11/11 prop_steps=400/400 anchor_inv=ok olo_sync=ok rbp2_wire_fuzz=4/4`).
 - **Isolated Blood OS `Tracker` FS/xattr/WAL backend (`tests/rbd_tracker_live.blood` → `rbd-tracker-live`):** drives pure Blood `bfs_wal.blood` + `query_ext.blood` against real Linux `open`, `flock(LOCK_EX)`, `fsetxattr`/`fgetxattr`, torn-tail detection, `wal_compact_valid_prefix` + atomic `rename`, `crc32c_castagnoli`, and live on-disk ARIES `wal_v2_replay_atomic` rollback (`flock=ok xattr=audio/wav wal_torn_detected=ok wal_compacted=ok aries_rollback=ok crc32c=ok`).
 - **Cross-architecture determinism:** **7/7 golden PNGs are bit-identical** (`sha256` exact match) between **macOS `arm64`** and **Linux `x86_64`**.
-- **6-Pillar Live Linux OS Harnesses (`platform/*.c`, `platform/client-abi/*.{c,h}`):**
-  - **Pillar 1 (`platform/beos_rt_live.c`):** 3-thread BeOS-style runtime (cache-line-padded `_Alignas(64)` SPSC ring with shadow indices per Lê et al. 2013, `SCHED_DEADLINE` attempt + `SCHED_FIFO` fallback, independent `timerfd` audio clock, stalled vs. fast window) → `BEOS_RT LIVE OK: win_b_commits=40 audio_periods=16 input_rx=32/32 win_a_stall=80ms spsc_pad=64B sched=deadline_or_fallback global_lock=none`.
+- Linux platform fixtures include the following checks.
+  - [Input and timer](platform/beos_rt_live.c) records actual overlap during an 80 ms simulated window stall. Timer reads measure scheduling only. See also the [KMS transport test](tests/kms_io.c).
   - **Pillar 2 (`platform/rbd_sandbox_live.c`):** hardened `seccomp` BPF (`O_TMPFILE`/write `openat` + `creat`/`openat2`/`unlink`/`rename`/`truncate` killed with `SIGSYS=31`), `RLIMIT`, `timerfd` deadline via `pidfd_open`+`pidfd_send_signal`, `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS)` probe, real kernel **Landlock LSM enforcement** (ABI `v4`, `landlock_restrict_self` allowing only `/dev/null` and returning `EACCES` on `/etc/hostname` and `/tmp/rbd-ll-denied`), and `SO_PEERCRED` peer UID verification → `SANDBOX LIVE OK: ro_openat_allow=ok wr_openat_sigsys=31 rlimit=ok timerfd_deadline=pidfd openat2=beneath_blocked landlock_abi=4 landlock_enforced=eacces_ok peercred_uid=0`.
-  - **Pillar 3 (`platform/client-abi/rbd_client.{h,c}`, `rbd_client_live.c`):** direct native Qt/GTK-style C-ABI client (double-buffered ping-pong `memfd` + `F_SEAL_SEAL` + `F_SEAL_FUTURE_WRITE` probe + `eventfd` release fence + named control tree click, zero Wayland/X11) → `RBD CLIENT ABI OK: dblbuf_scm=ok seal_seal=ok future_write=eperm_ok release_evfd=ok named_click=Save tear_free=ok wayland=none x11=none`.
+  - [Native ABI](platform/client-abi/rbd_client.c) uses a shared memory pair and epoch-tagged eventfd releases. The RBD2 fixture requires a release before the next commit. Timing out leaves ownership unchanged. Both ends must use the same revision.
   - **Pillar 5 (`platform/usb_policy_probe.c`):** deny-by-default USB sysfs policy evaluator → `USB POLICY PROBE OK: approved_kbd=allow mass_storage=deny bad_hid=deny`.
   - **Pillar 6 (`platform/perf_simd_bench.c`):** runtime SIMD dispatch benchmark on `x86_64` including non-temporal streaming stores (`_mm256_stream_si256` per Roofline model) → `PERF SIMD OK: scalar=428Mpx/s swar64=428Mpx/s(exact) avx2=536Mpx/s(exact) avx2_nt=542Mpx/s(exact)`.
 
 ## Component models and platform experiments
 
-Pure float-free Blood (`18,536` total lines across `src/*.blood` (`16,734`), `proofs/*.lean` (`574`), `tests/*.blood` (`1,228`) vs. `61,508` LoC Rust — **~3.3× smaller**; plus `2,080` lines of C/ABI harnesses across `tests/linux_scm_live.c` (`201`), `tests/rbd_mp_scm.c` (`162`), `platform/*.c` (`1,377`), and `platform/client-abi/*.{c,h}` (`340`)), adding 5 verified pillar modules on top of the full `1280×800` anti-aliased desktop showcases:
+The showcase and application gallery use fixture data. The Blood policy models below are separate from OS enforcement. See [integration status](DESIGN.md#integration-status) for the live paths.
 
 - **`src/beos_rt.blood` (`BRTK_OK`):** per-window lock slots (`WinLockSlot`), high-prio input ring (`RtInputRing`), independent 48 kHz `AudioClockState` + `av_sync_drift_us`, integer second-order DLL/PI drift servo (`AudioDllState`, Adriaensen 2005), dormant subsystems (`active_subsystems = 0`), blocking `epoll_wait(..., -1)` (`platform/kms_init.c`), and `live_render_fb_cached` idle-skip (`src/live.blood`).
 - **`src/sandbox_rt.blood` (`SBOX_OK`):** monotonic privilege derivation (`SandboxSpec`, `NS_ALL = 0x78020000`, `sandbox_can_derive`), `openat2_flags_safe` (`RESOLVE_STRICT_SANDBOX = 0x0e`), `SO_PEERCRED` console-vs-agent `socket_op_allowed`, `DeadlineTable`, and `O(1)` 64-slot hashed timing wheel (`TwWheel`, Varghese & Lauck 1987).
 - **`src/olo_live.blood` (`OLOL_OK`):** live dynamic multi-app dual Human + AI control tree broker (`LiveTreeBroker`), opaque persistent `node_ids` keyed reconciliation, `expected_tree_epoch` TOCTOU guard (`OLO_ERR_STALE_EPOCH = 7`), zero-polling `SemanticEvent` diffs, `FLAG_UNTRUSTED_LABEL` taint tagging in `olo_format_node_json_ex`, and console/agent socket separation.
-- **`src/enterprise_rt.blood` (`ENTP_OK`):** `RDP1` damage-tile header codec (`RdpTileHdr`), deny-by-default `DevicePolicy` + hardened `usb_eval_hardened` (descriptor hash, port pinning, composite HID+Storage, key-rate ceiling), RFC 6479 64-bit sliding-window replay (`chat_accept_ooo`), pure-PQC `SHA3-256` ratchet step (`chat_ratchet_step`), and suspend-safe `sched_fire_due_policy` (`ScheduleTable`).
+- [Enterprise model](src/enterprise_rt.blood) includes damage tile headers, device policy, chat ordering and scheduled windows. The [enterprise contract](DESIGN.md#d7-enterprise-services-independent-of-vendor-protocols) describes delegated sessions, offline expiry and revocation.
 - **`src/perf_rt.blood` (`PERF_OK`):** `classify_scanout_path` (with DRM `format_modifier_ok`, `no_crtc_transform_or_gamma`, `atomic_test_only_ok`), `vrr_frame_budget_ns`, explicit `TimelineFence`, runtime `select_simd_backend` (`AVX-512`/`AVX2`/`NEON`/`SWAR-64`), and incremental Pineda 1988 `28.4` subpixel rasterizer with top-left fill rule (`raster_tri_cov_tl_32`).
 
 - **[showcase-classic.png](platform/showcase-classic.png)** (`rbd-desk --showcase classic`) — BeOS R5 golden tab, layered sky-gold silk wallpaper, Tracker, Preferences (15 themes), Olo Doctor, Terminal, Deskbar (Orb, clock, tray, CPU/Net/Mem bars, W1/W2/W3), Trash.
@@ -72,14 +81,14 @@ Pure float-free Blood (`18,536` total lines across `src/*.blood` (`16,734`), `pr
 
 - **`src/deep.blood` (`DEEP_OK`):** RFC 1951 `BTYPE=10` canonical Huffman Kraft/code-length table + streaming `BandStream` (`adler32_combine`), `Q2` subpixel glyph phasing + bold dilation, 8-shape per-app `HVIF` icon library, RFC 4330 `SNTPv4` 48-byte packet codec, and dual-head per-CRTC flip isolation.
 - **`src/codec_ext.blood` (`CODEC_OK`):** `adler32_combine`, Horspool lazy-match heuristic, stored lossless PNG encode/decode roundtrip (CRC/Adler checked), 3 gradient **`HVIF` icon packs** (`Classic`, `BeOS`, `Monochrome`), and real SFNT `.ttf` glyph-to-`Framebuffer` hook (`tests/ttf_file_test.py` verified against `Arial.ttf`, `upm=2048`).
-- **`src/live24.blood` (`LIVE24_OK`):** all **24 apps** rendered visibly live (`rbd-desk --apps24 [theme] [ws]`) with 3 `HVIF` packs, 16-band Audio DSP spectrum + `VU` meter, 8-workspace pager, `HEX`, `LCS`, `USTAR/CPIO`, `BFS WAL`, `BMessenger/Hey/Clip`, `UTC` clock, `Doctor: 100 PCT`, and 5 extra WCAG themes ([apps24-platinum.png](platform/apps24-platinum.png), [apps24-tokyonight.png](platform/apps24-tokyonight.png)).
-- **`src/live.blood` (`LIVE_OK`) + `src/kit.blood` (`KIT_OK`):** live interactive desktop (`rbd-desk --live`, `--live-repl`) with full WM state machine (`WIN_NORMAL`/`MAXIMIZED`/`MINIMIZED`/`SNAPPED_L`/`SNAPPED_R`/`CLOSED`), 8-way anchor-preserving `wm_resize_by`, `wm_toggle_maximize` + drag-to-restore, zero-gap odd-width `wm_snap`, `wm_reclamp_to_head` (multi-head hot-unplug/DPI), `wm_toggle_rollup_in` / `wm_clamp_unrolled_y` (windowshade unroll/restore bounds), `wm_hit_zone`, monotonic `wm_check_dblclick` (`<=400ms`/`<=4px`/rollback guard), `WmManager` (`wm_mgr_raise`/`wm_mgr_alt_tab`/`wm_mgr_hit`), saturating `parse_i32_arg`, live REPL commands (`resize`, `max`, `min`, `restore`, `snap`, `dblclick`, `pointer`, `alttab`, `reclamp`, `olobounds`, `close`, `reopen`, `wmstate`), QEMU `epoll`/`evdev` `KEY_SPACE` → **`538,792` subpixel** redraw ([qemu-kms-live-before.png](platform/qemu-kms-live-before.png) → [qemu-kms-live-after.png](platform/qemu-kms-live-after.png)), and `KEY_F12` hot-unplug rescue.
+- [Application gallery](src/live24.blood) draws 24 sample application panels with `rbd-desk --apps24`.
+- [Interactive desktop](src/live.blood) shares hit order and paint order. Commands include `pointer`, `alttab`, `drag`, `max`, `min`, `restore`, `resize`, `snap`, `rollup`, `close`, `reopen`, `key`, `palette`, `olobounds` and `wmstate`. See the VM frames [before](platform/qemu-kms-live-before.png) and [after](platform/qemu-kms-live-after.png) opening the palette.
 - **`src/audio.blood` (`AUDIO_OK`), `src/compositor.blood` (`COMP_OK`), `src/apps2.blood` (`APPS2_OK`), `src/bfs_wal.blood` (`BFS_OK`).**
 - **Full bare-kernel QEMU `x86_64` hardware CI (`platform/kms_ci_init.c`, `platform/full-qemu-ci.sh`):**
   - **Boot #1:** `ext4=ok wav_bytes=1004 setxattr_rc=0 flock=ok inotify=ok`, `eth0=10.0.2.15 http_lo=true dns_slirp_rx=61 sntp_ok=true sntp_utc=1798091400`, `pcmC0D0p=true open=ok`.
   - **Boot #2 (cold reboot on same `ext4` image):** `ext4=ok wav_bytes=1004 xattr=audio/wav jnl_bytes=24` persisted cleanly!
 
-## Hotspot Fixes & macOS `arm64` Profile
+## Historical macOS arm64 profile
 
 Two passes of zero-behavior-change, **100% bit-exact** optimizations (all 7 golden PNGs + all 3 showcases byte-for-byte identical, and cross-arch `macOS arm64 == Linux x86_64` bit-identical):
 
@@ -96,13 +105,10 @@ Measured peak RSS, clock-independent counters (`/usr/bin/time -l`), and REPL thr
 - `rbd-render classic-light 2x` (`1280×800`, `56,164B` PNG): `332.7M` instructions, `55.9M` cycles (IPC `5.95`), RSS `10.62 → 6.98 MB` (`-34.3%`, footprint `6.52 MB`).
 - `rbd-desk --live-repl`: cold `raw1 4.33 ms`, cached `raw2 0.32 ms` (`3,078 FPS`, vs `4.57 ms` / `219 FPS` baseline); cold `png1 4.36 ms` (`29,249B`), cached `png2 0.02 ms` (`49,332 FPS`).
 
-## Status
+## Verification
 
-**Recorded component checks (`18,536` total lines across `src/*.blood`, `proofs/*.lean`, `tests/*.blood`, plus `2,080` lines in C/ABI harnesses)** — `./verify.sh` (macOS `arm64`) and `./verify-linux.sh` (Linux `x86_64` VM) both exit `0`:
+Run `./verify.sh` for macOS and `./verify-linux.sh` with the local Linux image and compiler volume. The separate QEMU script uses the cached Alpine kernel and modules or provisions them with Docker.
 
-- **48 pure float-free Blood modules** (`check`, `theme`, `region`, `layout`, `scene`, `font`, `raster`, `vector`, `wire`, `display`, `deskcalc`, `vt500`, `query`, `desk`, `auth`, `share`, `pqc`, `mldsa`, `pqc_wire`, `linux_abi`, `pma`, `kit`, `tile`, `atlas`, `hvif`, `extras`, `live`, `audio`, `compositor`, `apps2`, `bfs_wal`, `codec_ext`, `live24`, `deep`, `kit_ext`, `query_ext`, `gfx_ext`, `font_gpos`, `deflate_dyn`, `daemon_core`, `aa_font`, `ui_theme_icons`, `ui_desktop`, `beos_rt`, `sandbox_rt`, `olo_live`, `enterprise_rt`, `perf_rt`).
-- **9 signed `arm64` `libSystem`-only binaries** (`rbd-core`, `rbd-render`, `olo-screen`, `rbd-desk`, `rbd-auth`, `rbd-share`, `rbd-pqc`, `rbd-pqc-wire`, `rbd-mldsa`), zero forbidden imports, zero `.Fs` authority; plus isolated Linux `.Fs` harnesses (`rbd-linux-live`, `rbd-daemon-live`, `rbd-tracker-live`).
-- **7 Lean 4.37.1 proofs + 1 TLA+ model** (`CoreParity.lean`, `CoreSecurity.lean`, `FrameCredit.lean`, `FrameCredit.tla`, `LayoutAllotment.lean`, `RegionAlgebra.lean`, `SixPillars.lean`, `WaveParity.lean`), passing `-DwarningAsError=true` with zero `sorry` and zero axioms.
-- **`45/45` + `3/3` + `4/4` `blood test`**, **`118/118` negative controls** (`117` model faults rejected at both `blood check` and `blood build` with Case ID replay, plus `1` unauthorized `extern service`), **`7/7` bit-identical cross-arch golden PNGs**, **`tests/parser_fuzz_and_kat.py`** (`zlib_fuzz=31/31`, `gpos_fuzz=29/29`, `compress_d=exact`, `dsa_mod_q=505/505`, `wav=ok` — offline Python `hashlib`/equation check; official NIST ACVP JSON files not bundled), **`200/200` FIPS 202 KATs**, **`5/5` bit-exact FIPS 203 `ML-KEM-768`** (`ek` modulus check + streaming `SampleNTT` + exact unbiased `Compress_d` + `"RBP2"` v2 transcript-bound `k_enc`/`k_mac` streaming `SHAKE-256`), **FIPS 204 `ML-DSA-65`** (injective `sso_token_digest`, 512B `dsa_sample_eta4`, branchless pseudo-Mersenne `dsa_mod_q`), **`100/100` `DeskCalc` differential fuzz**, **`2-proc AF_UNIX` `"RBP2"` v2 PQC wire**, **`linux_scm_live` (`AUDIT_ARCH_X86_64` + `x32` + FD-leak-free `recv_fd` + `EINTR`-safe `SCM_RIGHTS` + `timerfd` + `signalfd`)**, **`kms_init.c` (`ADDFB2` w/ `ADDFB` fallback, `/mods/allowlist.txt`, `GETRESOURCES` re-clamp, `EPOLLERR`/`EPOLLHUP` cleanup, `cleanup_drm_buf`, clipped `DIRTYFB`, blocking `epoll_wait(..., -1)`)**, **`kms_ci_init.c` (real IEEE CRC-32 WAL, `VN=4`/`Stratum=1` SNTPv4, atomic WAV)**, **`rbd-daemon-live`**, **`rbd-tracker-live` (`O_NONBLOCK`, xattr preserved across `rename`, parent dir `fsync`, live ARIES rollback + `crc32c`)**, **`--zlib-dyn` (Package-Merge + 3-byte Knuth hash chain, `big4k` `4096B→113B` verified vs Python `zlib`)**, **`--gpos-stdin` (`Arial.ttf` `GPOS` 4/4 vs `kern`)**, **`--wav-stereo`**, **`--showcase <classic|tokyo|aqua>`** (all 15 themes WCAG AA against `accent`/`accent_bot` & `tab_top`/`tab_bot`), **5 upgraded live Linux OS pillar harnesses** (`beos_rt_live`, `rbd_sandbox_live` with real Landlock `EACCES`, `rbd_client_live`, `usb_policy_probe`, `perf_simd_bench`), and **full QEMU cold-reboot hardware CI**.
-
-*Intentionally excluded: external C/Qt6/GTK4 widget plugin compilation (`sdk/qt6-qpa`). Honest limits: headless VM harnesses use mock sysfs for USB policy, loopback `AF_UNIX` client ABI without real Qt6/GTK4 apps, and no bare-metal GPU scanout, physical USB controller, or Vulkan ICD.*
+- [macOS report](RESULTS.txt) covers nine binaries, seven Lean files, finite checks and compiler rejection tests. [FrameCredit.tla](proofs/FrameCredit.tla) is a separate model.
+- [Linux report](RESULTS-LINUX.txt) covers Linux execution and comparison with the seven checked-in reference frames. A reference image change requires deliberate review.
+- A model check establishes its declared cases. The tests do not establish unrestricted race freedom, end-to-end security, perfect A/V sync or real toolkit support.

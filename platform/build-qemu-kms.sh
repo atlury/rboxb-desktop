@@ -204,28 +204,52 @@ def save_head(head, ppm, dst):
 rgb_before = save_head(0, ppm0, png0)
 assert "heads=2" in ready, ready
 assert save_head(1, ppm1, None) == rgb_before
-# Esc on a closed palette must not submit any work.
-qmp("send-key", {"keys": [{"type": "qcode", "data": "esc"}]})
-time.sleep(0.3)
-assert "[RBD-KMS-REDRAW]" not in open(serial_log).read()
-# Open the command palette on both heads.
-qmp("send-key", {"keys": [{"type": "qcode", "data": "f1"}]})
-time.sleep(0.8)
+def press(*codes):
+    qmp("send-key", {"keys": [{"type": "qcode", "data": k} for k in codes], "hold-time": 40})
+    time.sleep(0.15)
+
+def expect_frames(count):
+    end = time.monotonic() + 8
+    while True:
+        log = open(serial_log, errors="replace").read()
+        assert "[RBD-KMS-FAIL]" not in log
+        if log.count("[RBD-KMS-REDRAW]") == count:
+            return
+        assert time.monotonic() < end, log[-700:]
+        time.sleep(0.05)
+
+press("esc")
+expect_frames(0)
+press("ctrl", "p")
+expect_frames(1)
 rgb_after = save_head(0, ppm1, png1)
 assert save_head(1, ppm0, None) == rgb_after
 delta = sum(1 for a, b in zip(rgb_before, rgb_after) if a != b)
 print(f"  LIVE EVDEV->BLOOD->KMS CRTC PIXEL DELTA: {delta} subpixels updated!")
 assert delta > 50000, f"expected live Command Palette redraw delta > 50000, got {delta}"
 # Remove head 1 and confirm keyboard updates still reach the surviving display.
-qmp("send-key", {"keys": [{"type": "qcode", "data": "f12"}]})
-time.sleep(0.35)
-qmp("send-key", {"keys": [{"type": "qcode", "data": "a"}]})
-time.sleep(0.7)
+press("f12")
+press("a")
+expect_frames(2)
 assert save_head(0, ppm0, ppm0 + ".png") != rgb_after
+press("esc")
+press("alt", "tab")
+expect_frames(4)
+inactive = save_head(0, ppm0, ppm0 + ".png")
+press("x")
+press("alt", "tab")
+press("x")
+expect_frames(6)
+active = save_head(0, ppm0, ppm0 + ".png")
+# Compare the typed line against the initial editor, outside the focus-dependent caret.
+def text_area(rgb):
+    return b"".join(rgb[(1280*y+204)*3:(1280*y+212)*3] for y in range(100,114))
+assert text_area(inactive) == text_area(rgb_before)
+assert text_area(active) != text_area(rgb_before)
 qmp("quit"); s.close()
 txt_end = open(serial_log, errors="replace").read()
 assert "[RBD-KMS-HOTUNPLUG]" in txt_end and "[RBD-KMS-FAIL]" not in txt_end
-assert txt_end.count("[RBD-KMS-REDRAW]") == 2
+assert txt_end.count("[RBD-KMS-REDRAW]") == 6
 for ln in txt_end.splitlines():
     if "[RBD-KMS-EVDEV-ACT]" in ln or "[RBD-KMS-REDRAW]" in ln or "[RBD-KMS-HOTUNPLUG]" in ln:
         print(" ", ln)

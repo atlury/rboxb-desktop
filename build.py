@@ -145,6 +145,7 @@ def verify():
             ("golden PNG checks", "golden.py", [str(stage / "rbd-render")]),
             ("olo-screen agent checks", "olo_test.py", [str(stage / "olo-screen")]),
             ("rbd-desk suite checks", "desk_test.py", [str(stage / "rbd-desk")]),
+            ("window state transitions", "wm_and_repl_fuzz.py", [str(stage / "rbd-desk")]),
             ("negative controls", "negative.py", []),
         ]:
             print(f"Running {label}...", flush=True)

@@ -245,7 +245,10 @@ static int render(const char *cmd, uint8_t *dst, size_t len) {
     int n = snprintf(req, sizeof(req), "%s%sdamage\n", cmd, *cmd ? "\n" : "");
     int64_t until = now_ms() + 5000;
     if (n <= 0 || n >= (int)sizeof(req) || write(g_to, req, n) != n) return -1;
-    if (*cmd && (reply(hdr, 3, until) || memcmp(hdr, "ok\n", 3))) return -1;
+    if (!strcmp(cmd, "alttab")) {
+        char ack[8];
+        if (reply(ack, sizeof(ack), until) || (memcmp(ack, "focus=1\n", 8) && memcmp(ack, "focus=2\n", 8))) return -1;
+    } else if (*cmd && (reply(hdr, 3, until) || memcmp(hdr, "ok\n", 3))) return -1;
     if (reply(hdr, 5, until)) return -1;
     if (!memcmp(hdr, "idle\n", 5)) return 0;
     return memcmp(hdr, "rgba\n", 5) || reply(dst, len, until) ? -1 : 1;
@@ -292,6 +295,7 @@ struct input_queue { struct pollfd devices[8]; int count, out; };
 // Single producer. A full queue cancels the interaction instead of dropping a key silently.
 static void *input_loop(void *arg) {
     struct input_queue *q = arg;
+    uint8_t held[8] = {0};
     for (;;) {
         int n = poll(q->devices, q->count, -1);
         if (n < 0 && errno == EINTR) continue;
@@ -304,7 +308,17 @@ static void *input_loop(void *arg) {
             if (r < 0 && (errno == EAGAIN || errno == EINTR)) continue;
             if (r != sizeof(ev)) { close(p->fd); p->fd = -1; continue; }
             if (ev.type == EV_SYN && ev.code == SYN_DROPPED) goto cancel;
-            if (ev.type != EV_KEY || ev.value != 1) continue;
+            if (ev.type != EV_KEY) continue;
+            unsigned mod = ev.code == KEY_LEFTCTRL ? 1 : ev.code == KEY_RIGHTCTRL ? 2 :
+                           ev.code == KEY_LEFTALT ? 4 : ev.code == KEY_RIGHTALT ? 8 : 0;
+            if (mod) {
+                if (ev.value) held[i] |= mod; else held[i] &= ~mod;
+                continue;
+            }
+            if (ev.value != 1) continue;
+            if ((held[i] & 3) && ev.code == KEY_P) ev.code = KEY_F1;
+            else if ((held[i] & 12) && ev.code == KEY_TAB) ev.code = KEY_NEXT;
+            else if (held[i]) continue;
             if (write(q->out, &ev.code, sizeof(ev.code)) != sizeof(ev.code)) goto cancel;
         }
     }
@@ -314,6 +328,7 @@ cancel:
 }
 
 static const char *evdev_to_cmd(uint16_t code, char key[6]) {
+    if (code == KEY_NEXT) return "alttab";
     if (code == KEY_F1) return "palette";
     if (code == KEY_SPACE) return "key space";
     if (code == KEY_TAB) return "key tab";
@@ -372,7 +387,7 @@ int main(void) {
     const uint32_t rw = 640, rh = 400;
     size_t rsz = (size_t)rw * rh * 4;
     uint8_t *rgba = malloc(rsz), *next = malloc(rsz);
-    if (!rgba || !next || render("", rgba, rsz) != 1) { printf("[RBD-KMS-FAIL] initial raw frame\n"); for (;;) pause(); }
+    if (!rgba || !next || render("", rgba, rsz) != 1) goto fail;
 
     struct drm_buf_info head_bufs[2];
     memset(head_bufs, 0, sizeof(head_bufs));

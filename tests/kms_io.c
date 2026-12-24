@@ -14,7 +14,7 @@ int main(void) {
     assert(!pthread_create(&input, NULL, input_loop, &q));
     struct input_event events[32] = {0};
     for (int i = 0; i < 32; ++i)
-        events[i] = (struct input_event){ .type = EV_KEY, .code = KEY_A + i, .value = 1 };
+        events[i] = (struct input_event){ .type = EV_KEY, .code = KEY_A + (i % 9), .value = 1 };
     assert(write(ev[1], events, sizeof(events)) == sizeof(events));
     // Hold the renderer after a partial reply. Input must still drain in order.
     char hdr[5];
