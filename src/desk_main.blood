@@ -2,6 +2,43 @@ namespace rbd
 
 // Standalone B4 desktop suite runner (caps: [.Stdio, .Env], zero .Fs, zero forbidden imports).
 
+// One delegated DeskCalc job on the private agent screen. The local authority
+// supplies original and current grants, job, due, now, last observed time and revocation.
+fn schedule_grant(words: [u64; 19], i: u64) -> ScheduleGrant {
+    ScheduleGrant { subject: words[i], device: words[i+1], screen: 1,
+        grant_id: words[i+3], revision: words[i+4], expires_s: words[i+5], apps: words[i+6] }
+}
+
+fn schedule_decision(words: [u64; 19]) -> u8 {
+    if words[2] != 1 || words[9] != 1 || words[14] > 65535 || words[16] < words[17] || words[18] != 0 { return 0 }
+    let original = schedule_grant(words, 0)
+    let current = schedule_grant(words, 7)
+    let t = ScheduleTable { grant: original }
+    if !sched_add(mut t, words[14].to_u16(), APP_DESKCALC.to_u16(), words[15], 0) { return 0 }
+    if sched_fire_due(mut t, words[16], MISSED_COALESCE_ONE, current, RevocationSet {}) == 1 { return 2 }
+    if sched_next_wakeup_s(t) == 0 { 0 } else { 1 }
+}
+
+fn schedule_check() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let words: [u64; 19] = [0u64; 19]
+    let chunk = std.bytes.Bytes.new()
+    let i = 0u64
+    while true {
+        chunk.clear()
+        let n = std.sys.Stdio.read_in(mut chunk)?
+        if n == 0 { break }
+        if n > 152 - i { return 1 }
+        for k: u64 in 0..n {
+            words[i/8] = words[i/8] | (chunk.view_of()[k].to_u64() << ((i%8)*8).to_u32())
+            i += 1
+        }
+    }
+    if i != 152 { return 1 }
+    let out: [u8; 1] = [schedule_decision(words)]
+    std.sys.Stdio.write_out(out[0..1])?
+    0
+}
+
 fn run_desk(look: bool, raw: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let d = desktop_new()
     desk_filter(mut d, b".MD")
@@ -280,6 +317,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
         + BRTK_OK.to_u8() + SBOX_OK.to_u8() + OLOL_OK.to_u8()
         + ENTP_OK.to_u8() + PERF_OK.to_u8()
     let args = std.os.args_bytes()
+    if args.len() == 1 && equal(args[0].view_of(), b"--schedule-check") {
+        return try { schedule_check()? } catch { std.sys.IoError { .. } => 1 }
+    }
     if args.len() >= 1 && equal(args[0].view_of(), b"--showcase") {
         let mode = 0u8
         if args.len() >= 2 {

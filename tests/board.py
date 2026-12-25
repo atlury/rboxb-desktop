@@ -1,6 +1,6 @@
 """Check a pre-staged Linux directory via a local, unprivileged launcher. No login or installation."""
 from pathlib import Path
-import subprocess as sp
+import struct, subprocess as sp
 import sys
 
 root = Path(__file__).resolve().parents[1]
@@ -24,6 +24,11 @@ def check():
     out = run('olo-screen','--agent-repl',data=b'tree 1\nset 1 7+5=\nwindows\n')
     assert b'win screen=1 controller=agent focus=DeskCalc display=12 clicks=4' in out and b'err ' not in out
     print('7 golden PNGs, live PNG and private agent action OK')
+    grant = (1,2,1,42,3,200,2)
+    for now, revoked, expected in [(99,0,1),(100,0,2),(100,1,0),(200,0,0),(79,0,0)]:
+        packet = struct.pack('<19Q',*grant,*grant,1,100,now,80,revoked)
+        assert run('rbd-desk','--schedule-check',data=packet) == bytes([expected])
+    print('schedule waiting, due, revoked, expired and clock rollback OK')
     for cmd in (('rbd-desk','--live-raw'), ('scene',)):
         frame = run(*cmd)
         assert len(frame)==640*400*4
