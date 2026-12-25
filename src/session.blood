@@ -2,6 +2,7 @@ namespace rbd
 
 // The only Linux entrypoints exposed to the desktop. Clients receive one private socket.
 extern service SessionIO {
+    fn capture(rgb: [u8]) -> i32 = "rbd_capture"
     fn setting(id: u32) -> i32 = "rbd_setting"
     fn resize(id: u32,w: u32,h: u32) -> i32 = "rbd_resize"
     fn hit(id: u32,x: i32,y: i32) -> i32 = "rbd_hit"
@@ -22,13 +23,15 @@ extern service PanelIO {
     fn wait(mut data: [u8]) -> i32 = "rbd_wait"
     fn button(name: [u8],command: [u8],x: i32,y: i32,r: i32,b: i32) -> i32 = "rbd_button_action"
     fn post(data: [u8], dirty: i32) -> i32 = "rbd_post"
+    fn frame(mut rgb: [u8]) -> i32 = "rbd_frame"
+    fn extract(data: [u8]) -> i32 = "rbd_extract"
     fn fetch(cmd: [u8], mut data: [u8]) -> i32 = "rbd_fetch"
     fn files(cmd: [u8], mut data: [u8]) -> i32 = "rbd_files"
     fn note(save: i32, mut data: [u8], used: u64) -> i32 = "rbd_note"
     fn tool(cmd: [u8], mut data: [u8]) -> i32 = "rbd_tool"
 }
 
-const APPS: u8=17
+const APPS: u8=22
 
 fn panel_name(id: u8) -> [u8] {
     if id==1 { b"Tracker" }
@@ -48,12 +51,17 @@ fn panel_name(id: u8) -> [u8] {
     else if id==15 { b"People" }
     else if id==16 { b"Diff" }
     else if id==17 { b"HexView" }
+    else if id==18 { b"Expander" }
+    else if id==19 { b"Viewer" }
+    else if id==20 { b"Screenshot" }
+    else if id==21 { b"Media" }
+    else if id==22 { b"AgentScreens" }
     else { b"" }
 }
 
 fn panel_icon(id: u8) -> u8 {
-    let icons: [u8;18]=[IC_ORB,IC_FOLDER,IC_DOC,IC_TERM,IC_CPU,IC_ORB,IC_DOC,IC_CPU,
-        IC_TERM,IC_BATTERY,IC_DOCTOR,IC_PREFS,IC_PREFS,IC_DOC,IC_DOC,IC_MAIL,IC_SEARCH,IC_SEARCH]
+    let icons: [u8;23]=[IC_ORB,IC_FOLDER,IC_DOC,IC_TERM,IC_CPU,IC_ORB,IC_DOC,IC_CPU,
+        IC_TERM,IC_BATTERY,IC_DOCTOR,IC_PREFS,IC_PREFS,IC_DOC,IC_DOC,IC_MAIL,IC_SEARCH,IC_SEARCH,IC_FOLDER,IC_DOC,IC_ORB,IC_MEDIA,IC_NET]
     icons[id.to_u64()]
 }
 
@@ -233,8 +241,17 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
     loop {
         let n=SessionIO.next(mut packet)
         if n<0 { return 1 }
+        let clock_present=m.wins[4].state!=WIN_CLOSED
+        let media_present=m.wins[20].state!=WIN_CLOSED
         let clock_on=wm_is_visible(m.wins[4]) && !m.wins[4].rolled
+        let media_on=wm_is_visible(m.wins[20]) && !m.wins[20].rolled
         let changed=0u8
+        if n>=201 && n<=203 {
+            if n==201 { let _=SessionIO.input(20,b"saved") }
+            else if n==202 { let _=SessionIO.input(20,b"unsynced") }
+            else { let _=SessionIO.input(20,b"failed") }
+            continue
+        }
         if n==200 {
             if SessionIO.show(fb.pixels.view_of(),0,0,w,h)!=0 { return 1 }
             continue
@@ -338,6 +355,11 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 let cur=panel_focus(m)
                 if cur==0 { continue }
                 let i=cur.to_u64()-1
+                if cur==20 && !m.wins[i].rolled && (std.bytes.eq(line,b"capture") || std.bytes.eq(line,b"key enter")) {
+                    let picture=redacted(fb.pixels.view_of(),w,h,m)
+                    if SessionIO.capture(picture.view_of())!=0 { let _=SessionIO.input(20,b"failed") }
+                    continue
+                }
                 if std.bytes.eq(line,b"tree") {
                     if !m.wins[i].rolled { let _=SessionIO.tree(cur.to_u32()) }
                     continue
@@ -371,15 +393,19 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 reshape(mut m.wins[i],old)
             }
         } else { return 1 }
-        if m.wins[4].state!=WIN_CLOSED && clock_on!=(wm_is_visible(m.wins[4]) && !m.wins[4].rolled) {
+        if clock_present && m.wins[4].state!=WIN_CLOSED && clock_on!=(wm_is_visible(m.wins[4]) && !m.wins[4].rolled) {
             if clock_on { let _=SessionIO.input(5,b"hide") } else { let _=SessionIO.input(5,b"show") }
+        }
+        if media_present && m.wins[20].state!=WIN_CLOSED && media_on!=(wm_is_visible(m.wins[20]) && !m.wins[20].rolled) {
+            if media_on { let _=SessionIO.input(21,b"hide") } else { let _=SessionIO.input(21,b"show") }
         }
         if !session_paint(mut fb,bg.pixels.view_of(),m,palette,changed) { return 1 }
     }
     1
 }
 
-// Exercise layout breakpoints and every possible visible subset at compile time.
+// Check every panel at all layout breakpoints, tab geometry, the initial
+// visibility masks and focus transitions when each extra panel is raised.
 fn session_counterexample() -> u64 {
     let widths: [i32;8]=[800,1280,1288,1289,1608,1609,1920,2560]
     let heights: [i32;6]=[600,799,800,979,980,1600]
@@ -389,8 +415,22 @@ fn session_counterexample() -> u64 {
             for i: u64 in 0..m.count {
                 let win=m.wins[i]
                 if win.id!=i.to_u8()+1 || win.x<12 || win.y<12 || win.x+win.w>widths[a]-196 ||
-                    win.y+win.h>heights[b]-12 || win.w<378 || win.h<342 { return 1+a*24+b*4+i }
+                    win.y+win.h>heights[b]-12 || win.w<378 || win.h<342 { return 1+(a*6+b)*24+i }
             }
+        }
+    }
+    for i: u64 in 0..APPS.to_u64() {
+        let m=panel_layout(1280,800)
+        if i>=4 { wm_reopen(mut m.wins[i]) }
+        let win=m.wins[i]
+        let tw=aa_text_width(panel_name(win.id),14)+58
+        if !wm_mgr_raise(mut m,win.id) || panel_focus(m)!=win.id ||
+            tab_zone(win,win.x+10,win.y+13)!=HIT_CLOSE ||
+            tab_zone(win,win.x+tw-13,win.y+13)!=HIT_ZOOM ||
+            tab_zone(win,win.x+tw+1,win.y+13)!=HIT_NONE ||
+            tab_zone(win,win.x+win.w-1,win.y+win.h-1)!=10+EDGE_E+EDGE_S { return 1200+i }
+        for j: u64 in 0..i {
+            if std.bytes.eq(panel_name(win.id),panel_name(j.to_u8()+1)) { return 1300+i }
         }
     }
     for mask: u64 in 0..16 {
@@ -400,7 +440,7 @@ fn session_counterexample() -> u64 {
             if (mask & (1u64<<i))==0 { wm_minimize(mut m.wins[i]) }
             else if expected==0 { expected=i.to_u8()+1 }
         }
-        if panel_focus(m)!=expected { return 200+mask }
+        if panel_focus(m)!=expected { return 1400+mask }
     }
     0
 }
@@ -421,6 +461,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.os.Libc } {
 
 @derive(Copy)
 struct PanelState {
+    agent: DisplayServer=DisplayServer {}, pan_x: i32=0,pan_y: i32=0,
     id: u8=0, input: GapBuffer=GapBuffer {}, last: GapBuffer=GapBuffer {},
     dirty: bool=false, locked: bool=false, status: i32=0, scroll: u64=0,
     data: [u8;4096]=[0u8;4096], count: u64=0, more: bool=false,
@@ -683,11 +724,17 @@ fn run_panel() -> u8 needs { PanelIO } {
         let n=PanelIO.note(0,mut app.input.buf,GB_CAP)
         if n<0 || n>4096 { app.locked=true } else { app.input.gap_start=n.to_u64() }
     }
-    if id>4 && !is_document(app.id) { utility_refresh(mut app,b"refresh") }
+    if id>=18 { accessory_start(mut app) }
+    else if id>4 && !is_document(app.id) { utility_refresh(mut app,b"refresh") }
     if id==3 { run_tool(mut app,b"uname") }
     let t=ui_get_theme(0)
     let fb=fb_new((size%65536).to_u32(),(size/65536).to_u32(),t.panel)
     let c=fb_bounds(fb)
+    let image=std.bytes.Bytes.new()
+    if id==19 || id==21 {
+        let row: [u8;960]=[0u8;960]
+        for _: u64 in 0..180 { image.push_bytes(row[..]) }
+    }
     let data: [u8;96]=[0u8;96]
     loop {
         bind_action(b"",b"",Rect {})
@@ -695,6 +742,7 @@ fn run_panel() -> u8 needs { PanelIO } {
         if id==1 { paint_tracker(mut fb,app,t,c) }
         else if id==4 { paint_calc(mut fb,app,t,c) }
         else if id==3 || is_document(app.id) { paint_document(mut fb,app,t,c) }
+        else if id>=18 { paint_accessory(mut fb,mut app,t,c,mut image) }
         else { paint_utility(mut fb,app,t,c) }
         if PanelIO.post(fb.pixels.view_of(),if app.status<0 || app.locked { -1 } else if app.dirty { 1 } else { 0 })!=0 { return 1 }
         loop {
@@ -709,6 +757,10 @@ fn run_panel() -> u8 needs { PanelIO } {
             if n<0 || n>96 { return 1 }
             let line=data[..n.to_u64()]
             if std.bytes.eq(line,b"close") && !app.dirty { return 0 }
+            if id>=18 {
+                if accessory_action(mut app,line) { break }
+                continue
+            }
             if id>4 && !is_document(app.id) {
                 if utility_action(mut app,line) { break }
                 continue

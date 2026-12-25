@@ -15,6 +15,17 @@ static int replace(int d,const char *src,int dir,const char *dst,unsigned flags)
 int main(void) {
     char root[]="/tmp/rbd-doc-XXXXXX";
     assert(mkdtemp(root) && !chdir(root) && !mkdir("notes",0700));
+    // Exercise each role with well-formed requests for another service.
+    for (unsigned id=1;id<=22;id++) {
+        win.win_id=id;
+        struct message m={.op=LOAD};
+        if (id!=EDIT && id!=14 && id!=15) assert(serve(&m,0)==-1);
+        m.op=RUN;
+        memcpy(m.data,"uname",5);
+        if (id!=TERM) assert(serve(&m,5)==-1);
+        m.op=EXPAND;
+        if (id!=18) assert(serve(&m,1)==-1);
+    }
     unsigned char data[LIMIT]={0};
     assert(document("Note.txt",0,data,0)==0);
     data[0]='A';

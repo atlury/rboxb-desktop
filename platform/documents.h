@@ -1,6 +1,7 @@
 #pragma once
 #include <sys/stat.h>
-enum { LIMIT=4096 };
+#define PPM "P6\n320 180\n255\n"
+enum { LIMIT=4096, RGB_BYTES=320*180*3, HEADER=sizeof PPM-1 };
 static inline int notes_dir(void) {
     int d=open("notes",O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     struct stat st;

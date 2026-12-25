@@ -199,6 +199,79 @@ with TemporaryDirectory() as tmp:
             send("close")
             expect(f"closed {i}")
             print(name,"OK")
+        import tarfile
+        import io
+        content=b"payload"
+        with tarfile.open(fileobj=(buf:=io.BytesIO()),mode="w",format=tarfile.USTAR_FORMAT) as tar:
+            item=tarfile.TarInfo("document")
+            item.size=len(content)
+            tar.addfile(item,io.BytesIO(content))
+        archive=notes/"Inbox.tar"
+        archive.write_bytes(buf.getvalue()[:2048])
+        archive.chmod(0o600)
+        send("open Expander")
+        expect("frame 18 2")
+        send("expand")
+        expect("frame 18 3")
+        assert (notes/"Expanded.txt").read_bytes()==content
+        send("expand")
+        expect("frame 18 4")
+        assert "Content (attention)" in tree(18,"20.4")
+        send("open Screenshot")
+        expect("frame 20 2")
+        send("capture")
+        expect("frame 20 3")
+        capture=(notes/"Capture.ppm").read_bytes()
+        assert capture.startswith(b"P6\n320 180\n255\n") and len(capture)==172815
+        assert capture[15+3*(60*320+50):][:3]==b"222"
+        send("capture")
+        expect("frame 20 4")
+        assert "Content (attention)" in tree(20,"21.4") and (notes/"Capture.ppm").read_bytes()==capture
+        send("open Viewer")
+        expect("frame 19 2")
+        assert "Content" in tree(19,"22.2")
+        send("zoom")
+        expect("frame 19 3")
+        send("open AgentScreens")
+        expect("frame 22 2")
+        for epoch,button in enumerate(["7","+","5","=","Switch","C"],2):
+            send(f"click 23.{epoch} {button}")
+            expect(f"frame 22 {epoch+1}")
+        assert "Content" in tree(22,"23.8")
+        print("One-file extraction, redaction, exclusive capture, viewer and private controls OK")
+        send("open Media")
+        media=int(expect("launch 21 pid ").split()[-1])
+        expect("frame 21 2")
+        send("play")
+        expect("frame 21 3")
+        assert "Content (attention)" in tree(21,"24.3")
+        if "--pcm" in sys.argv:
+            import wave
+            with wave.open(str(notes/"Clip.wav"),"wb") as out:
+                out.setparams((2,2,48000,0,"NONE","NONE"))
+                out.writeframes(bytes(48000*4*2))
+            with (notes/"Clip.rgb").open("wb") as out:
+                for i in range(20):
+                    out.write(bytes([i,64,240-i])*320*180)
+            for path in notes.glob("Clip.*"):
+                path.chmod(0o600)
+            send("play")
+            expect("frame 21 4")
+            expect("frame 21 5")
+            os.kill(media,signal.SIGSTOP)
+            time.sleep(0.85)
+            status=Path("/proc/asound/card1/pcm0p/sub0/status").read_text()
+            assert "RUNNING" in status,status
+            os.kill(media,signal.SIGCONT)
+            time.sleep(1.6)
+            send("tree")
+            header=expect("window 21 24.")
+            frames=int(header.split(".")[-1])-3
+            labels=[]
+            while (item:=read())!="end":
+                labels.append(item)
+            assert 1<frames<20 and any("Finished    Frame 20" in label for label in labels),(frames,labels)
+            print("HDMI PCM kept running during renderer suspension and reached frame 20 in",frames,"commits")
         send("return")
         assert proc.wait(timeout=3)==0
         print("PTY commands, unknown command refusal, palette, line limit and quiet output OK")

@@ -237,11 +237,39 @@ static int64_t millis(void) {
 // A blocked client or flip cannot stop input collection. Commands are discrete
 // packets. A full mailbox cancels the input stream instead of dropping a keystroke.
 static int queue[2];
+static int result[2]={-1,-1};
+static int writing;
+
+// Only the controller can submit a redacted image. No client has a capture
+// request channel. Only one write can be pending, and no name is replaced.
+static void *save_capture(void *capture) {
+    int d=notes_dir();
+    int rc=d<0?-1:publish(d,"Capture.ppm",capture,HEADER+RGB_BYTES,1);
+    free(capture);
+    if (d>=0) close(d);
+    if (send(result[1],&rc,sizeof rc,MSG_NOSIGNAL)!=sizeof rc) shutdown(result[1],SHUT_RDWR);
+    return NULL;
+}
+
+int rbd_capture(const unsigned char *rgb,size_t n) {
+    if (writing || n!=RGB_BYTES) return -1;
+    if (result[0]<0 && socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,result)) return -1;
+    unsigned char *capture=malloc(HEADER+n);
+    if (!capture) return -1;
+    memcpy(capture,PPM,HEADER);
+    memcpy(capture+HEADER,rgb,n);
+    pthread_t writer;
+    if (pthread_create(&writer,NULL,save_capture,capture)) { free(capture); return -1; }
+    pthread_detach(writer);
+    writing=1;
+    return 0;
+}
 
 void rbd_seat(int,int,int,int);
 void *rbd_read_input(void *);
 
 int rbd_start(int action) {
+    if (prctl(PR_SET_DUMPABLE,0) || prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)) return -1;
     setvbuf(stdout,NULL,_IONBF,0);
     if (action==2) {
         headless=1;
@@ -471,8 +499,9 @@ int rbd_next(uint8_t *data,size_t cap) {
     static int after_client;
     if (cap<LINE) return -1;
     for (;;) {
-        struct pollfd f[CLIENTS+3]={{queue[0],POLLIN,0},{linkfd,POLLIN,0}};
+        struct pollfd f[CLIENTS+4]={{queue[0],POLLIN,0},{linkfd,POLLIN,0}};
         f[CLIENTS+2]=(struct pollfd){until?card:-1,POLLIN,0};
+        f[CLIENTS+3]=(struct pollfd){writing?result[0]:-1,POLLIN,0};
         int timeout=-1;
         int64_t now=millis();
         if (until) {
@@ -488,7 +517,13 @@ int rbd_next(uint8_t *data,size_t cap) {
                 if (timeout<0 || left<timeout) timeout=left;
             }
         }
-        int rc=poll(f,CLIENTS+3,timeout);
+        int rc=poll(f,CLIENTS+4,timeout);
+        if (rc>0 && f[CLIENTS+3].revents) {
+            int status;
+            writing=0;
+            if (recv(result[0],&status,sizeof status,0)!=sizeof status) return -1;
+            return status==0?201:status==-2?202:203;
+        }
         if (rc<0 && errno==EINTR) continue;
         if (rc<0) return -1;
         if (f[1].revents) {

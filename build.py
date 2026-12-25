@@ -70,7 +70,7 @@ def blood(folder: Path, *args: str):
 def fingerprint() -> str:
     digest = hashlib.sha256()
     for pat in ("src/*.blood", "proofs/*.lean", "proofs/*.tla", "tests/*.py", "tests/*.blood", "tests/*.c",
-                "tests/golden/*.png", "platform/*.sh", "platform/*.py", "platform/*.m", "platform/*.c",
+                "tests/golden/*.png", "platform/*.sh", "platform/*.py", "platform/*.m", "platform/*.[ch]",
                 "platform/client-abi/*.[ch]", "platform/toolkits/*", "build.py", "verify*.sh"):
         for f in sorted(ROOT.glob(pat)):
             digest.update(str(f.relative_to(ROOT)).encode())

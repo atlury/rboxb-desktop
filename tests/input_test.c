@@ -16,9 +16,11 @@ int main(void) {
     EVENT(EV_KEY,KEY_X,1);
     EVENT(EV_SYN,SYN_REPORT,0);
     EVENT(EV_KEY,KEY_X,1);
+    rbd_keymap(1);
+    EVENT(EV_KEY,KEY_Y,1);
     EVENT(EV_KEY,KEY_RIGHTALT,1);
     EVENT(EV_KEY,KEY_LEFT,1);
-    const char *want[]={"key A","pointer 0 350","down","cancel","key x","snap l"};
+    const char *want[]={"key A","pointer 0 350","down","cancel","key x","key z","snap l"};
     for (unsigned i=0;i<sizeof want/sizeof *want;i++) {
         char buf[LINE]={0};
         assert(recv(f[1],buf,sizeof buf,MSG_DONTWAIT)==(ssize_t)strlen(want[i]));

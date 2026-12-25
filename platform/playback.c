@@ -1,0 +1,100 @@
+// The device owns time. A late renderer reads the newest index, never a queue of stale frames.
+#define _GNU_SOURCE
+#include <alsa/asoundlib.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <unistd.h>
+#include "documents.h"
+
+enum { RATE=48000, STEP=RATE/10, MAX_SECONDS=30, FINISHED=10000 };
+static atomic_int position,running;
+static int audio=-1,video=-1,tick;
+static unsigned total;
+
+static void notify_frame(int value) {
+    atomic_store(&position,value);
+    uint64_t one=1;
+    if (write(tick,&one,sizeof one)<0 && errno!=EAGAIN) atomic_store(&position,-1);
+}
+
+static void *play(void *unused) {
+    (void)unused;
+    snd_pcm_t *pcm=NULL;
+    static const char sink[]="hdmi:CARD=vc4hdmi,DEV=0";
+    int result=-1;
+    if (snd_pcm_open(&pcm,sink,SND_PCM_STREAM_PLAYBACK,SND_PCM_NONBLOCK)<0) goto end;
+    if (snd_pcm_set_params(pcm,SND_PCM_FORMAT_S16_LE,SND_PCM_ACCESS_RW_INTERLEAVED,
+                           2,RATE,0,40000)<0) goto end;
+    long submitted=0,shown=0;
+    while (submitted<(long)total+RATE) {
+        int16_t buf[960][2]={0};
+        if (!atomic_load(&running) || snd_pcm_wait(pcm,250)!=1) goto end;
+        if (submitted<total) {
+            size_t n=total-submitted<960?total-submitted:960;
+            if (pread(audio,buf,n*4,44+submitted*4)!=(ssize_t)n*4) goto end;
+        }
+        long sent=snd_pcm_writei(pcm,buf,960);
+        if (sent<=0) goto end;
+        submitted+=sent;
+        if (snd_pcm_state(pcm)==SND_PCM_STATE_PREPARED) continue;
+        snd_pcm_sframes_t queued;
+        if (snd_pcm_delay(pcm,&queued)<0 || queued<0 || queued>submitted) goto end;
+        long heard=submitted-queued;
+        if (heard>=total) { result=FINISHED+(total-1)/STEP; break; }
+        if (heard/STEP>shown) {
+            shown=heard/STEP;
+            notify_frame(shown);
+        }
+    }
+end:
+    if (pcm) { snd_pcm_drop(pcm); snd_pcm_close(pcm); }
+    notify_frame(result);
+    atomic_store(&running,0);
+    return NULL;
+}
+
+static int regular(int d,const char *name,off_t *bytes) {
+    int fd=openat(d,name,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+    if (fd<0) return -1;
+    struct stat st;
+    if (fstat(fd,&st) || !S_ISREG(st.st_mode) || (st.st_mode&077) ||
+        st.st_uid!=geteuid() || st.st_nlink!=1) { close(fd); return -1; }
+    *bytes=st.st_size;
+    return fd;
+}
+
+static unsigned le32(const unsigned char *p) {
+    return p[0]|(p[1]<<8)|(p[2]<<16)|((unsigned)p[3]<<24);
+}
+
+// Canonical 44-byte PCM header. Reject unsupported chunks and mismatched pairs.
+int media_start(int d,int event) {
+    if (atomic_load(&running)) return -1;
+    if (audio>=0) close(audio);
+    if (video>=0) close(video);
+    off_t a=0,v=0;
+    audio=regular(d,"Clip.wav",&a);
+    video=regular(d,"Clip.rgb",&v);
+    unsigned char h[44];
+    if (audio<0 || video<0 || a<44+4*STEP || a>44+4*RATE*MAX_SECONDS ||
+        read(audio,h,sizeof h)!=sizeof h || memcmp(h,"RIFF",4) || le32(h+4)!=a-8 ||
+        memcmp(h+8,"WAVEfmt ",8) || le32(h+16)!=16 || le32(h+20)!=0x00020001 ||
+        le32(h+24)!=RATE || le32(h+28)!=RATE*4 || le32(h+32)!=0x00100004 ||
+        memcmp(h+36,"data",4) || le32(h+40)!=a-44 || (a-44)%(4*STEP) ||
+        v!=(a-44)/(4*STEP)*RGB_BYTES) return -1;
+    total=(a-44)/4;
+    tick=event;
+    atomic_store(&position,0);
+    atomic_store(&running,1);
+    pthread_t worker;
+    if (pthread_create(&worker,NULL,play,NULL)) { atomic_store(&running,0); return -1; }
+    pthread_detach(worker);
+    return 0;
+}
+
+int media_read(unsigned char *dst) {
+    int pos=atomic_load(&position);
+    if (pos<0 || video<0 || pread(video,dst,RGB_BYTES,(pos%FINISHED)*RGB_BYTES)!=RGB_BYTES) return -1;
+    return pos;
+}

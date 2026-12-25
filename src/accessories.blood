@@ -1,0 +1,187 @@
+namespace rbd
+
+// Mask every client rectangle before the first byte goes to the file writer.
+// A covered private client can over-redact, never expose the covering client.
+fn redacted(frame: [u8],w: i32,h: i32,m: WmManager) -> std.bytes.Bytes {
+    let pic=std.bytes.Bytes.new()
+    for y: i32 in 0..180 {
+        let sy=y*h/180
+        for x: i32 in 0..320 {
+            let sx=x*w/320
+            let hide=false
+            for j: u64 in 0..m.count {
+                let v=m.wins[j]
+                if wm_is_visible(v) && !v.rolled && sx>=v.x && sx<v.x+v.w && sy>=v.y+26 && sy<v.y+v.h {
+                    hide=true
+                    break
+                }
+            }
+            if hide { pic.push_bytes(b"222") }
+            else {
+                let off=((sy*w+sx)*4).to_u64()
+                pic.push_bytes(frame[off..off+3])
+            }
+        }
+    }
+    pic
+}
+
+// Single regular POSIX ustar member. Output name and mode are assigned by
+// the document service. No archive-supplied paths, metadata or links reach it.
+fn unpack_size(data: [u8]) -> i32 {
+    if data.len<1536 || data.len>4096 || data.len%512!=0 { return -1 }
+    let e=parse_ustar_header(data)
+    if !e.valid || e.name_len==0 || e.size>data.len-1536 || (data[156]!=0 && data[156]!=48) ||
+        data[262]!=0 || data[263]!=48 || data[264]!=48 || data[345]!=0 { return -1 }
+    for i: u64 in 0..e.name_len {
+        if data[i]<32 || data[i]>126 || data[i]==47 || data[i]==92 || data[0]==46 { return -1 }
+    }
+    let sum=0u64
+    for i: u64 in 0..512 { sum+=if i>=148 && i<156 { 32u64 } else { data[i].to_u64() } }
+    let ok=false
+    let expected=parse_octal_u64_checked(data[148..156],mut ok)
+    if !ok || expected!=sum { return -1 }
+    for i: u64 in 512+e.size..data.len { if data[i]!=0 { return -1 } }
+    e.size.to_i32()
+}
+
+fn accessory_start(mut app: PanelState) needs { PanelIO } {
+    app.status=0
+    app.scroll=0
+    if app.id==18 {
+        utility_refresh(mut app,b"refresh")
+        if app.status==0 && unpack_size(app.data[..app.count])<0 { app.status=-1 }
+    }
+    if app.id==22 {
+        app.agent=server_new()
+        for i: u64 in 1..4 { let _=screen_start(mut app.agent,i,0) }
+    }
+}
+
+fn accessory_action(mut app: PanelState,line: [u8]) -> bool needs { PanelIO } {
+    if app.id==21 && app.status==1 && std.bytes.eq(line,b"refresh") { return true }
+    if std.bytes.eq(line,b"refresh") { accessory_start(mut app); return true }
+    if app.id==18 && std.bytes.eq(line,b"expand") {
+        let n=unpack_size(app.data[..app.count])
+        if n<0 { app.status=-1; return true }
+        let rc=PanelIO.extract(app.data[512..512+n.to_u64()])
+        app.status=if rc==0 { 1 } else { rc }
+    } else if app.id==19 {
+        if std.bytes.eq(line,b"zoom") { app.scroll=(app.scroll+1)%3; app.pan_x=0; app.pan_y=0 }
+        else if std.bytes.eq(line,b"key left") && app.pan_x>0 { app.pan_x-=20 }
+        else if std.bytes.eq(line,b"key up") && app.pan_y>0 { app.pan_y-=20 }
+        else if std.bytes.eq(line,b"key right") && app.pan_x<300 { app.pan_x+=20 }
+        else if std.bytes.eq(line,b"key down") && app.pan_y<160 { app.pan_y+=20 }
+        else { return false }
+    } else if app.id==21 {
+        if std.bytes.eq(line,b"play") {
+            if app.status==1 { return false }
+            app.status=if PanelIO.fetch(line,mut app.data)==0 { 1 } else { -1 }
+        } else if !std.bytes.eq(line,b"tick") { return false }
+    } else if app.id==20 {
+        if std.bytes.eq(line,b"saved") { app.status=1 }
+        else if std.bytes.eq(line,b"failed") { app.status=-1 }
+        else if std.bytes.eq(line,b"unsynced") { app.status=-2 }
+        else { return false }
+    } else if app.id==22 {
+        if std.bytes.eq(line,b"next") { app.scroll=(app.scroll+1)%3; return true }
+        let keys=b"789/456*123-0C=+"
+        if line.len!=5 || !std.bytes.eq(line[..4],b"key ") { return false }
+        for i: u64 in 0..16 {
+            if keys[i]==line[4] {
+                if olo_click(mut app.agent,1+app.scroll,ROLE_BUTTON,NAME_BTN_7+i.to_u16(),MAX_SCENE_NODES)!=OLO_OK { app.status=-1 }
+                return true
+            }
+        }
+        return false
+    } else { return false }
+    true
+}
+
+fn blit_preview(mut fb: Framebuffer,src: [u8],app: PanelState,c: Rect) {
+    let scale=1+app.scroll.to_i32()
+    let left=if c.x2>320*scale { (c.x2-320*scale)/2 } else { 0 }
+    let top=if c.y2>52+180*scale { 28+(c.y2-52-180*scale)/2 } else { 28 }
+    for y: i32 in top..c.y2-24 {
+        let sy=(y-top)/scale+app.pan_y
+        if sy>=180 { break }
+        for x: i32 in left..c.x2 {
+            let sx=(x-left)/scale+app.pan_x
+            if sx>=320 { break }
+            let i=((sy*320+sx)*3).to_u64()
+            fb_put_px(mut fb,x,y,c_rgb(src[i],src[i+1],src[i+2]))
+        }
+    }
+}
+
+fn paint_accessory(mut fb: Framebuffer,mut app: PanelState,t: UiTheme,c: Rect,mut image: std.bytes.Bytes) needs { PanelIO } {
+    let x=14i32
+    let action: [u8]=if app.id==18 { b"Extract"[..] } else if app.id==19 { b"Zoom"[..] }
+        else if app.id==21 { b"Play"[..] } else if app.id==22 { b"Switch"[..] } else { b"x"[..0] }
+    ui_menubar_items(mut fb,rect_new(0,0,c.x2,28),b"Reset",b"Close",action,b"",b"",t,c)
+    bind_menu(mut x,b"Reset",b"refresh")
+    bind_menu(mut x,b"Close",b"close")
+    if app.id==18 { bind_menu(mut x,action,b"expand") }
+    if app.id==19 { bind_menu(mut x,action,b"zoom") }
+    if app.id==21 { bind_menu(mut x,action,b"play") }
+    if app.id==22 { bind_menu(mut x,action,b"next") }
+    if app.id==18 || app.id==20 {
+        let msg: [u8]=if app.status==-2 { b"File published. Directory sync failed."[..] }
+            else if app.id==18 {
+                if app.status==1 { b"Saved Expanded.txt"[..] }
+                else if app.status<0 { b"Check Inbox.tar and destination availability"[..] }
+                else { b"Inbox.tar    One verified regular file"[..] }
+            } else if app.status==1 { b"Saved Capture.ppm. Open Viewer to inspect."[..] }
+            else if app.status<0 { b"Save failed. Existing captures are kept."[..] }
+            else { b"Press Enter to save a redacted desktop preview"[..] }
+        aa_draw_text(mut fb,20,56,msg,16,true,t.ink,c)
+        aa_draw_text(mut fb,20,96,b"Private storage    /    No overwrite",14,false,t.muted,c)
+    } else if app.id==21 {
+        if app.status==1 || app.status==2 {
+            let rgb=image.slice_mut(0,172800)
+            let pos=PanelIO.frame(mut rgb)
+            if pos<0 { app.status=-1 }
+            else {
+                app.count=(pos%10000).to_u64()
+                if pos>=10000 { app.status=2 }
+                blit_preview(mut fb,image.view_of(),app,c)
+            }
+        }
+        if app.status<=0 {
+            aa_draw_text(mut fb,20,56,if app.status<0 { b"Playback unavailable"[..] } else { b"Clip.wav   +   Clip.rgb"[..] },16,true,t.ink,c)
+            aa_draw_text(mut fb,20,94,b"48 kHz stereo   /   320 x 180   /   10 fps",14,false,t.muted,c)
+        }
+    } else if app.id==19 {
+        let rgb=image.slice_mut(0,172800)
+        if PanelIO.frame(mut rgb)!=0 { app.status=-1 }
+        else { app.status=0 }
+        if app.status<0 { aa_draw_text(mut fb,20,56,b"Capture.ppm unavailable",16,true,t.ink,c) }
+        else { blit_preview(mut fb,image.view_of(),app,c) }
+    } else if app.id==22 {
+        let screen=1+app.scroll
+        let info=std.bytes.Bytes.new()
+        info.push_str("Private screen ")
+        info.push_u64(screen)
+        info.push_str("     /     DeskCalc")
+        aa_draw_text(mut fb,20,50,info.view_of(),16,true,t.ink,c)
+        let answer=calc_display_text(app.agent.screens[screen].calc)
+        aa_draw_text(mut fb,22,96,answer.view_of(),28,true,t.accent,c)
+        let keys=b"789/456*123-0C=+"
+        for i: u64 in 0..16 {
+            let left=20+55*(i%8).to_i32()
+            let y=166+46*(i/8).to_i32()
+            let r=rect_new(left,y,left+48,y+36)
+            let cmd: [u8;5]=[107u8,101u8,121u8,32u8,keys[i]]
+            ui_button(mut fb,r,keys[i..i+1],false,t,c)
+            bind_action(keys[i..i+1],cmd[..],r)
+        }
+    }
+    let state=std.bytes.Bytes.new()
+    if app.id==21 && app.status>0 {
+        if app.status==2 { state.push_str("Finished    ") }
+        state.push_str("Frame ")
+        state.push_u64(app.count+1)
+        bind_action(state.view_of(),b"refresh",rect_new(c.x2-200,c.y2-24,c.x2,c.y2))
+    }
+    ui_statusbar(mut fb,rect_new(0,c.y2-24,c.x2,c.y2),panel_name(app.id),state.view_of(),t,c)
+}

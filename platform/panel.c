@@ -27,6 +27,10 @@
 #include <time.h>
 #include <sys/sysinfo.h>
 static RbdClientWin win;
+#include <sys/eventfd.h>
+int media_start(int,int);
+int media_read(unsigned char *);
+static int tick=-1;
 static unsigned preference;
 enum { TRACKER=1, EDIT=2, TERM=3, CALC=4 };
 
@@ -57,13 +61,14 @@ static int restrict_panel(void) {
 int rbd_connect(void) {
     uint32_t size;
     if (recv(3,&size,sizeof size,MSG_TRUNC)!=sizeof size || fcntl(3,F_SETFD,FD_CLOEXEC) ||
-        rbd_accept(&win,3,size&65535,size>>16) || win.win_id>17) return -1;
+        rbd_accept(&win,3,size&65535,size>>16) || win.win_id>22) return -1;
     const char *names[]={"","Tracker","StyledEdit","Terminal","DeskCalc",
         "Clock","Calendar","Activity","Tasks","Power","Doctor","Preferences","Keymap",
         "FontBook","Notes","People","Diff","HexView","Expander","Viewer","Screenshot","Media","AgentScreens"};
     prctl(PR_SET_NAME,names[win.win_id]);
     if (prctl(PR_SET_DUMPABLE,0) || attach_service() || restrict_panel()) return -1;
     if (open("/dev/null",O_RDONLY)!=-1 || errno!=EPERM ||
+        syscall(SYS_kill,getpid(),0)!=-1 || errno!=EPERM ||
         socket(AF_UNIX,SOCK_STREAM,0)!=-1 || errno!=EPERM) return -1;
     return win.win_id;
 }
@@ -104,6 +109,16 @@ int rbd_post(const uint8_t *data,size_t len,int dirty) {
 int rbd_wait(uint8_t *data,size_t cap) {
     struct { RbdWireHdr h; uint8_t data[96]; } msg;
     static int hidden;
+    if (!hidden && tick>=0) {
+        struct pollfd f[2]={{3,POLLIN,0},{tick,POLLIN,0}};
+        if (poll(f,2,-1)<=0) return -1;
+        if (!f[0].revents) {
+            uint64_t count;
+            if (read(tick,&count,sizeof count)!=sizeof count) return -1;
+            memcpy(data,"tick",4);
+            return 4;
+        }
+    }
     if (!hidden && win.win_id==5) {
         struct pollfd f={3,POLLIN,0};
         if (!poll(&f,1,1000)) { memcpy(data,"refresh",7); return 7; }
@@ -267,6 +282,12 @@ static int tasks(char *dst) {
 
 static int fetch(unsigned id,const char *cmd,unsigned char *out) {
     char *dst=(char *)out;
+    if (id==21 && !strcmp(cmd,"play")) {
+        int d=notes_dir();
+        if (d<0) return -1;
+        int rc=media_start(d,tick);
+        close(d); return rc;
+    }
     if (id==5 || id==6) {
         time_t t=time(NULL);
         if (t<0) return -1;
@@ -321,10 +342,10 @@ static int fetch(unsigned id,const char *cmd,unsigned char *out) {
         }
         out[0]=saved_setting(id); return 1;
     }
-    if (id==16 || id==17) {
+    if (id==16 || id==17 || id==18) {
         int d=notes_dir();
         if (d<0) return -1;
-        int n=private_read(d,id==16 && !strcmp(cmd,"other")?"Notes.txt":"Note.txt",out,LIMIT);
+        int n=private_read(d,id==18?"Inbox.tar":id==16 && !strcmp(cmd,"other")?"Notes.txt":"Note.txt",out,LIMIT);
         close(d); return n;
     }
     return -1;
@@ -333,15 +354,15 @@ static int fetch(unsigned id,const char *cmd,unsigned char *out) {
 // One private request channel per role. Bound both directions and never
 // accept file descriptors from the renderer. The desktop never waits here.
 static int service=-1;
-enum { LIST=1, RUN, LOAD, SAVE, FETCH, RECOVER };
+enum { LIST=1, RUN, LOAD, SAVE, FETCH, RECOVER, EXPAND, IMAGE };
 struct message { int op; unsigned char data[LIMIT]; };
 
 static int serve(struct message *m,size_t n) {
     char cmd[97]={0};
-    if (m->op==RECOVER && win.win_id==EDIT) {
+    if ((m->op==RECOVER && win.win_id==EDIT) || (m->op==EXPAND && win.win_id==18)) {
         int d=notes_dir();
         if (d<0) return -1;
-        int rc=publish(d,"Recovered.txt",m->data,n,1);
+        int rc=publish(d,m->op==EXPAND?"Expanded.txt":"Recovered.txt",m->data,n,1);
         close(d);
         return rc;
     }
@@ -359,7 +380,8 @@ static int serve(struct message *m,size_t n) {
 }
 
 static int attach_service(void) {
-    if (win.win_id==CALC || win.win_id==13 || win.win_id==22) return 0;
+    if (win.win_id==CALC || win.win_id==13 || win.win_id==20 || win.win_id==22) return 0;
+    if (win.win_id==21 && (tick=eventfd(0,EFD_CLOEXEC|EFD_NONBLOCK))<0) return -1;
     int s[2];
     if (socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,s)) return -1;
     pid_t owner=getpid(),child=fork();
@@ -371,12 +393,34 @@ static int attach_service(void) {
         return setsockopt(service,SOL_SOCKET,SO_RCVTIMEO,&t,sizeof t);
     }
     if (prctl(PR_SET_PDEATHSIG,SIGKILL) || getppid()!=owner || dup2(s[1],3)!=3 ||
-        fcntl(3,F_SETFD,FD_CLOEXEC) || syscall(SYS_close_range,4u,~0u,0u)) _exit(1);
+        fcntl(3,F_SETFD,FD_CLOEXEC)) _exit(1);
+    if (tick>=0) {
+        if (dup2(tick,4)!=4) _exit(1);
+        tick=4;
+    }
+    if (syscall(SYS_close_range,tick<0?4u:5u,~0u,0u)) _exit(1);
     prctl(PR_SET_NAME,"rbd-service");
     for (;;) {
         struct message m={0};
         ssize_t n=recv(3,&m,sizeof m,MSG_TRUNC);
         if (n<(ssize_t)sizeof m.op || n>(ssize_t)sizeof m) _exit(0);
+        if (m.op==IMAGE && n==sizeof m.op && (win.win_id==19 || win.win_id==21)) {
+            static unsigned char pic[HEADER+RGB_BYTES];
+            int pos=-1;
+            if (win.win_id==21) pos=media_read(pic+HEADER);
+            else {
+                int d=notes_dir();
+                if (d>=0) {
+                    if (private_read(d,"Capture.ppm",pic,sizeof pic)==sizeof pic &&
+                        !memcmp(pic,PPM,HEADER)) pos=0;
+                    close(d);
+                }
+            }
+            memcpy(pic+HEADER-sizeof pos,&pos,sizeof pos);
+            size_t len=sizeof pos+(pos>=0?RGB_BYTES:0);
+            if (send(3,pic+HEADER-sizeof pos,len,MSG_NOSIGNAL)!=(ssize_t)len) _exit(1);
+            continue;
+        }
         int op=m.op;
         m.op=serve(&m,n-sizeof m.op);
         size_t size=sizeof m.op;
@@ -386,7 +430,7 @@ static int attach_service(void) {
 }
 
 static int request(int op,const void *input,size_t n,void *out,size_t cap) {
-    if (service<0 || n>LIMIT || cap!=LIMIT) return -1;
+    if (service<0 || n>LIMIT || cap!=LIMIT || (!out && op!=EXPAND)) return -1;
     struct message m={.op=op};
     if (n) memcpy(m.data,input,n);
     size_t size=sizeof op+n;
@@ -395,7 +439,10 @@ static int request(int op,const void *input,size_t n,void *out,size_t cap) {
     if (got<(ssize_t)sizeof op || got>(ssize_t)sizeof m) {
         close(service); service=-1; return -1;
     }
-    if (m.op>0) memcpy(out,m.data,got-sizeof op);
+    if (m.op>0) {
+        if (!out || got-sizeof op!=(size_t)(op==LIST?LIMIT:m.op)) return -1;
+        memcpy(out,m.data,got-sizeof op);
+    }
     return m.op;
 }
 
@@ -407,6 +454,20 @@ int rbd_tool(const char *cmd,size_t n,void *out,size_t cap) {
 }
 int rbd_note(int save,void *buf,size_t cap,size_t n) {
     return request(save==2?RECOVER:save?SAVE:LOAD,buf,save?n:0,buf,cap);
+}
+
+int rbd_extract(const void *bytes,size_t n) {
+    return request(EXPAND,bytes,n,NULL,LIMIT);
+}
+
+int rbd_frame(void *bytes,size_t n) {
+    int op=IMAGE,pos;
+    struct iovec v[]={{&pos,sizeof pos},{bytes,n}};
+    struct msghdr msg={.msg_iov=v,.msg_iovlen=2};
+    if (service<0 || n!=RGB_BYTES ||
+        send(service,&op,sizeof op,MSG_NOSIGNAL|MSG_DONTWAIT)!=sizeof op ||
+        recvmsg(service,&msg,MSG_TRUNC)!=(ssize_t)(sizeof pos+n)) return -1;
+    return pos;
 }
 
 int rbd_fetch(const char *cmd,size_t n,void *out,size_t cap) {
