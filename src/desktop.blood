@@ -137,7 +137,9 @@ fn panel_bar(mut fb: Framebuffer,m: WmManager,t: UiTheme,s: Shelf,a: Tray) {
                 fb_fill_rect(mut fb,rect_new(a,b,a+7,b+2),box,if active { t.tab_bot } else { t.muted })
             }
             let num: [u8;1]=[49+i.to_u8()]
-            aa_draw_text(mut fb,l+70,y+26,num[..],12,true,t.ink,box)
+            let tag=rect_new(l+65,y+24,l+81,y+42)
+            aa_fill_rrect(mut fb,tag,3,if active { t.sel_bg } else { t.surface },box)
+            center_text(mut fb,tag,num[..],true,t,box)
         }
         let caption=b"Workspace "
         let number: [u8;1]=[49+m.desk]

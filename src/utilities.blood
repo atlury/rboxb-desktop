@@ -200,7 +200,7 @@ fn date_panel(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs { Pa
             center_text(mut fb,cell,n.view_of(),d==date || d==days,palette,c)
         }
     }
-    caption(mut fb,27,93+6*h,b"Calendar",true,t,c)
+    caption(mut fb,27,93+6*h,b"Time zone",true,t,c)
     let delta=date-days
     let distance=std.bytes.Bytes.new()
     if delta==0 { distance.push_str("Today") }
@@ -248,7 +248,10 @@ fn date_panel(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs { Pa
     if days>=first_day && days<first_day+columns.to_i64() && elapsed>=0 && elapsed<ticks*3600 {
         let y=top+elapsed*hh/(ticks*3600)
         let j=(days-first_day).to_i32()
-        fb_fill_rect(mut fb,rect_new(gx+j*width/columns,y,gx+(j+1)*width/columns,y+1),c,c_hex(0xda3422))
+        let red=if t.dark { c_hex(0xff7265) } else { c_hex(0xda3422) }
+        let x=gx+j*width/columns
+        fb_fill_rect(mut fb,rect_new(x,y,gx+(j+1)*width/columns,y+1),grid,red)
+        aa_fill_circle_q8(mut fb,x.to_i64()*256,y.to_i64()*256+128,768,red,grid)
     }
     native_button(mut fb,rect_new(r-70,66,r-44,90),b"^",b"earlier",t,c)
     native_button(mut fb,rect_new(r-44,66,r-18,90),b"v",b"later",t,c)

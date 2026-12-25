@@ -1,3 +1,14 @@
+Pi Zero 2 W | Desktop visual review, 2026-12-25
+  ARM64 rbd-session     547192 bytes
+  SHA-256               bb1135797e5a08b6a980973c453e10afe614398dd99cd1410e6db445043e0724
+  Session tests         tests/session_test.py passed on the Pi
+  Physical display      Day and Night at 1920 x 1080, 60 Hz
+  Storage views         Drive Setup and Disk Usage shown side by side in both themes
+  VC4 counters          Zero HVS underruns and GPU recoveries at all six readings
+
+The temporary sessions used isolated preferences. The display checks used DRM
+scanout and onboard counters. They cannot rule out tearing at the HDMI sink.
+
 Pi Zero 2 W | VC4 hardware writeback and HDMI counters, 2026-12-25
 Kernel 7.2.11-zero2w-r48, HDMI-A-1 1920 x 1080 at 60 Hz. See platform/VC4.md.
 The optional fixture uses platform/hdmi.c without changing the desktop build.

@@ -91,7 +91,7 @@ fn paint_logs(mut fb:Framebuffer,app:PanelState,t:UiTheme,c:Rect) needs { PanelI
         aa_draw_text(mut fb,a+201,y,event_type(kind),12,false,t.muted,c)
         let detail=std.bytes.Bytes.new()
         detail.push_str("window="); detail.push_u64(id.to_u64())
-        aa_draw_text(mut fb,a+280,y,detail.view_of(),12,false,t.accent,c)
+        aa_draw_text(mut fb,a+280,y,detail.view_of(),12,false,t.muted,c)
         y+=20
     }
     caption(mut fb,17,bottom+17,b"Session history   /   Last 15 events",false,t,c)
@@ -105,35 +105,62 @@ fn volume_text(app:PanelState,i:u64,off:u64) -> [u8] {
     app.data[a..end]
 }
 
+fn volume_color(j:u64,t:UiTheme) -> Rgba {
+    if j==0 { t.accent } else if j==1 { c_hex(0xe3a438) } else { c_hex(0x36a178) }
+}
+
+// Clockwise from twelve o'clock. A boundary of one full turn includes every pixel.
+fn before_cut(dx:i64,dy:i64,turn:u64,s:i64,co:i64) -> bool {
+    if turn==0 || turn>=4294967296 { return turn!=0 }
+    if (dx<0)!=(turn>=2147483648) { return dx>0 }
+    dx*co+dy*s<0
+}
+
 fn volume_ring(mut fb:Framebuffer,app:PanelState,r:Rect,t:UiTheme,c:Rect) {
     let x=(r.x1+r.x2)/2
     let y=(r.y1+r.y2)/2
-    let rad=(if r.x2-r.x1<r.y2-r.y1 { r.x2-r.x1 } else { r.y2-r.y1 })/2
+    let rad=(if r.x2-r.x1<r.y2-r.y1 { r.x2-r.x1 } else { r.y2-r.y1 })/2-4
     let k=app.scroll*12
     let total=sample(app,k)
     let used=total-sample(app,k+1)
-    let blue=used*1024/total
-    let gold=(total-sample(app,k+2))*1024/total
-    let inner=rad/3
-    let bands=if rad>=90 { 5 } else { 2 }
-    // Draw radial strokes so the end caps never add a full band width to a small slice.
-    for i:u64 in 0..1024 {
-        let phase=i<<22
-        let dx=sin_q15_u32(phase)
-        let dy=sin_q15_u32(phase+1073741824)
-        let color=if i<blue { c_hex(0x316dd1) } else if i<gold { c_hex(0xdf9f2c) } else { c_hex(0x39976c) }
-        for j:i32 in 0..bands {
-            let a=(inner+(rad-inner)*j/bands+1).to_i64()
-            let b=(inner+(rad-inner)*(j+1)/bands-1).to_i64()
-            aa_fb_line_q8(mut fb,x.to_i64()*256+dx*a/128,y.to_i64()*256-dy*a/128,
-                x.to_i64()*256+dx*b/128,y.to_i64()*256-dy*b/128,144,c_mix(color,t.surface,j.to_u32()*15),c)
+    let blue=mul_div_u64_safe(4294967296,used,total)
+    let gold=mul_div_u64_safe(4294967296,total-sample(app,k+2),total)
+    let bs=sin_q15_u32(blue)
+    let bc=sin_q15_u32(blue+1073741824)
+    let gs=sin_q15_u32(gold)
+    let gc=sin_q15_u32(gold+1073741824)
+    let inner=rad*2/3
+    for py:i32 in y-rad..y+rad {
+        let dy=(py-y).to_i64()*256+128
+        for px:i32 in x-rad..x+rad {
+            let dx=(px-x).to_i64()*256+128
+            let d=isqrt_u64((dx*dx+dy*dy).to_u64()).to_i64()
+            let outer=d-rad.to_i64()*256
+            let hole=inner.to_i64()*256-d
+            if hole>=128 || outer>=128 { continue }
+            let j=if before_cut(dx,dy,blue,bs,bc) { 0u64 } else if before_cut(dx,dy,gold,gs,gc) { 1u64 } else { 2u64 }
+            fb_blend_cov(mut fb,px,py,volume_color(j,t),cov_from_sdf_q8(if outer>hole { outer } else { hole }),c)
         }
     }
-    aa_fill_circle_q8(mut fb,x.to_i64()*256,y.to_i64()*256,inner.to_i64()*256,t.surface,c)
     let pct=std.bytes.Bytes.new()
     pct.push_u64(used*100/total); pct.push_str("%")
-    center_text(mut fb,rect_new(x-inner,y-18,x+inner,y),pct.view_of(),true,t,c)
-    center_text(mut fb,rect_new(x-inner,y,x+inner,y+18),b"used",false,t,c)
+    let size=if rad>76 { 21 } else { 16 }
+    aa_draw_text(mut fb,x-label_width(pct.view_of(),size,true)/2,y-18,pct.view_of(),size,true,t.ink,c)
+    center_text(mut fb,rect_new(x-inner,y+4,x+inner,y+22),b"used",false,t,c)
+}
+
+fn allocation_key(mut fb:Framebuffer,app:PanelState,y:i32,t:UiTheme,c:Rect) {
+    let a=app.scroll*12
+    let x=17i32
+    for j:u64 in 0..3 {
+        let n=if j==2 { sample(app,a+2) } else { sample(app,a+j)-sample(app,a+j+1) }
+        let s=ram_size(n)
+        s.push_str(if j==0 { " used" } else if j==1 { " reserved" } else { " available" })
+        aa_fill_circle_q8(mut fb,(x+5).to_i64()*256,(y+7).to_i64()*256,1024,volume_color(j,t),c)
+        let warn=j==2 && n==0 && app.id==PANEL_DISK && c.x2<740
+        aa_draw_text(mut fb,x+15,y,s.view_of(),12,false,if warn { t.err } else { t.ink },c)
+        x+=label_width(s.view_of(),12,false)+35
+    }
 }
 
 fn paint_volumes(mut fb:Framebuffer,app:PanelState,t:UiTheme,c:Rect) needs { PanelIO } {
@@ -142,66 +169,86 @@ fn paint_volumes(mut fb:Framebuffer,app:PanelState,t:UiTheme,c:Rect) needs { Pan
     let r=c.x2-17
     let i=app.scroll
     let a=i*12
-    let l=if !disk { 17 } else if wide { 289 } else { 168 }
-    let top=if disk { 79 } else { 129 }
-    let end=if disk && c.y2>411 { c.y2-132 } else { c.y2-45 }
+    let l=if !disk { 17 } else if wide { 220 } else { 142 }
+    let top=if disk { 79 } else if c.y2<354 { 117 } else { 141 }
+    let end=if disk && c.y2>398 { c.y2-111 } else { c.y2-43 }
     if disk {
         native_button(mut fb,rect_new(17,43,97,67),b"Volumes",b"key down",t,c)
         caption(mut fb,113,48,volume_text(app,i,64),true,t,c)
         native_button(mut fb,rect_new(r-80,43,r,67),b"Rescan",b"refresh",t,c)
-        volume_ring(mut fb,app,rect_new(18,top,l-15,end),t,c)
+        volume_ring(mut fb,app,rect_new(13,top,l-11,end),t,c)
+        allocation_key(mut fb,app,end+11,t,c)
     } else {
         caption(mut fb,17,44,b"Mounted volumes",true,t,c)
         caption(mut fb,156,44,volume_text(app,i,64),false,t,c)
-        inset(mut fb,rect_new(17,65,r,116),t.surface,t,c)
+        inset(mut fb,rect_new(17,65,r,top-39),t.surface,t,c)
         let x=18i32
         for j:u64 in 0..3 {
-            let span=(r-19).to_u64()
-            let right=if j==0 { r-1-mul_div_u64_safe(span,sample(app,a+1),sample(app,a)).to_i32() }
-                else if j==1 { r-1-mul_div_u64_safe(span,sample(app,a+2),sample(app,a)).to_i32() } else { r-1 }
-            let cell=rect_new(x,66,right,115)
-            if right>x {
-                let col=if j==0 { c_hex(0x5488e3) } else if j==1 { c_hex(0xffcb63) } else { c_hex(0x61c197) }
-                fb_fill_rect(mut fb,cell,c,c_mix(col,t.surface,40))
-                if right-x>=72 { caption(mut fb,x+7,82,if j==0 { b"Used"[..] } else if j==1 { b"Held"[..] } else { b"Available"[..] },true,t,cell) }
-            }
+            let right=if j==2 { r-1 } else { r-1-mul_div_u64_safe((r-19).to_u64(),sample(app,a+j+1),sample(app,a)).to_i32() }
+            if right>x { fb_fill_rect(mut fb,rect_new(x,66,right,top-40),c,volume_color(j,t)) }
             x=right
         }
+        allocation_key(mut fb,app,top-29,t,c)
     }
-    let size=l+(r-l)*46/100
-    let free=l+(r-l)*74/100
+    let avail=r-12
+    let size=avail-(if wide { 165 } else { 104 })
+    let mount=l+(if !disk && wide { 240 } else { 125 })
+    let show_size=wide || !disk
+    let limit=if show_size { size-86 } else { avail-94 }
     table_head(mut fb,rect_new(l,top,r,end),t,c)
     caption(mut fb,l+8,top+3,b"Device",false,t,c)
-    if !disk { caption(mut fb,l+144,top+3,b"Contents",false,t,c) }
-    monitor_right(mut fb,size,top+3,b"Size",false,t,c)
-    monitor_right(mut fb,free,top+3,b"Available",false,t,c)
-    caption(mut fb,free+13,top+3,if disk { b"Inodes used"[..] } else { b"Mounted at"[..] },false,t,c)
-    for j:u64 in 0..app.count/96 {
-        let y=top+19+j.to_i32()*20
+    if !disk && wide { caption(mut fb,l+132,top+3,b"Contents",false,t,c) }
+    caption(mut fb,mount,top+3,b"Mounted at",false,t,c)
+    if show_size { monitor_right(mut fb,size,top+3,b"Size",false,t,c) }
+    if wide { caption(mut fb,size+23,top+3,b"Used",false,t,c) }
+    monitor_right(mut fb,avail,top+3,b"Available",false,t,c)
+    let visible=((end-top-20)/20).to_u64()
+    let first=if i>=visible { i+1-visible } else { 0u64 }
+    for j:u64 in first..app.count/96 {
+        let y=top+19+(j-first).to_i32()*20
         if y+20>=end { break }
         let k=j*12
         let row=rect_new(l+1,y,r-1,y+20)
         table_row(mut fb,row,j,app,t,c)
         kit_icon(mut fb,l+8,y+2,7,16,row)
-        caption(mut fb,l+30,y+3,volume_text(app,j,32),i==j,t,row)
-        if !disk { caption(mut fb,l+144,y+3,volume_text(app,j,48),false,t,row) }
-        monitor_right(mut fb,size,y+3,ram_size(sample(app,k)).view_of(),false,t,row)
-        if wide { ui_progress_bar(mut fb,rect_new(size+12,y+5,size+55,y+15),(100*sample(app,k+2)/sample(app,k)).to_i32(),t.accent,t,row) }
-        monitor_right(mut fb,free,y+3,ram_size(sample(app,k+2)).view_of(),false,t,row)
-        let num=std.bytes.Bytes.new()
-        num.push_u64(sample(app,k+3))
-        caption(mut fb,free+13,y+3,if disk { num.view_of() } else { volume_text(app,j,64) },false,t,row)
+        caption(mut fb,l+30,y+3,volume_text(app,j,32),i==j,t,rect_new(l+30,y,l+122,y+20))
+        if !disk && wide { caption(mut fb,l+132,y+3,volume_text(app,j,48),false,t,row) }
+        let path=volume_text(app,j,64)
+        let from=0u64
+        let path_label=std.bytes.Bytes.new()
+        if label_width(path,12,false)>limit-mount {
+            path_label.push_str("...")
+            while from<path.len && label_width(path[from..],12,false)>limit-mount-12 { from+=1 }
+        }
+        path_label.push_bytes(path[from..])
+        caption(mut fb,mount,y+3,path_label.view_of(),false,t,rect_new(mount,y,limit,y+20))
+        let total=sample(app,k)
+        if show_size { monitor_right(mut fb,size,y+3,ram_size(total).view_of(),false,t,row) }
+        if wide {
+            // Keep a nonempty sliver visible. Reserve the last pixel for a truly full volume.
+            let used=total-sample(app,k+1)
+            let px=if used==0 { 0 } else { 1+(43*used/total).to_i32() }
+            let bar=rect_new(size+16,y+5,size+62,y+15)
+            fb_fill_rect(mut fb,bar,row,t.surface)
+            bevel(mut fb,bar,t.border,t.border,row)
+            if px>0 { fb_fill_rect(mut fb,rect_new(size+17,y+6,size+17+px,y+14),row,t.accent) }
+        }
+        monitor_right(mut fb,avail,y+3,ram_size(sample(app,k+2)).view_of(),false,t,row)
     }
-    let info=std.bytes.Bytes.new()
-    info.push_bytes(ram_size(sample(app,a)-sample(app,a+1)).view_of()); info.push_str(" used     ")
-    info.push_bytes(ram_size(sample(app,a+1)-sample(app,a+2)).view_of()); info.push_str(" reserved     ")
-    info.push_bytes(ram_size(sample(app,a+2)).view_of()); info.push_str(" available")
-    caption(mut fb,17,end+13,info.view_of(),false,t,c)
-    if c.y2-end>100 {
-        caption(mut fb,17,end+31,b"Choose a volume to inspect its allocation. Shared memory and temporary filesystems are included.",false,t,c)
-        inset(mut fb,rect_new(17,end+58,r,c.y2-17),t.surface,t,c)
-        caption(mut fb,25,end+64,b"Mount point",true,t,c)
-        caption(mut fb,25,end+84,volume_text(app,i,64),false,t,c)
+    if disk && c.y2-end>100 {
+        inset(mut fb,rect_new(17,end+38,r,c.y2-17),t.surface,t,c)
+        caption(mut fb,29,end+47,b"Mount point",true,t,c)
+        caption(mut fb,29,end+69,volume_text(app,i,64),false,t,c)
+        caption(mut fb,r-133,end+47,b"Inodes used",true,t,c)
+        let n=std.bytes.Bytes.new()
+        n.push_u64(sample(app,a+3))
+        caption(mut fb,r-133,end+69,n.view_of(),false,t,c)
+    }
+    if !disk || wide {
+        let warning=sample(app,a+2)==0
+        let msg=if warning { b"No space available"[..] } else { b"Mounted"[..] }
+        let xx=r-label_width(msg,12,false)
+        aa_draw_text(mut fb,xx,end+11,msg,12,false,if warning { t.err } else { t.muted },c)
     }
 }
 
@@ -224,6 +271,8 @@ fn example_task(i:u64) -> [u8] {
     if i==0 { b"Return library books" } else if i==1 { b"Water the plants" }
     else if i==2 { b"Plan the weekend" } else { b"Review the mockup" }
 }
+
+fn task_color(i:u64) -> Rgba { if i==3 { c_hex(0x2497aa) } else { c_hex(0x33984c) } }
 
 fn paint_todo(mut fb:Framebuffer,app:PanelState,t:UiTheme,c:Rect) needs { PanelIO } {
     let wide=c.x2>=720
@@ -259,7 +308,7 @@ fn paint_todo(mut fb:Framebuffer,app:PanelState,t:UiTheme,c:Rect) needs { PanelI
         let y=if i==0 { 139 } else { 176+i.to_i32()*30 }
         let row=rect_new(l+1,y,r-1,y+30)
         table_row(mut fb,row,i,app,t,c)
-        let color=if i==3 { c_hex(0x2497aa) } else { c_hex(0x33984c) }
+        let color=task_color(i)
         aa_stroke_rrect(mut fb,rect_new(l+17,y+6,l+35,y+24),9,color,c)
         caption(mut fb,l+44,y+8,example_task(i),false,t,c)
         if wide {
@@ -270,7 +319,7 @@ fn paint_todo(mut fb:Framebuffer,app:PanelState,t:UiTheme,c:Rect) needs { PanelI
         monitor_right(mut fb,r-17,y+8,due,false,t,c)
     }
     let i=app.scroll
-    aa_stroke_rrect(mut fb,rect_new(r+17,43,r+35,61),9,t.accent,c)
+    aa_stroke_rrect(mut fb,rect_new(r+17,43,r+35,61),9,task_color(i),c)
     aa_draw_text(mut fb,r+45,43,example_task(i),16,true,t.ink,c)
     caption(mut fb,r+17,90,b"List",false,t,c)
     caption(mut fb,r+17,135,b"Due",false,t,c)
@@ -285,6 +334,7 @@ fn paint_todo(mut fb:Framebuffer,app:PanelState,t:UiTheme,c:Rect) needs { PanelI
     if i==2 { caption(mut fb,r+25,244,b"Check the train timetable.",false,t,c) }
     if c.y2>399 {
         caption(mut fb,r+17,320,b"Attachments",true,t,c)
+        aa_draw_text(mut fb,r+17,342,b"None",12,false,t.muted,c)
         native_button(mut fb,rect_new(r+17,c.y2-40,r+97,c.y2-16),b"Delete",b"",t,c)
     }
 }
@@ -293,7 +343,7 @@ fn paint_updates(mut fb:Framebuffer,app:PanelState,t:UiTheme,c:Rect) needs { Pan
     let wide=c.x2>=740
     let l=if wide { 201 } else { 17 }
     let r=c.x2-17
-    let end=c.y2-74
+    let end=c.y2-64
     if wide {
         inset(mut fb,rect_new(17,39,187,c.y2-17),t.surface,t,c)
         aa_draw_text(mut fb,35,54,b"RBOXB",10,true,t.muted,c)
@@ -304,23 +354,32 @@ fn paint_updates(mut fb:Framebuffer,app:PanelState,t:UiTheme,c:Rect) needs { Pan
         }
     }
     query_box(mut fb,rect_new(l,39,r,63),app,b"Search packages",t,c)
-    native_button(mut fb,rect_new(l,75,l+134,99),b"All kinds",b"",t,c)
-    native_button(mut fb,rect_new(l+146,75,r,99),b"All repositories",b"",t,c)
-    native_button(mut fb,rect_new(l,105,r,129),b"All packages",b"",t,c)
-    table_head(mut fb,rect_new(l,142,r,end),t,c)
-    caption(mut fb,l+32,145,b"Package",false,t,c)
-    caption(mut fb,l+167,145,b"Installed",false,t,c)
-    caption(mut fb,l+272,145,b"Update",false,t,c)
-    caption(mut fb,l+376,145,b"Kind",false,t,c)
-    if wide { caption(mut fb,l+505,145,b"Source",false,t,c) }
-    let y=162i32
-    for i:u64 in 0..10 {
+    let step=(r-l+10)/3
+    native_button(mut fb,rect_new(l,74,l+step-10,98),b"All kinds",b"",t,c)
+    native_button(mut fb,rect_new(l+step,74,l+2*step-10,98),b"All repositories",b"",t,c)
+    native_button(mut fb,rect_new(l+2*step,74,r,98),b"All packages",b"",t,c)
+    table_head(mut fb,rect_new(l,110,r,end),t,c)
+    caption(mut fb,l+34,113,b"Package",false,t,c)
+    caption(mut fb,l+167,113,b"Installed",false,t,c)
+    caption(mut fb,l+272,113,b"Update",false,t,c)
+    caption(mut fb,l+376,113,b"Kind",false,t,c)
+    if wide { caption(mut fb,l+505,113,b"Source",false,t,c) }
+    let y=130i32
+    let visible=((end-y)/20).to_u64()
+    let first=if app.input.gap_start==0 && app.scroll>=visible { app.scroll+1-visible } else { 0u64 }
+    for i:u64 in first..10 {
         let name=if i==0 { b"rboxb-desktop"[..] } else { panel_name(i.to_u8()) }
         if search_rank(name,app.input.buf[..app.input.gap_start])==2 || y+20>end { continue }
         table_row(mut fb,rect_new(l+1,y,r-1,y+20),i,app,t,c)
-        inset(mut fb,rect_new(l+8,y+4,l+19,y+15),t.surface,t,c)
-        if app.data[i]==0 { fb_fill_rect(mut fb,rect_new(l+10,y+6,l+17,y+13),c,t.accent) }
-        caption(mut fb,l+32,y+3,name,false,t,c)
+        let box=rect_new(l+8,y+3,l+22,y+17)
+        if app.data[i]==0 {
+            aa_fill_rrect(mut fb,box,2,c_hex(0x2765c5),c)
+            let x=(l+11).to_i64()*256
+            let mid=(y+10).to_i64()*256
+            aa_fb_line_q8(mut fb,x,mid,x+640,mid+640,208,c_hex(0xffffff),c)
+            aa_fb_line_q8(mut fb,x+640,mid+640,x+2048,mid-768,208,c_hex(0xffffff),c)
+        } else { aa_stroke_rrect(mut fb,box,2,t.border,c) }
+        caption(mut fb,l+34,y+3,name,false,t,c)
         caption(mut fb,l+167,y+3,b"0.1",false,t,c)
         caption(mut fb,l+272,y+3,b"0.2",false,t,c)
         caption(mut fb,l+376,y+3,if i%3==0 { b"Fix"[..] } else { b"Enhancement"[..] },false,t,c)

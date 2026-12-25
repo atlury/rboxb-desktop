@@ -203,7 +203,7 @@ fn paint_document(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs 
             bind_menu(mut mx,label,b"discard")
         }
     }
-    let area=if term { rect_new(0,61,c.x2,c.y2) } else { rect_new(8,36,c.x2-8,c.y2-32) }
+    let area=if term { rect_new(0,61,c.x2,c.y2-24) } else { rect_new(8,36,c.x2-8,c.y2-32) }
     if term { fb_fill_rect(mut fb,area,c,bg) } else { inset(mut fb,area,bg,t,c) }
     let buf: [u8;4096]=[0u8;4096]
     let n=gb_snapshot(app.input,mut buf)
@@ -241,7 +241,13 @@ fn paint_document(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs 
             x+=aa_char_adv(ch,size)
         }
     }
-    if term { return }
+    if term {
+        let style=t
+        if app.status<0 { style.ok=if app.status== -4 { t.warn } else { t.err } }
+        let status:[u8]=if app.status== -4 { b"Output truncated"[..] } else if app.status<0 { b"Command unavailable"[..] } else { b"Ready"[..] }
+        ui_statusbar(mut fb,rect_new(0,c.y2-24,c.x2,c.y2),b"5 tools    /    Read-only diagnostics",status,style,c)
+        return
+    }
     let right=std.bytes.Bytes.new()
     right.push_str("Ln "); right.push_u64(line)
     right.push_str("    Col "); right.push_u64(col)

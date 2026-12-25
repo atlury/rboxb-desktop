@@ -58,13 +58,11 @@ fn activity_panel(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs 
         bind_action(label,cmd,rect_new(x,y,x+w-1,y+24))
     }
     aa_draw_text(mut fb,x+16,153,b"HARDWARE",10,true,t.muted,side)
-    let temp=std.bytes.Bytes.new()
-    if app.meter.temp<0 { temp.push_str("--") }
-    else { temp.push_u64(app.meter.temp.to_u64()); temp.push_str(" C") }
     ui_sidebar_row(mut fb,x+4,167,w-6,IC_CPU,b"CPU",meter_value(app.meter,0).view_of(),false,t,side)
     ui_sidebar_row(mut fb,x+4,191,w-6,IC_ACTIVITY,b"RAM",meter_value(app.meter,2).view_of(),false,t,side)
     ui_sidebar_row(mut fb,x+4,215,w-6,IC_NET,b"USB",if app.meter.link==1 { b"Up"[..] } else if app.meter.link==0 { b"Down"[..] } else { b"--"[..] },false,t,side)
-    ui_sidebar_row(mut fb,x+4,239,w-6,IC_CPU,b"Sensor",temp.view_of(),false,t,side)
+    ui_sidebar_row(mut fb,x+4,239,w-6,IC_CPU,b"Sensor",if app.meter.temp<0 { b"--"[..] } else { b"--"[..0] },false,t,side)
+    if app.meter.temp>=0 { draw_temperature(mut fb,app.meter.temp,x+w-14,251,false,t.muted,side) }
     let r=rect_new(x+w+12,39,c.x2-x,c.y2-32)
     inset(mut fb,r,t.surface,t,c)
     if app.page==1 { memory_panel(mut fb,app,t,r); return }
@@ -82,7 +80,13 @@ fn activity_panel(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs 
         let y=99+i.to_i32()*step
         let key: [u8]=if i==0 { b"CPU"[..] } else if i==1 { b"USB traffic"[..] } else { b"RAM in use"[..] }
         aa_draw_text(mut fb,r.x1+14,y,key,12,true,t.ink,r)
-        monitor_right(mut fb,r.x2-14,y,meter_value(app.meter,i).view_of(),false,t,r)
+        let value=meter_value(app.meter,i)
+        if i==1 && app.meter.used>0 && app.meter.values[94]!=UNKNOWN_SAMPLE && r.x2-r.x1>=410 {
+            value.push_str("     Peak ")
+            let high=chart_peak(app.meter,1)
+            value.push_u64(high.to_u64()); value.push_str(" KiB/s")
+        }
+        monitor_right(mut fb,r.x2-14,y,value.view_of(),false,t,r)
         meter_chart(mut fb,app.meter,i,rect_new(r.x1+14,y+18,r.x2-14,y+step-9),t,r)
     }
     let load=std.bytes.Bytes.new()
@@ -223,15 +227,15 @@ fn task_table(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect,mut status:
         let x=columns[col.to_u64()]
         let cmd:[u8;6]=[115,111,114,116,32,48+col.to_u8()]
         bind_action(label,cmd[..],rect_new(x-67,112,x+5,130))
-        let title=std.bytes.Bytes.new()
-        title.push_bytes(label)
-        if col==app.page { title.push_str(if app.reverse { "  ^" } else { "  v" }) }
-        monitor_right(mut fb,x,114,title.view_of(),app.page==col,t,r)
+        let sorted=app.page==col
+        if sorted { direction_mark(mut fb,x-3,121,app.reverse,t.ink,r) }
+        monitor_right(mut fb,if sorted { x-13 } else { x },114,label,sorted,t,r)
         fb_fill_rect(mut fb,rect_new(x+6,114,x+7,128),r,t.border)
     }
     for i:u64 in first..n {
         if i-first>=limit { break }
         let y=131+20*(i-first).to_i32()
+        if i%2==1 { fb_fill_rect(mut fb,rect_new(left+1,y,edge-15,y+20),r,c_mix(t.surface,t.panel_alt,32)) }
         let row=rows[i]
         caption(mut fb,left+7,y+3,task_name(data,row),false,t,rect_new(left,y,pid-54,y+20))
         if wide {

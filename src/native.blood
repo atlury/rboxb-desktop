@@ -51,6 +51,13 @@ fn center_text(mut fb:Framebuffer,r:Rect,s:[u8],bold:bool,t:UiTheme,c:Rect) {
     caption(mut fb,(r.x1+r.x2-label_width(s,12,bold))/2,(r.y1+r.y2-13)/2,s,bold,t,rect_intersect(r,c))
 }
 
+fn direction_mark(mut fb:Framebuffer,x:i32,y:i32,up:bool,ink:Rgba,c:Rect) {
+    for i:i32 in 0..4 {
+        let yy=if up { y-2+i } else { y+1-i }
+        fb_fill_rect(mut fb,rect_new(x-i,yy,x+i+1,yy+1),c,ink)
+    }
+}
+
 fn native_button(mut fb:Framebuffer,r:Rect,s:[u8],cmd:[u8],t:UiTheme,c:Rect) needs { PanelIO } {
     let live=cmd.len!=0
     let edge=if live { c_mix(t.border,t.ink,45) } else { t.border }
@@ -59,7 +66,10 @@ fn native_button(mut fb:Framebuffer,r:Rect,s:[u8],cmd:[u8],t:UiTheme,c:Rect) nee
     bevel(mut fb,rect_new(r.x1+1,r.y1+1,r.x2-1,r.y2-1),t.border_hi,c_mix(t.panel_alt,t.border,48),c)
     let palette=t
     if live { bind_action(s,cmd,r) } else { palette.ink=t.muted }
-    center_text(mut fb,r,s,false,palette,c)
+    // Keep the original button names for keyboard and agent clients.
+    if std.bytes.eq(cmd,b"earlier") || std.bytes.eq(cmd,b"later") {
+        direction_mark(mut fb,(r.x1+r.x2)/2,(r.y1+r.y2)/2,std.bytes.eq(cmd,b"earlier"),palette.ink,c)
+    } else { center_text(mut fb,r,s,false,palette,c) }
 }
 
 fn native_tab(mut fb:Framebuffer,r:Rect,s:[u8],cmd:[u8],active:bool,t:UiTheme,c:Rect) needs { PanelIO } {
@@ -106,7 +116,6 @@ fn terminal_tabs(mut fb:Framebuffer,app:PanelState,t:UiTheme,c:Rect) needs { Pan
     menu_item(mut fb,mut x,b"Recall",b"key up",t,c)
     menu_item(mut fb,mut x,b"Clear",b"clear",t,c)
     menu_item(mut fb,mut x,b"Close",b"close",t,c)
-    aa_draw_text(mut fb,c.x2-148,7,b"Local diagnostics",12,false,t.muted,c)
     let badge=t
     badge.ink=c_hex(0xffffff)
     for i:i32 in 0..26 {
