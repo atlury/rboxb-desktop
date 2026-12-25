@@ -132,6 +132,26 @@ with TemporaryDirectory() as tmp:
         assert "Expression" in tree(4,"4.6")
         time.sleep(0.3)
         assert lines.empty()
+        x,y=b["7"]
+        send(f"pointer {x+4} {y+4}")
+        send("down")
+        send("up")
+        expect("frame 4 7")
+        for epoch,cmd in enumerate(("max","restore","snap l","restore","resize 30 16"),8):
+            send(cmd)
+            expect(f"frame 4 {epoch}")
+            assert "Expression" in tree(4,f"4.{epoch}")
+        send("open StyledEdit")
+        send("text unsaved")
+        expect("frame 2 3")
+        for epoch,cmd in enumerate(("max","restore","resize 24 16"),4):
+            send(cmd)
+            expect(f"frame 2 {epoch}")
+            assert "Note (modified)" in tree(2,f"6.{epoch}")
+        send("save")
+        expect("frame 2 7")
+        assert (notes/"Note.txt").read_bytes()==b"Preserve me!unsaved"
+        print("Pointer hit, maximize, snap, resize and dirty document continuity OK")
         send("return")
         assert proc.wait(timeout=3)==0
         print("PTY commands, unknown command refusal, palette, line limit and quiet output OK")

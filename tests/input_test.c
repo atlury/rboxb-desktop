@@ -1,0 +1,27 @@
+#include "../platform/input.c"
+#include <assert.h>
+
+int main(void) {
+    int f[2];
+    assert(!socketpair(AF_UNIX,SOCK_SEQPACKET,0,f));
+    rbd_seat(f[0],1,800,600);
+    struct device d={0};
+#define EVENT(t,c,v) assert(!translate(&d,(struct input_event){.type=t,.code=c,.value=v}))
+    EVENT(EV_KEY,KEY_LEFTSHIFT,1);
+    EVENT(EV_KEY,KEY_A,1);
+    EVENT(EV_REL,REL_X,-500);
+    EVENT(EV_REL,REL_Y,50);
+    EVENT(EV_KEY,BTN_LEFT,1);
+    EVENT(EV_SYN,SYN_DROPPED,0);
+    EVENT(EV_KEY,KEY_X,1);
+    EVENT(EV_SYN,SYN_REPORT,0);
+    EVENT(EV_KEY,KEY_X,1);
+    EVENT(EV_KEY,KEY_RIGHTALT,1);
+    EVENT(EV_KEY,KEY_LEFT,1);
+    const char *want[]={"key A","pointer 0 350","down","cancel","key x","snap l"};
+    for (unsigned i=0;i<sizeof want/sizeof *want;i++) {
+        char buf[LINE]={0};
+        assert(recv(f[1],buf,sizeof buf,MSG_DONTWAIT)==(ssize_t)strlen(want[i]));
+        assert(!strcmp(buf,want[i]));
+    }
+}

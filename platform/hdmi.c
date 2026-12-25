@@ -136,6 +136,15 @@ static void flipped(int fd,unsigned seq,unsigned sec,unsigned usec,void *unused)
 }
 
 struct area { unsigned x,y,r,b; };
+static unsigned px,py;
+static int pointer_on;
+
+// Keep the cursor out of committed client buffers and screen captures.
+int rbd_cursor(int x,int y) {
+    if (x<0 || x>=(int)W || y<0 || y>=(int)H) return -1;
+    px=x; py=y; pointer_on=1;
+    return 0;
+}
 static void present(const uint8_t *rgba, struct area d) {
     // Each back buffer is two commits old. Restore both generations of damage.
     static struct area last;
@@ -155,6 +164,11 @@ static void present(const uint8_t *rgba, struct area d) {
             const uint8_t *b=rgba+4*W*y+x;
             ((uint32_t *)row)[x/4]=(b[0]<<16)|(b[1]<<8)|b[2];
         }
+    }
+    if (pointer_on) for (unsigned j=0;j<16 && py+j<H;j++) {
+        uint32_t *row=(uint32_t *)(p->data+(size_t)(py+j)*p->pitch);
+        for (unsigned i=0;i<=j/2 && px+i<W;i++)
+            row[px+i]=(!i || i==j/2 || j==15)?0x151515:0xffffff;
     }
     drmModeAtomicReq *req=drmModeAtomicAlloc();
     if (!req || drmModeAtomicAddProperty(req,plane,fb_prop,p->fb)<0) fail("framebuffer");
@@ -203,9 +217,10 @@ static int connected(void) {
 
 // Each slot has a new private socket, surface pair and pidfd on every launch.
 // The renderer never sees the display, control FIFO, or another client's buffers.
-enum { CLIENTS=4, COMMIT=100, LOST=110, LINE=96 };
+enum { CLIENTS=24, COMMIT=100, LOST=150, LINE=96 };
 struct client {
     RbdPanel panel;
+    RbdClientWin next;
     uint8_t *front;
     int pidfd, x, y;
     int64_t deadline;
@@ -222,29 +237,8 @@ static int64_t millis(void) {
 // packets. A full mailbox cancels the input stream instead of dropping a keystroke.
 static int queue[2];
 
-static void *input_loop(void *unused) {
-    (void)unused;
-    prctl(PR_SET_NAME,"rbd-input");
-    uint8_t line[LINE],chunk[256];
-    unsigned used=0;
-    for (;;) {
-        ssize_t n=read(0,chunk,sizeof chunk);
-        if (n<0 && errno==EINTR) continue;
-        if (n<=0) break;
-        for (ssize_t i=0;i<n;i++) {
-            uint8_t ch=chunk[i];
-            if (ch=='\n') {
-                if (used && used<=LINE &&
-                    send(queue[1],line,used,MSG_DONTWAIT|MSG_NOSIGNAL)!=used) goto stop;
-                used=0;
-            } else if (ch<32 || ch>126 || used>=LINE) used=LINE+1;
-            else line[used++]=ch;
-        }
-    }
-stop:
-    close(queue[1]);
-    return NULL;
-}
+void rbd_seat(int,int,int,int);
+void *rbd_read_input(void *);
 
 int rbd_start(int action) {
     setvbuf(stdout,NULL,_IONBF,0);
@@ -263,8 +257,9 @@ int rbd_start(int action) {
     }
     signal(SIGCHLD,SIG_IGN);
     pthread_t input;
-    if (socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,queue) ||
-        pthread_create(&input,NULL,input_loop,NULL)) return -1;
+    if (socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,queue)) return -1;
+    rbd_seat(queue[1],!headless,W,H);
+    if (pthread_create(&input,NULL,rbd_read_input,NULL)) return -1;
     pthread_detach(input);
     // Keep input at inherited priority, lower drawing and subsequent children.
     int base=getpriority(PRIO_PROCESS,0);
@@ -291,6 +286,7 @@ int rbd_stop(unsigned id) {
     syscall(SYS_pidfd_send_signal,c->pidfd,SIGKILL,NULL,0);
     close(c->pidfd);
     close(c->panel.win.sock);
+    if (c->next.size) rbd_win_destroy(&c->next);
     rbd_win_destroy(&c->panel.win);
     free(c->front);
     *c=(struct client){0};
@@ -298,9 +294,59 @@ int rbd_stop(unsigned id) {
     return 0;
 }
 
+// Budget includes transient swapchains during a resize. Each pixel also has
+// a server snapshot and a private client raster.
+static int fits(unsigned w,unsigned h) {
+    if (!w || !h || w>W || h>H) return 0;
+    size_t bytes=w*h*4;
+    for (unsigned i=1;i<=CLIENTS;i++)
+        if (clients[i].front) bytes+=clients[i].panel.win.size+clients[i].next.size;
+    return bytes<=24*1024*1024;
+}
+
+int rbd_resize(unsigned id,unsigned w,unsigned h) {
+    if (!id || id>CLIENTS || !clients[id].front) return -1;
+    struct client *c=clients+id;
+    RbdClientWin *win=&c->panel.win;
+    if (c->next.size) return -1;
+    if (win->width==w && win->height==h) return 0;
+    if (id>22 || !fits(w,h)) return -1;
+    RbdWireHdr req={RBD_PROTO_MAGIC,RBD_OP_RESIZE,id,win->epoch,w+h*65536};
+    if (send(win->sock,&req,sizeof req,MSG_NOSIGNAL|MSG_DONTWAIT)!=sizeof req) return -1;
+    if (rbd_offer(&c->next,win->sock,id,w,h)) {
+        shutdown(win->sock,SHUT_RDWR);
+        memset(&c->next,0,sizeof c->next);
+        return -1;
+    }
+    c->deadline=millis()+5000;
+    return 0;
+}
+
+// Acknowledge only after the last old commit has been released. Preserve
+// monotone epochs and the client process across the switch.
+static int configure(struct client *c) {
+    RbdClientWin *old=&c->panel.win;
+    RbdWireHdr a;
+    if (!c->next.size || c->panel.awaiting || c->panel.staged ||
+        recv(old->sock,&a,sizeof a,MSG_TRUNC|MSG_DONTWAIT)!=sizeof a ||
+        a.magic!=RBD_PROTO_MAGIC || a.op!=RBD_OP_ACK || a.win_id!=old->win_id ||
+        a.epoch!=old->epoch || a.len!=c->next.size) return -1;
+    uint8_t *data=calloc(1,c->next.size);
+    if (!data) return -1;
+    free(c->front); c->front=data;
+    c->next.epoch=old->epoch;
+    rbd_win_destroy(old);
+    *old=c->next;
+    c->next=(RbdClientWin){0};
+    c->panel.count=0;
+    return 0;
+}
+
 int rbd_launch(unsigned id,unsigned w,unsigned h) {
-    if (id<1 || id>CLIENTS || clients[id].front || !w || !h || w>W || h>H) return -1;
+    if (id<1 || id>CLIENTS || clients[id].front || !fits(w,h)) return -1;
     int f[2];
+    // Optional trusted toolkit clients are limited to the headless integration run.
+    if (id>22 && (!getenv("RBD_TEST_TOOLKITS") || !headless || w!=PANEL_W || h!=PANEL_H)) return -1;
     if (socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,f)) return -1;
     pid_t owner=getpid(), pid=fork();
     if (!pid) {
@@ -310,6 +356,11 @@ int rbd_launch(unsigned id,unsigned w,unsigned h) {
         signal(SIGCHLD,SIG_DFL);
         int nil=open("/dev/null",O_RDWR|O_CLOEXEC);
         if (nil<0 || dup2(nil,0) || dup2(nil,1)!=1 || dup2(nil,2)!=2) _exit(126);
+        if (id>22) {
+            const char *path=id==23?"./qt-panel":"./gtk-panel";
+            execle(path,path,NULL,(char *const[]){"QT_QPA_PLATFORM=rbd","GDK_BACKEND=rbd","HOME=/nonexistent","LC_ALL=C.UTF-8",NULL});
+            _exit(127);
+        }
         execl("/proc/self/exe","rbd-session","--panel",(char *)NULL);
         _exit(127);
     }
@@ -319,7 +370,7 @@ int rbd_launch(unsigned id,unsigned w,unsigned h) {
     c->pidfd=syscall(SYS_pidfd_open,pid,0);
     uint32_t size=w+h*65536;
     if (c->pidfd<0 || !(c->front=calloc(w*h,4)) ||
-        send(f[0],&size,sizeof size,MSG_DONTWAIT|MSG_NOSIGNAL)!=sizeof size ||
+        (id<=22 && send(f[0],&size,sizeof size,MSG_DONTWAIT|MSG_NOSIGNAL)!=sizeof size) ||
         rbd_offer(&c->panel.win,f[0],id,w,h)) {
         if (c->pidfd>=0) close(c->pidfd);
         close(f[0]); free(c->front); c->front=NULL;
@@ -336,6 +387,7 @@ int rbd_copy(unsigned id,uint8_t *dst,size_t len,int x,int y) {
     if (id<1 || id>CLIENTS || !clients[id].front || len!=4*W*H) return -1;
     struct client *c=clients+id;
     RbdClientWin *w=&c->panel.win;
+    if (c->next.size) return 0;
     if (x<0 || y<0 || (int)w->width>(int)W-x || (int)w->height>(int)H-y) return -1;
     c->x=x; c->y=y;
     if (w->epoch==1) return 0;
@@ -349,6 +401,7 @@ int rbd_tree(unsigned id) {
     if (id<1 || id>CLIENTS || !clients[id].front) return -1;
     struct client *c=clients+id;
     RbdPanel *p=&c->panel;
+    if (c->next.size || !p->count) { puts("refused"); return -1; }
     printf("window %u %llu.%u\n",id,(unsigned long long)p->grant,p->win.epoch);
     for (unsigned i=0;i<p->count;i++) {
         const RbdNode *n=&p->nodes[i];
@@ -362,6 +415,21 @@ int rbd_tree(unsigned id) {
     return 0;
 }
 
+int rbd_hit(unsigned id,int x,int y) {
+    if (!id || id>CLIENTS || !clients[id].front || clients[id].next.size) return 0;
+    struct client *c=clients+id;
+    RbdPanel *p=&c->panel;
+    const char *name=NULL;
+    for (unsigned i=0;i<p->count;i++) {
+        RbdNode *n=p->nodes+i;
+        if (n->role!=RBD_ROLE_BUTTON || x<c->x+n->x1 || x>=c->x+n->x2 ||
+            y<c->y+n->y1 || y>=c->y+n->y2) continue;
+        if (name) return 0;
+        name=n->name;
+    }
+    return name?rbd_dispatch(p,p->grant,p->win.epoch,name):0;
+}
+
 int rbd_input(unsigned id,const uint8_t *data,size_t n) {
     if (id<1 || id>CLIENTS || !clients[id].front || !n || n>LINE) return -1;
     RbdClientWin *w=&clients[id].panel.win;
@@ -369,13 +437,14 @@ int rbd_input(unsigned id,const uint8_t *data,size_t n) {
         RbdPanel *p=&clients[id].panel;
         char prefix[48],name[32];
         size_t k=snprintf(prefix,sizeof prefix,"click %llu.%u ",(unsigned long long)p->grant,w->epoch);
-        if (k<n && n-k<sizeof name && !memcmp(data,prefix,k)) {
+        if (!clients[id].next.size && k<n && n-k<sizeof name && !memcmp(data,prefix,k)) {
             memcpy(name,data+k,n-k); name[n-k]=0;
             if (rbd_dispatch(p,p->grant,w->epoch,name)==1) { puts("sent"); return 0; }
         }
         puts("refused");
         return -1;
     }
+    if (id>22) return -1;
     RbdWireHdr h={RBD_PROTO_MAGIC,RBD_OP_INPUT,id,w->epoch,n};
     struct iovec v[]={{&h,sizeof h},{(void *)data,n}};
     struct msghdr msg={.msg_iov=v,.msg_iovlen=2};
@@ -419,7 +488,7 @@ int rbd_next(uint8_t *data,size_t cap) {
         if (f[CLIENTS+2].revents) {
             drmEventContext ctx={.version=2,.page_flip_handler=flipped};
             if (!(f[CLIENTS+2].revents&POLLIN) || drmHandleEvent(card,&ctx) || until) return -1;
-            if (queued) return 120; // reborrow the newest frame, never retain a Blood pointer
+            if (queued) return 200; // reborrow the newest frame, never retain a Blood pointer
         }
         if (after_client && f[0].revents) goto input;
         for (unsigned k=0;k<CLIENTS;k++) {
@@ -427,10 +496,18 @@ int rbd_next(uint8_t *data,size_t cap) {
             if (!f[i+1].revents) continue;
             struct client *c=clients+i;
             RbdClientWin *w=&c->panel.win;
+            if (c->next.size && !c->panel.awaiting && !c->panel.staged) {
+                RbdWireHdr a;
+                if (recv(w->sock,&a,sizeof a,MSG_PEEK|MSG_DONTWAIT)==sizeof a && a.op==RBD_OP_ACK) {
+                    if (configure(c)) return LOST+i;
+                    continue;
+                }
+            }
             int step=rbd_receive(&c->panel,c->front,w->width*4,w->size);
             if (step<0) return LOST+i;
             if (step) {
-                cursor=i; c->deadline=0; after_client=1;
+                cursor=i; after_client=1;
+                if (!c->next.size) c->deadline=0;
                 if (headless) printf("frame %u %u\n",i,w->epoch);
                 return COMMIT+i;
             }

@@ -41,7 +41,7 @@ static int restrict_panel(void) {
         BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,AUDIT_ARCH_AARCH64,1,0),
         BPF_STMT(BPF_RET|BPF_K,SECCOMP_RET_KILL_PROCESS),
         BPF_STMT(BPF_LD|BPF_W|BPF_ABS,offsetof(struct seccomp_data,nr)),
-        STD(read),STD(write),STD(close),STD(sendto),STD(recvfrom),STD(ppoll),
+        STD(read),STD(write),STD(close),STD(sendto),STD(recvfrom),STD(recvmsg),STD(ppoll),
         STD(exit_group),STD(exit),STD(mmap),STD(munmap),STD(mremap),STD(madvise),STD(brk),
         STD(clock_gettime),STD(futex),STD(rt_sigreturn),STD(getpid),STD(gettid),STD(getrandom),
         STD(fstat),STD(newfstatat),STD(fcntl),STD(lseek),STD(geteuid),
@@ -114,6 +114,17 @@ int rbd_post(const uint8_t *data,size_t len,int dirty) {
 int rbd_wait(uint8_t *data,size_t cap) {
     struct { RbdWireHdr h; uint8_t data[96]; } msg;
     ssize_t n=recv(3,&msg,sizeof msg,MSG_TRUNC);
+    if (n==sizeof msg.h && msg.h.magic==RBD_PROTO_MAGIC && msg.h.op==RBD_OP_RESIZE &&
+        msg.h.win_id==win.win_id && msg.h.epoch && msg.h.epoch<=win.epoch) {
+        RbdClientWin next;
+        if (rbd_accept(&next,3,msg.h.len&65535,msg.h.len>>16) || next.win_id!=win.win_id) return -1;
+        RbdWireHdr ack={RBD_PROTO_MAGIC,RBD_OP_ACK,win.win_id,win.epoch,next.size};
+        if (send(3,&ack,sizeof ack,MSG_NOSIGNAL)!=sizeof ack) return -1;
+        next.epoch=win.epoch;
+        rbd_win_destroy(&win);
+        win=next;
+        return 97;
+    }
     if (n==sizeof msg.h+32 && msg.h.magic==RBD_PROTO_MAGIC && msg.h.op==RBD_OP_CLICK &&
         msg.h.win_id==win.win_id && msg.h.len==32) {
         for (unsigned i=1;msg.h.epoch==win.epoch && i<=count;i++) {

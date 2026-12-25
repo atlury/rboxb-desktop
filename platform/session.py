@@ -6,7 +6,7 @@ from arm64 import build, TARGET, compile_shard
 
 # Expected parameter lists for the Linux C ABI. Blood slices lower to pointer AND length.
 ABI = {
-    "start":"i", "launch":"iii", "stop":"i", "next":"s", "input":"is", "copy":"isii",
+    "resize":"iii", "hit":"iii", "cursor":"ii", "start":"i", "launch":"iii", "stop":"i", "next":"s", "input":"is", "copy":"isii",
     "show":"siiii", "connect":"", "size":"", "wait":"s", "post":"si", "files":"ss",
     "note":"isl", "tool":"ss", "button_action":"ssiiii", "tree":"i",
 }
@@ -41,14 +41,14 @@ tar xf -
 aarch64-linux-gnu-gcc -Os -mcpu=cortex-a53 -Wall -Werror -Wextra -D_FORTIFY_SOURCE=2 \
     -fstack-protector-strong -fPIE -pie -s -ffunction-sections -fdata-sections \
     -Wl,--gc-sections,-z,max-page-size=4096,-z,separate-code,-z,now,-z,relro,-z,noexecstack \
-    -I/tmp/pi -I/usr/include/libdrm platform/hdmi.c platform/panel.c platform/client-abi/*.c \
+    -I/tmp/pi -I/usr/include/libdrm platform/hdmi.c platform/input.c platform/panel.c platform/client-abi/*.c \
     *.o -L/tmp -ldrm -lutil -lm -ldl -lpthread -o app
 cat app"""
         with tempfile.TemporaryFile() as buf:
             with tarfile.open(fileobj=buf,mode="w") as tar:
                 for obj in objs:
                     tar.add(obj,obj.name)
-                for src in ["hdmi.c","panel.c","client-abi/rbd_scene.c","client-abi/rbd_client.c",
+                for src in ["hdmi.c","input.c","panel.c","client-abi/rbd_scene.c","client-abi/rbd_client.c",
                             "client-abi/rbd_scene.h","client-abi/rbd_client.h"]:
                     tar.add(build.ROOT/"platform"/src,"platform/"+src)
             buf.seek(0)

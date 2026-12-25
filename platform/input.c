@@ -1,0 +1,159 @@
+// Translate complete evdev reports and the local operator stream into one ordered mailbox.
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/input.h>
+#include <poll.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/inotify.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+enum { LINE=96, DEVICES=16 };
+struct device { int shift,alt,ctrl,skip,dx,dy; };
+struct seat { int fd, keyboard, x,y,w,h; };
+static struct seat seat;
+
+static int emit(const char *cmd) {
+    size_t n=strlen(cmd);
+    return send(seat.fd,cmd,n,MSG_DONTWAIT|MSG_NOSIGNAL)==(ssize_t)n?0:-1;
+}
+
+static int key(struct device *d,int code,int value) {
+    if (code==KEY_LEFTSHIFT || code==KEY_RIGHTSHIFT) { d->shift=value; return 0; }
+    if (code==KEY_LEFTALT || code==KEY_RIGHTALT) { d->alt=value; return 0; }
+    if (code==KEY_LEFTCTRL || code==KEY_RIGHTCTRL) { d->ctrl=value; return 0; }
+    if (code==BTN_LEFT) return emit(value?"down":"up");
+    if (!value) return 0;
+    if (d->alt) {
+        if (value!=1) return 0;
+        switch (code) {
+        case KEY_TAB: return emit("alttab");
+        case KEY_F4: return emit("close");
+        case KEY_LEFT: return emit("snap l");
+        case KEY_RIGHT: return emit("snap r");
+        case KEY_UP: return emit("max");
+        case KEY_DOWN: return emit("min");
+        }
+        return 0;
+    }
+    if (d->ctrl) return code==KEY_S && value==1?emit("save"):0;
+    switch (code) {
+    case KEY_F1: return value==1?emit("palette"):0;
+    case KEY_BACKSPACE: return emit("key backspace");
+    case KEY_LEFT: return emit("key left");
+    case KEY_RIGHT: return emit("key right");
+    case KEY_UP: return emit("key up");
+    case KEY_DOWN: return emit("key down");
+    case KEY_ENTER: case KEY_KPENTER: return emit("key enter");
+    case KEY_ESC: return emit("key esc");
+    case KEY_SPACE: return emit("key space");
+    }
+    static const char base[]="  1234567890-=  qwertyuiop[]  asdfghjkl;'` \\zxcvbnm,./";
+    static const char shift[]="  !@#$%^&*()_+  QWERTYUIOP{}  ASDFGHJKL:\"~ |ZXCVBNM<>?";
+    if ((unsigned)code>=sizeof base-1 || base[code]==' ') return 0;
+    char cmd[]="key ?";
+    cmd[4]=d->shift?shift[code]:base[code];
+    return emit(cmd);
+}
+
+static int clamp(int n,int end) { return n<0?0:n>=end?end-1:n; }
+static int motion(struct device *d) {
+    if (!d->dx && !d->dy) return 0;
+    seat.x=clamp(seat.x+d->dx,seat.w);
+    seat.y=clamp(seat.y+d->dy,seat.h);
+    d->dx=d->dy=0;
+    char line[40];
+    snprintf(line,sizeof line,"pointer %d %d",seat.x,seat.y);
+    return emit(line);
+}
+
+static int translate(struct device *d,struct input_event e) {
+    if (e.type==EV_SYN && e.code==SYN_DROPPED) {
+        *d=(struct device){.skip=1};
+        return emit("cancel");
+    }
+    if (e.type==EV_SYN && e.code==SYN_REPORT) { d->skip=0; return motion(d); }
+    if (d->skip) return 0;
+    if (e.type==EV_KEY) {
+        if (e.code==BTN_LEFT && motion(d)) return -1;
+        return key(d,e.code,e.value);
+    }
+    if (e.type==EV_REL && e.value>=-32768 && e.value<=32767) {
+        if (e.code==REL_X) d->dx=clamp(d->dx+e.value+32768,65536)-32768;
+        if (e.code==REL_Y) d->dy=clamp(d->dy+e.value+32768,65536)-32768;
+        if (e.code==REL_WHEEL && e.value) return emit(e.value>0?"key up":"key down");
+    }
+    return 0;
+}
+
+static void devices(struct pollfd *f) {
+    for (int i=0;i<DEVICES;i++) if (f[i].fd<0) {
+        char path[40];
+        snprintf(path,sizeof path,"/dev/input/event%d",i);
+        int fd=open(path,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
+        if (fd<0) continue;
+        unsigned long types=0;
+        if (ioctl(fd,EVIOCGBIT(0,sizeof types),&types)<0 || !(types&(1UL<<EV_KEY))) {
+            close(fd);
+            continue;
+        }
+        f[i]=(struct pollfd){fd,POLLIN,0};
+    }
+}
+
+void rbd_seat(int fd,int enable,int w,int h) {
+    seat=(struct seat){fd,enable,w/2,h/2,w,h};
+}
+
+void *rbd_read_input(void *unused) {
+    (void)unused;
+    prctl(PR_SET_NAME,"rbd-input");
+    struct device state[DEVICES]={0};
+    struct pollfd f[DEVICES+2]={{0,POLLIN,0},{-1,POLLIN,0}};
+    for (int i=2;i<DEVICES+2;i++) f[i].fd=-1;
+    if (seat.keyboard) {
+        f[1].fd=inotify_init1(IN_NONBLOCK|IN_CLOEXEC);
+        if (f[1].fd>=0 && inotify_add_watch(f[1].fd,"/dev/input",IN_CREATE|IN_ATTRIB|IN_MOVED_TO)<0) {
+            close(f[1].fd); f[1].fd=-1;
+        }
+        devices(f+2);
+    }
+    char line[LINE+1],chunk[512];
+    unsigned used=0;
+    for (;;) {
+        if (poll(f,DEVICES+2,-1)<0) { if (errno==EINTR) continue; break; }
+        if (f[0].revents) {
+            ssize_t n=read(0,chunk,sizeof chunk);
+            if (n<=0) break;
+            for (ssize_t i=0;i<n;i++) {
+                unsigned char ch=chunk[i];
+                if (ch=='\n') {
+                    if (used && used<=LINE) { line[used]=0; if (emit(line)) goto stop; }
+                    used=0;
+                } else if (ch<32 || ch>126 || used>=LINE) used=LINE+1;
+                else line[used++]=ch;
+            }
+        }
+        for (int i=0;i<DEVICES;i++) if (f[i+2].revents) {
+            struct input_event e[32];
+            ssize_t n=read(f[i+2].fd,e,sizeof e);
+            if (n<0 && (errno==EAGAIN || errno==EINTR)) continue;
+            if (n<=0 || n%sizeof *e) {
+                close(f[i+2].fd); f[i+2].fd=-1; state[i]=(struct device){0};
+                if (emit("cancel")) goto stop;
+                devices(f+2);
+                continue;
+            }
+            for (size_t j=0;j<(size_t)n/sizeof *e;j++) if (translate(state+i,e[j])) goto stop;
+        }
+        if (f[1].revents && read(f[1].fd,chunk,sizeof chunk)>0) devices(f+2);
+    }
+stop:
+    for (int i=1;i<DEVICES+2;i++) if (f[i].fd>=0) close(f[i].fd);
+    close(seat.fd);
+    return NULL;
+}

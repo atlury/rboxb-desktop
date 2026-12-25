@@ -502,8 +502,8 @@ struct WmHit { found: bool = false, win_id: u8 = 0, zone: u8 = HIT_NONE }
 
 @derive(Copy)
 struct WmManager {
-    wins: [WmWindow; 4] = [WmWindow {}; 4],
-    order: [u8; 4] = [0u8; 4], // indices into wins[], bottom -> top
+    wins: [WmWindow; 24] = [WmWindow {}; 24],
+    order: [u8; 24] = [0u8; 24], // indices into wins[], bottom -> top
     count: u64 = 0,
 }
 
