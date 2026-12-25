@@ -16,18 +16,18 @@ The session hosts Deskbar and the switch palette. Each of the other 22 families 
 
 | Rust entry | Available now | Remaining work |
 |---|---|---|
-| deskbar | Fold to a workspace summary, date and clock shortcuts, four workspace previews, tab transfer and app restore | Multiple instances, keyboard traversal of the bar and configurable docking |
+| deskbar | Fold to a workspace summary, six named tray controls, live graphs, date and clock shortcuts, four workspace previews, tab transfer and app restore | Multiple instances, keyboard traversal of the bar and configurable docking |
 | agent-screens | AgentScreens uses three private DeskCalc states with named buttons and a screen switch | Attach independent CLI grants, human takeover and arbitrary applications |
-| deskcalc | Rational expressions, previous expression and Up recall, readable division errors, pointer and named keys | Longer history, clipboard and richer error reporting |
+| deskcalc | Theme-aware keypad, exact decimal and rational arithmetic, Up recall, named keys and division errors | Longer history, clipboard and richer error reporting |
 | preferences | Live Day and Night themes, clickable previews and persisted choice | More contrast settings, scaling and per-client density |
-| activity | Kernel task count, uptime, memory bar and 1, 5 and 15 minute load averages on refresh | CPU deltas, history and event subscription |
+| activity | CPU, RAM and USB history, live and paused readings, thermal status, memory breakdown, load averages and a link to Tasks | Per-core CPU, pressure data where available and GPU counters |
 | tracker | Six read-only places, selectable rows, type labels, page controls and case-insensitive filtering before batching | General directory grants, stable snapshots, long names and file actions |
 | terminal | One PTY per diagnostic, five pinned ARM64 rboxb tools, bounded transcript and Up recall | More tools by grant, interactive PTY, resize and scrollback |
 | palette | F1, type to filter, prefix ranking, arrows, Enter and number selection | Command actions and configurable shortcuts |
 | styled-edit | Private Note.txt, cursor navigation, line and column, one-step Undo and Redo, save, recovery copy and dirty-close refusal | User-selected files, Unicode editing, deeper undo and crash recovery |
 | viewer | Load Capture.ppm, zoom and pan | Other sizes, formats, file grants and fit controls |
 | screenshot | Explicit focused Enter or USB capture, masks client bodies and saves an exclusive preview | User-selected rectangle and destination, revocable sharing |
-| doctor | Inspect private directory, service identity, privileges, clock and swap | End-to-end service probes and recovery actions |
+| doctor | Inspect private directory, session user and groups, service filter, privileges, clock and swap | End-to-end service probes and recovery actions |
 | media | ALSA playback worker, audio-position-driven RGB preview, skip stale frames after a pause | General containers, seeking, device changes and measured lip sync |
 | calendar | UTC month grid, select a date to see its distance from today, month navigation and time source label | Local time zones, appointments and notifications |
 | mail / notes | Notes stores a private editable Notes.txt document | Structured messages, mail transport and search |
@@ -37,7 +37,7 @@ The session hosts Deskbar and the switch palette. Each of the other 22 families 
 | hexview | Inspect Note.txt in 16-byte rows with offsets | File chooser, paging and large-file seek |
 | fontbook | Scale and preview the bundled desktop typeface | Installed font discovery, glyph coverage and fallback |
 | clock | UTC system or USB estimate, suspends timer when hidden | Time source validation, local zones and alarms |
-| tasks | Refreshable PID and command list with paging | Stable identity checks for process actions |
+| tasks | Filter names and sort a read-only snapshot of the top 127 by PID, RSS, anonymous resident memory or threads | Full paging beyond the snapshot, per-process CPU deltas and stable identity for any future process actions |
 | expander | Check a bounded single-file ustar archive, save to an exclusive fixed name | Multiple entries, compressed input and transaction recovery |
 | keymap | Save QWERTY or a Y/Z swap for the physical keyboard | Full layouts, modifiers, repeat policy and configurable shortcuts |
 
@@ -61,12 +61,12 @@ The session hosts Deskbar and the switch palette. Each of the other 22 families 
 | Window ownership | Each process owns its state, socket and two size-sealed pixel buffers. A stopped editor retained its pixels while the calculator committed. Shared user identity still limits isolation. |
 | No global wait | The server consumes one packet per ready window. Page flips return through poll with a deadline. A slow client cannot hold a global lock. CPU composition is still serialized. |
 | Input priority | One reader collects USB commands and Linux key and relative mouse reports. Nice values were 0 for input and 1 for drawing. A virtual Linux keyboard and mouse exercised hotplug and removal. Physical validation and real-time scheduling remain open. |
-| Sleeping when idle | Blocking reads and poll. The input and display threads and Tracker gained zero CPU ticks over a five-second idle sample. The visible tray has a minute deadline. The visible Clock updates every second and Media follows PCM playback. |
-| Damage | Focused content can update independently. Moving, stacking, background commits and coalesced frames can still repaint the whole desktop. |
+| Sleeping when idle | Blocking reads and poll. The folded bar stops clock and sensor deadlines. The visible tray has a minute deadline, or two seconds for live graphs. The visible Clock updates every second. Activity samples at two-second idle intervals while visible and unpaused. Media follows PCM playback. |
+| Damage | Unobstructed content can update independently of focus. Overlap, movement, stacking and coalesced frames can still repaint the whole desktop. |
 | Shared buffers | Two shared client buffers, a retained copy per window and double-buffered KMS output. Direct scanout and GPU composition remain open. |
 | Independent sound | HDMI PCM stayed running while the Media renderer was stopped for 850 ms. It reached frame 20 in 14 commits using silent input. |
 | Compact state | Shared integer vector kit and one executable. The retained wallpaper, window snapshots and scanout pages have a real memory cost. |
-| Dormant subsystems | Closed clients stay closed until launched. Four clients start with the trial. The other 18 launch on demand. The ALSA library is linked at startup, the PCM opens on Play. |
+| Dormant subsystems | The sensor worker sleeps between requests. Closed clients stay closed until launched. Four clients start with the trial. The other 18 launch on demand. The ALSA library is linked at startup, the PCM opens on Play. |
 
 ## Order of work
 

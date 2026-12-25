@@ -8,11 +8,15 @@ The core uses integer rendering and standalone executables with limited Blood ef
 
 The [USB trial](platform/PI.md#usb-desktop-trial) runs one display owner with 22 launchable clients, Deskbar and the switch palette. Tracker, StyledEdit, Terminal and DeskCalc open initially. The other 18 start on demand. [PORT.md](PORT.md) lists exactly what each app can do and the work left. Boot stays unchanged.
 
-Use the top-right chevrons or **F2** to fold Deskbar. **F1** searches all 22 apps. Drag a window's yellow tab onto any of the four workspace previews. The date opens Calendar and the time opens Clock. Preferences previews Day and Night using the same drawing code as the live desktop.
+Click **Apps** to browse the launcher. Use the top-right chevrons or **F2** to fold Deskbar. **F1** searches all 22 apps. Drag a window's yellow tab onto any of the four workspace previews. The date opens Calendar and the time opens Clock. Preferences previews Day and Night using the same drawing code as the live desktop.
+
+The [status tray](platform/PI.md#status-tray) works by mouse, keyboard and USB. Press **F3** and use the arrows to explore the six controls. The gauge toggles live graphs, and the bell returns to apps that need attention.
+
+Open **Activity** for live CPU, USB and memory history. Choose **Memory** to see available RAM, completely free pages and cache. **Processes** opens the sortable Tasks list. DeskCalc accepts decimals and keeps results exact, including fractions.
 
 ![Day on the Pi at 1920 × 1080 with Tracker, Calendar, Terminal and DeskCalc](platform/pi-session.png)
 
-[See Night with the folded Deskbar](platform/pi-night.png) · [Physical tests](RESULTS-SESSION.txt) · [Design references](DESIGN.md#interaction-and-visual-design)
+[Night](platform/pi-night.png) · [Activity and Tasks](platform/pi-activity.png) · [How to read memory](platform/PI.md#reading-activity-and-tasks) · [Physical tests](RESULTS-SESSION.txt) · [Design references](DESIGN.md#interaction-and-visual-design)
 
 Terminal runs five standalone ARM64 [rboxb](https://github.com/atlury/rboxb) tools. Click a command or press Up to recall it. The target is an all-Blood desktop. The session still links Linux C adapters, libc, libdrm and ALSA. The VM demo, gallery, toolkit tests and private agent screens run separately.
 
@@ -97,7 +101,7 @@ The showcase and application gallery use fixture data. The Blood policy models b
 - **[showcase-tokyo.png](platform/showcase-tokyo.png)** (`rbd-desk --showcase tokyo`) — `ModernBar` dark `— □ ×` chrome, Terminal (`Shell [Blue]` joined tab), Olo Doctor, Tracker `/data`, MediaPlayer (3-tier LED EQ + peak caps + dual-trace Minsky oscilloscope + separated L/R VU meters + tracklist + transport).
 - **[showcase-aqua.png](platform/showcase-aqua.png)** (`rbd-desk --showcase aqua`) — glossy `AquaBar` traffic lights + `aqua · Light`.
 - **`src/aa_font.blood` (`AAFN_OK`):** 107 proportional mixed-case anti-aliased vector glyphs + UI symbols (`—`, `·`, `«`, `»`, `↑`, `↓`, `×`, `▸`, `▲`, `▼`, `…`, `✓`), optical kerning, bold weight, integer SDF rounded-rect / circle / soft-shadow / capsule-line primitives.
-- **`src/ui_theme_icons.blood` (`UIIC_OK`):** all **15 WCAG-verified themes**, all **5 `ChromeStyle`s**, layered wallpaper renderer, and **14 multi-layer shaded outlined vector icons** (including glossy Olo orb and metallic Trash).
+- **`src/ui_theme_icons.blood` (`UIIC_OK`):** all **15 WCAG-verified themes**, all **5 `ChromeStyle`s**, layered wallpaper renderer, and **17 multi-layer shaded outlined vector icons** (including glossy Olo orb and metallic Trash).
 - **`src/ui_desktop.blood` (`UIDS_OK`):** reusable widget painters (menu bars, collapsible sidebars, search boxes, segmented tabs, 3D/primary buttons, `▲/▼` scrollbars with grip lines, status bars with live dots + resize grips, Deskbar meters) and `ui_render_showcase`.
 
 - **`src/font_gpos.blood` (`GPOS_OK`):** OpenType `GPOS` v1.0/v1.1 `Coverage` Format 1/2 (rejects inverted `end_g < start_g` ranges), `ClassDef` Format 1/2 (rejects inverted ranges), `PairPos` Format 1/2, `ExtensionPos` (type 9), deduplicated `"kern"` lookup dispatch (`rbd-desk --gpos-stdin` matched real `Arial.ttf`'s 45,346B `GPOS` & `kern` tables 4/4: `AV=-152`, `To=-227`, `Wa=-76`, `VA=-152`).

@@ -1,11 +1,12 @@
 USB trial on Raspberry Pi Zero 2 W, Bootstrapo 7.2.11-zero2w-r48 aarch64
-Desktop code 00cb0e2 with rboxb b5d6656d86c23dec9ac5ae29384a5295c96a6a7b
-Source SHA-256 c036398610dd28df298c5abdb1929e21f61f1d45f0a2071ff90904e12b07def1
-rbd-session 317952 bytes 3211a9cf48b965f6d6468206a8b2b85cc9d17466d946bad52f71af33bc976285
+Desktop code 45852ea with rboxb b5d6656d86c23dec9ac5ae29384a5295c96a6a7b
+Source SHA-256 9b818850cc38a29639ea6455ad434ffc1f5aecb3ce844bbaa2737ab89ff6ddda
+rbd-session 363096 bytes 6bbf77efcb10b97fa63c16f77fd392fc225a7d567413a4f3a0edd8de24f03de1
 Five ARM64 commands 788920 bytes
-Session and commands 1106872 bytes, excluding shared libraries
-platform/pi-session.png 23d985f1989b40d6deef613a8a5afd1d396c099fe756a86938529b1b03d2f063
-platform/pi-night.png 5c5f645691bcf08e1cd93d70af87268c0b1623b6eecc1cfe9a06970c2acdcf8c
+Session and commands 1152016 bytes, excluding shared libraries
+platform/pi-session.png 199ae52ca0b2aa33d5ea5095b097ac6c51af79475f5897af3a8555bdaf3b4967
+platform/pi-night.png 9b9f1423ef2b87939d12c304291056945d75473b8a9de9c4f20fe57cda03717a
+platform/pi-activity.png d895446914361106abdb6b710823a927b24408ff99ddaa9a21a19d16aba171c7
 
 Build and launch
 Blood dev 3118b9b4, Cortex-A53 profile, native HDMI 1920 x 1080 at 60 Hz.
@@ -28,6 +29,7 @@ even though the host command was present. The GUI never fell back to PATH.
 
 Repeatable non-display session checks with --pcm
 nice input=0 render=1
+Tray names, keyboard, hit boundaries, display idle mode and folded graph suspension OK
 Four processes, kernel filters, named selection, paging, case-insensitive search and stale refusal OK
 Dirty close refusal, private save, reopen, cursor movement and undo/redo OK
 Stopped peer, calculator input, partial update, movement, crash, relaunch OK
@@ -49,6 +51,7 @@ Diff OK
 HexView OK
 One-file extraction, redaction, exclusive capture, viewer and private controls OK
 HDMI PCM kept running during renderer suspension and reached frame 20 in 14 commits
+Activity pause, hidden suspension, Tasks search, sorting and both link paths OK
 PTY commands, unknown command refusal, palette, line limit and quiet output OK
 
 Additional observations on this build
@@ -58,21 +61,55 @@ support services. Terminal and Media services used mode 0. A full 4096-byte test
 note survived rejected input, Backspace, Undo, Home, End and Save byte for byte.
 A maximized Tracker exposed 38 nodes including its label and paged across a batch.
 
-The two screenshots are physical scanout captures. Day shows Tracker, Terminal,
-DeskCalc and Calendar. Night shows Preferences, Activity, Terminal and DeskCalc
-with the Deskbar folded. The Deskbar date opened Calendar. Clicking the preview
-switched between themes. Day was restored. The private note checksum matched.
-The GUI used a USB time estimate because system time was in January 1970.
-Two scanouts taken five seconds apart matched byte for byte. The input and
-display threads and Tracker accumulated zero CPU ticks over that interval.
-After 58 more seconds, 122 changed pixels were all inside the Deskbar clock.
-These are measurements on one idle session.
+Display and interaction
+The physical Day and Night captures show the same exact 0.1+0.2 result of 0.3.
+The date opened Calendar, the temperature mark opened Activity and a click on
+Processes brought up Tasks. The Activity and Tasks capture shows the separate
+sample times. The Tasks table was sorted by RSS and reported 112 readable
+processes. At 528 x 342, "desk" matched DeskCalc. Reversing Anon put kernel
+threads first. Memory and Overview fit the same minimum window.
+The display used a USB time estimate. The board clock still read January 1970.
+The original note hash matched and the Day setting was restored.
+
+Memory on this boot
+/proc/meminfo reported 420936 KiB total, 142736 KiB free, 314032 KiB available,
+98280 KiB cached, 39596 KiB buffers, 50624 KiB reclaimable slab and no swap at
+the initial reading. These fields overlap. RAM use is total minus available.
+PSS was summed from /proc/PID/smaps_rollup for the session and its children.
+The snapshots were sequential and kernel and scanout allocations are separate.
+
+Four initial windows, 8 processes, 29315 KiB PSS, display owner 21943 KiB.
+Five windows including Calendar, 10 processes, 35392 KiB PSS.
+Seven windows including Preferences and Activity, 14 processes, 46355 KiB PSS.
+Seven windows including Tasks and Activity, 14 processes, 46378 KiB PSS.
+The display owner had two 8108 KiB private resident mappings at startup.
+The cached wallpaper and composition image each need 1920 x 1080 x 4 bytes
+of pixel data. Shared client surfaces also appear in multiple RSS counts.
+
+Separate headless resize run on this Pi
+Opened Tasks and alternated +142,+60 and -142,-60 for 80 accepted resize
+frames. From the fourth resize through the 80th at each eight-frame sample,
+RssAnon stayed at 12452 KiB for the owner and 2596 KiB for Tasks. Both values
+also matched after 100 additional RSS sorts. At that point RSS had increased
+by 680 KiB in each process, consistent with touching the other shared page.
+This finite test does not rule out leaks in other workloads.
+
+Time and idle behavior
+With Deskbar graphs and Activity running, /proc/uptime advanced from
+527474.01 to 527506.14. The session consumed 106 ticks at CLK_TCK=100,
+including 48 for the owner, 57 for Activity and one for its helper.
+That is 3.3 percent of one core over this sample.
+With the Deskbar folded and only the initial clients running, the owner,
+input and metrics threads had unchanged CPU tick and voluntary context-switch
+counts after 65 seconds. Raw HDMI capture SHA-256 matched both times.
+b79f272ad81bd62017947c8c277a0df0afd609d5408de734e51f35fdf4f94c37
+The dim deadline test used forced expiry in the Linux event loop.
 
 Linux input and toolkit checks
-Debian x86-64 CTest passed direct, session, input-events and document (4/4).
+Debian x86-64 CTest passed direct, session, input-events, document and tray (5/5).
 Qt 6.4.2 QPA and GTK 4 Snapshot responded in the headless session without X or Wayland.
 A temporary QEMU guest with the current input.c, evdev and virtio_input produced
-key A, alttab, pointer 682 409, down, up, cancel, save, undo, deskbar, workspace 2,
+key A, alttab, pointer 682 409, down, up, cancel, save, undo, deskbar, tray, workspace 2,
 send 4 and cancel during key, mouse, removal and keyboard reconnection tests.
 No physical keyboard or mouse was attached to the Pi.
 

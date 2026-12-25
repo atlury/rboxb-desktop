@@ -86,6 +86,29 @@ Expander expects Inbox.tar with one regular POSIX ustar member, two zero end blo
 
 Media accepts private Clip.wav and Clip.rgb files. Use a canonical 44-byte PCM header with 48 kHz, stereo, signed 16-bit little-endian samples, a whole number of 100 ms intervals and a maximum duration of 30 seconds. Each interval requires one tightly packed 320 × 180 RGB24 frame. Both files must fit the volume. Only Play opens the PCM. Closing Media stops playback. Minimizing leaves audio active.
 
+### Status tray
+
+Hover over a mark to see its meaning in place of the clock. F3 enters the strip. Use the arrows to move, Enter or Space to activate and Esc to leave. Over USB, use `tray tree` for names, coordinates and hints. F2 folds the bar. Searching or folding hides the controls.
+
+| USB action | What it does |
+|---|---|
+| `tray temperature` | Open Activity. The number is thermal zone 0 in Celsius. A chip replaces a missing reading. |
+| `tray graphs` | Toggle CPU, combined USB network traffic and RAM use. Click a graph for Activity. |
+| `tray usb` | Open Power to check USB carrier and battery telemetry where supported. |
+| `tray notifications` | Cycle through windows with a pending edit or error, including on another workspace. |
+| `tray awake` | Toggle a ten-minute idle dimmer. Input restores the image and the first event is delivered. This only changes pixel brightness. |
+| `tray access` | Open Doctor to see user and group IDs, privileges, service filtering, document access, clock and swap. |
+
+The default is awake with graphs off. Preferences for the strip last until exit. Visible sensors update once a minute, or every two seconds with graphs on. The tray suspends sampling when hidden or dimmed. The first rate needs two samples. A dash means the reading is unavailable.
+
+### Reading Activity and Tasks
+
+Open Activity with the temperature mark. **Overview** charts up to 32 samples. CPU counts idle and I/O wait as idle. USB adds receive and transmit rates on `usb0` and scales to the largest visible sample. Live updates use a two-second wait between events. Pause freezes the view. Refresh takes one reading. Minimizing, rolling up or changing workspace suspends updates.
+
+**Memory** shows the kernel estimate of what new applications can use, including reclaimable pages. The meter uses total minus available. Completely free memory excludes pages in use as cache. The rows overlap. See [Linux memory accounting](https://docs.kernel.org/filesystems/proc.html). The time is a display estimate on boards using `RBD_USB_UTC`.
+
+**Processes** opens Tasks, a separate read-only snapshot. Click a numeric header to sort, click again to reverse, type to filter by process name, Esc to clear and use Previous or Next to scroll. RSS counts shared pages in each process. Anon is the anonymous resident portion. The snapshot keeps up to 127 processes with the largest RSS, shows the read count and reports skipped reads. Names use at most 15 printable bytes. Refresh to resample. The Activity menu item returns to the charts.
+
 ### Local commands
 
 Use the root-only FIFO from the same directory. Each line contains at most 96 printable ASCII bytes. `tree` reports the focused window's instance, frame, control names and screen-space bounds in `session.log`. This interface has a single trusted operator. It provides no remote grants or independent multi-user permissions.
@@ -103,6 +126,9 @@ For a line like `window 4 4.2`, send `click 4.2 7` to activate the named button.
 | `deskbar`, `palette`, `alttab` | Fold the bar, open app search or switch between visible windows. F1 searches all clients. Use letters, arrows, Enter, 1 through 9 or Esc |
 | `workspace 2`, `send 2` | Switch to desk 2 or move the focused window there. Alt+1 through 4 switches, Shift+Alt+1 through 4 sends. Drag a title tab onto a workspace preview to send it |
 | `day 25`, `refresh` | In Calendar, select a date in the displayed month or return to today. Click the Deskbar date for Calendar or its time for Clock |
+| `overview`, `memory`, `pause`, `resume`, `refresh` | Select and control Activity readings |
+| `text Term`, `key esc`, `sort 1` | In Tasks, type a filter, clear it or sort by RSS. Columns 0 through 3 are PID, RSS, Anon and Threads. |
+| `text 12.5+7.25`, `key enter`, `key up` | DeskCalc computes an exact result and recalls the previous expression |
 | `move left`, `move right`, `move up`, `move down`, `rollup`, `min` | Move, roll the tab or minimize |
 | `max`, `restore`, `snap l`, `snap r`, `resize DX DY` | Resize with ordered buffer handoff. Snap requires sufficient space for the minimum width |
 | `pointer X Y`, `down`, `up`, `cancel` | Absolute pointer and button commands. Drag a tab or border and release to apply. A tab click rolls up. The left and right tab squares close and maximize |
@@ -116,7 +142,7 @@ For a line like `window 4 4.2`, send `click 4.2 7` to activate the named button.
 
 Tracker requests at most 64 eligible entries per batch. It skips dotfiles and flags omitted names outside the printable ASCII range or longer than 61 bytes. It sorts within a batch. The plus sign indicates more entries. A new request rescans the directory, so concurrent changes can repeat or skip rows. Tracker offers read-only selection.
 
-Use open followed by any name from Deskbar. See [the application inventory](../PORT.md#application-inventory). Local keyboard shortcuts include F1, F2 to fold, Alt+Tab, Alt+F4, Alt+Left or Right for snap, Alt+Up for maximize, Alt+Down for minimize and Ctrl+S for save. Ctrl+Z toggles the last edit. The evdev reader watches event0 through event15 for keyboards and relative mice. Touch input and independent seats are outside this test.
+Use open followed by any name from Deskbar. See [the application inventory](../PORT.md#application-inventory). Local keyboard shortcuts include F1, F2 to fold, F3 for the tray, Alt+Tab, Alt+F4, Alt+Left or Right for snap, Alt+Up for maximize, Alt+Down for minimize and Ctrl+S for save. Ctrl+Z toggles the last edit. The evdev reader watches event0 through event15 for keyboards and relative mice. Touch input and independent seats are outside this test.
 
 The input reader and display loop are separate. Queue overflow ends the session. The display owner keeps the last completed client image, enforces a five-second startup deadline and waits at most two seconds for a flip event. A stalled app after startup remains visible until recovery or explicit stop. The two-page scanout path updates both generations of damage. Changes while a flip is pending coalesce into a full refresh.
 

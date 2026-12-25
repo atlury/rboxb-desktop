@@ -1,5 +1,5 @@
-Source SHA-256 c036398610dd28df298c5abdb1929e21f61f1d45f0a2071ff90904e12b07def1
-Linux x86_64 combined file size for nine Blood executables = 1,013,128 bytes
+Source SHA-256 9b818850cc38a29639ea6455ad434ffc1f5aecb3ce844bbaa2737ab89ff6ddda
+Linux x86_64 combined file size for nine Blood executables = 1,014,664 bytes
 
 === Linux Kernel ===
 Linux 6.8.0-117-generic #117-Ubuntu SMP PREEMPT_DYNAMIC Tue May  5 19:26:24 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
@@ -12,8 +12,8 @@ Linux kernel seccomp BPF verified: allow=OK(exit 0), forbidden getpid=SIGSYS(31)
 === Build & Verify All 9 Pure Blood Linux x86_64 ELFs ===
 BUILT rbd-core (55608B)
 BUILT rbd-render (105800B)
-BUILT olo-screen (151048B)
-BUILT rbd-desk (289096B)
+BUILT olo-screen (150984B)
+BUILT rbd-desk (290696B)
 BUILT rbd-auth (75104B)
 BUILT rbd-share (81440B)
 BUILT rbd-pqc (55416B)
@@ -50,8 +50,8 @@ rbd-daemon-live clients=2 epoll_mux=ok memfd_sealed=ok hijack_denied=ok waiter_w
 MP 3-PROC DESKTOP OK: rbd-mp-daemon procs=3 epoll_mux=ok peercred=ok fb_crc=ok memfd_sealed=ok mfd_eperm=ok reorder_diff=ok taint_json=ok mlkem768=ok rbp2_v2=ok mldsa65=ok checks=6/6 half_open=ok named_click=Save frame_epoch=2 | rbd-mp-client fb=32x16 sealed=ok eperm=ok reorder=ok clicked=Save committed=2 | rbd-mp-agent rbp2_v2=ok taint_json=ok mlkem768=ok mldsa65=ok checks=6/6
 === Dynamic SCM_RIGHTS Double-Buffer Bridge into Pure Blood 3-Proc Desktop ===
 rbd-mp-client fb=32x16 sealed=ok eperm=ok reorder=ok clicked=Save committed=2
-rbd-mp-daemon procs=3 epoll_mux=ok peercred=ok fb_crc=ok memfd_sealed=ok mfd_eperm=ok reorder_diff=ok taint_json=ok mlkem768=ok rbp2_v2=ok mldsa65=ok checks=6/6 half_open=ok named_click=Save frame_epoch=2
 rbd-mp-agent rbp2_v2=ok taint_json=ok mlkem768=ok mldsa65=ok checks=6/6
+rbd-mp-daemon procs=3 epoll_mux=ok peercred=ok fb_crc=ok memfd_sealed=ok mfd_eperm=ok reorder_diff=ok taint_json=ok mlkem768=ok rbp2_v2=ok mldsa65=ok checks=6/6 half_open=ok named_click=Save frame_epoch=2
 MP SCM_RIGHTS BRIDGE OK: dyn_3fd=ok dblbuf_tear_free=ok evfd_release=ok blood_3proc=ok
 === WM + REPL + RBP2 v2 Adversarial Fuzzing (Linux x86_64) ===
 WM + REPL FUZZ OK: ptr_routing=ok adv=11/11 prop_steps=400/400 anchor_inv=ok olo_sync=ok rbp2_wire_fuzz=4/4
@@ -67,7 +67,7 @@ BIT-IDENTICAL agent-screen-1      18055B sha256:bf922e66afa5adcf (macOS arm64 ==
 BIT-IDENTICAL desk-suite          19943B sha256:aa6856625da6a009 (macOS arm64 == Linux x86_64)
 === Four-thread clock and input fixture (timerfd and simulated window stall) ===
 KMS transport OK (32 ordered keys, partial frame timeout, lost device events cancel input)
-BEOS_RT LIVE OK: during_stall commits=26 timer_reads=16 inputs=26 total_periods=16 late=0 received=32/32 policy=0
+BEOS_RT LIVE OK: during_stall commits=27 timer_reads=16 inputs=26 total_periods=16 late=0 received=32/32 policy=0
 === Pillar 2: Live Sandbox Enforcement (RO seccomp + RLIMIT + timerfd deadline + SO_PEERCRED) ===
 SANDBOX LIVE OK: ro_openat_allow=ok wr_openat_sigsys=31 rlimit=ok timerfd_deadline=pidfd openat2=beneath_blocked landlock_abi=4 landlock_enforced=eacces_ok peercred_uid=0
 === Native C ABI fixture (sealed memfd + SCM_RIGHTS + named click, zero Wayland/X11) ===
@@ -76,7 +76,7 @@ scene two clients, stopped peer, revoked and stale actions, resume OK
 === Pillar 5: Live USB Sysfs Deny-by-Default Policy Probe ===
 USB POLICY PROBE OK: approved_kbd=allow mass_storage=deny bad_hid=deny
 === Pillar 6: Live SIMD Throughput Benchmark (Scalar vs SWAR64 vs AVX2) ===
-PERF SIMD OK: scalar=441Mpx/s swar64=444Mpx/s(exact) avx2=527Mpx/s(exact) avx2_nt=539Mpx/s(exact)
+PERF SIMD OK: scalar=471Mpx/s swar64=443Mpx/s(exact) avx2=550Mpx/s(exact) avx2_nt=548Mpx/s(exact)
 === ALL LINUX VM CHECKS PASSED ===
 
 === Prior QEMU check with platform/build-qemu-kms.sh, retained from 865c502 ===
