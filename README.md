@@ -24,6 +24,8 @@ Open **Activity** for live CPU, USB and memory history. Choose **Memory** to see
 
 Terminal runs five standalone ARM64 [rboxb](https://github.com/atlury/rboxb) tools. Click a command or press Up to recall it. The target is an all-Blood desktop. The session still links Linux C adapters, libc, libdrm and ALSA. The VM demo, gallery, toolkit tests and private agent screens run separately.
 
+The optional [VC4 game window](platform/VC4.md) supports focused keyboard and relative mouse input. Click inside the window or press F12 to capture, and press F12 to release. Trusted Pi sessions can use a zero-copy hardware overlay. The standard USB launcher remains unchanged.
+
 ## Try the desktop
 
 After building with the toolchain below, try a window transition, inspect a private screen or run the dual-output VM check.

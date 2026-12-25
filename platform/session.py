@@ -24,7 +24,7 @@ def package(folder):
     code=["namespace rbd",f"const APPS: u8={len(apps)}"]
     code.extend(f"const PANEL_{k}: u8={i}" for i,(k,_) in enumerate(apps,1))
     code.append(f"const PANEL_GAME: u8={len(apps)+1}")
-    code.append('fn panel_name(id:u8) -> [u8] {\n    if id==PANEL_GAME { return b"Vulkan" }')
+    code.append('fn panel_name(id:u8) -> [u8] {\n    if id==PANEL_GAME { return b"Vulkan   F12 capture / release" }')
     code.extend(f'    if id==PANEL_{k} {{ return b"{n}" }}' for k,n in apps)
     (folder/"apps.blood").write_text("\n".join(code)+'\n    b""\n}\n')
     build.package(folder, "rbd-session", '", "'.join("rbd_"+name for name in ABI))

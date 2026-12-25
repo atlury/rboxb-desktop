@@ -37,6 +37,15 @@ static uint64_t flips;
 static struct page *scanning,*submitted;
 static uintptr_t cookie;
 static int game_fd=-1;
+static unsigned capture_id;
+static int direct;
+static struct {
+    uint32_t plane,fb,next,fb_id;
+    struct { uint32_t handle,fb; } images[4];
+    int changing;
+    RbdClientWin *ack;
+    uint64_t count;
+} scan;
 static int64_t until;
 static int64_t millis(void);
 
@@ -108,6 +117,19 @@ static void discover(void) {
             drmModeFreePlane(p);
         }
     }
+    // Only the explicit, trusted direct session can accept a DMA-BUF.
+    if (direct) for (unsigned i=0;i<list->count_planes && !scan.plane;i++) {
+        drmModePlane *p=drmModeGetPlane(card,list->planes[i]);
+        if (!p) continue;
+        uint64_t type;
+        property(p->plane_id,DRM_MODE_OBJECT_PLANE,"type",&type);
+        int supported=0;
+        for (unsigned j=0;j<p->count_formats;j++) supported|=p->formats[j]==DRM_FORMAT_XRGB8888;
+        if (!p->fb_id && type==DRM_PLANE_TYPE_OVERLAY && supported)
+            for (int j=0;j<r->count_crtcs && j<32;j++)
+                if (crtc==r->crtcs[j] && (p->possible_crtcs&(1U<<j))) scan.plane=p->plane_id;
+        drmModeFreePlane(p);
+    }
     drmModeFreePlaneResources(list);
     drmModeFreeResources(r);
     if (!connector || !plane) { errno=ENODEV; fail("HDMI primary plane"); }
@@ -134,9 +156,28 @@ static void add(drmModeAtomicReq *req,uint32_t obj,uint32_t type,const char *nam
     if (drmModeAtomicAddProperty(req,obj,id,value)<0) fail(name);
 }
 
+static void discard_images(void) {
+    for (unsigned i=0;i<4;i++) if (scan.images[i].fb) {
+        drmModeRmFB(card,scan.images[i].fb);
+        drmCloseBufferHandle(card,scan.images[i].handle);
+        scan.images[i].fb=0;
+    }
+}
+
 static int complete_page(uintptr_t token) {
-    if (!submitted || submitted==scanning || !token || token!=cookie) return -1;
-    scanning=submitted;
+    if ((!submitted && !scan.changing) || (submitted && submitted==scanning) ||
+        !token || token!=cookie) return -1;
+    if (submitted) scanning=submitted;
+    if (scan.changing) {
+        if (!scan.next) discard_images();
+        scan.fb=scan.next;
+        scan.changing=0;
+        if (scan.fb) scan.count++;
+        // This acknowledges retirement of the PREVIOUS image. The VC4
+        // swapchain keeps the new image reserved across callback return.
+        if (scan.ack && rbd_offer_release(scan.ack)) shutdown(scan.ack->sock,SHUT_RDWR);
+        scan.ack=NULL;
+    }
     submitted=NULL;
     until=0;
     flips++;
@@ -166,6 +207,27 @@ int rbd_cursor(int x,int y) {
 static uint32_t output_rgb(uint32_t rgb) {
     return dimmed?(rgb&0xfcfcfc)>>2:rgb;
 }
+static void set_overlay(drmModeAtomicReq *req,uint32_t fb,int x,int y) {
+    uint32_t p=scan.plane,t=DRM_MODE_OBJECT_PLANE;
+    if (!scan.fb_id) scan.fb_id=property(p,t,"FB_ID",NULL);
+    if (drmModeAtomicAddProperty(req,p,scan.fb_id,fb)<0) fail("overlay framebuffer");
+    if (fb && scan.fb) return;
+    add(req,p,t,"CRTC_ID",fb?crtc:0);
+    if (!fb) return;
+    add(req,p,t,"SRC_X",0); add(req,p,t,"SRC_Y",0);
+    add(req,p,t,"SRC_W",640<<16); add(req,p,t,"SRC_H",480<<16);
+    add(req,p,t,"CRTC_X",x); add(req,p,t,"CRTC_Y",y);
+    add(req,p,t,"CRTC_W",640); add(req,p,t,"CRTC_H",480);
+}
+
+static int submit(drmModeAtomicReq *req,unsigned flags) {
+    if (until || cookie==UINTPTR_MAX) return -1;
+    if (drmModeAtomicCommit(card,req,flags|DRM_MODE_ATOMIC_NONBLOCK|DRM_MODE_PAGE_FLIP_EVENT,(void *)++cookie))
+        return -1;
+    until=millis()+2000;
+    return 0;
+}
+
 static void present(const uint8_t *rgba, struct area d) {
     // Each back buffer is two commits old. Restore both generations of damage.
     static struct area last;
@@ -182,7 +244,7 @@ static void present(const uint8_t *rgba, struct area d) {
             ((uint32_t *)row)[x/4]=output_rgb(rgb);
         }
     }
-    if (pointer_on) for (unsigned j=0;j<16 && py+j<H;j++) {
+    if (pointer_on && !capture_id) for (unsigned j=0;j<16 && py+j<H;j++) {
         uint32_t *row=(uint32_t *)(p->data+(size_t)(py+j)*p->pitch);
         for (unsigned i=0;i<=j/2 && px+i<W;i++)
             row[px+i]=(!i || i==j/2 || j==15)?0x151515:0xffffff;
@@ -208,13 +270,14 @@ static void present(const uint8_t *rgba, struct area d) {
         if (drmModeAtomicCommit(card,req,flags|DRM_MODE_ATOMIC_TEST_ONLY,NULL)) fail("test modeset");
         printf("validated native %ux%u @ %u\n",W,H,mode.vrefresh);
     }
-    if (!++cookie) ++cookie;
+    if (scan.fb && !capture_id) {
+        set_overlay(req,0,0,0);
+        scan.changing=1; scan.next=0;
+    }
     submitted=p;
-    if (drmModeAtomicCommit(card,req,flags|DRM_MODE_ATOMIC_NONBLOCK|DRM_MODE_PAGE_FLIP_EVENT,(void *)cookie))
-        fail("commit");
+    if (submit(req,flags)) fail("commit");
     drmModeAtomicFree(req);
     if (blob) drmModeDestroyPropertyBlob(card,blob);
-    until=millis()+2000;
 }
 
 // Subscribe before checking carrier so disconnect cannot race the initial sample.
@@ -287,6 +350,8 @@ int rbd_capture(const unsigned char *rgb,size_t n) {
 int rbd_start(int action) {
     if (prctl(PR_SET_DUMPABLE,0) || prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)) return -1;
     setvbuf(stdout,NULL,_IONBF,0);
+    direct=action==5;
+    if (direct) action=3;
     if (action==3 || action==4) {
         int kind=0;
         struct sockaddr_storage addr;
@@ -385,6 +450,11 @@ static void event_notice(unsigned id,unsigned kind) {
 int rbd_stop(unsigned id) {
     if (id<APP_TRACKER || id>CLIENTS || !clients[id].front) return -1;
     struct client *c=clients+id;
+    if (id==APP_END && c->pidfd<0) {
+        capture_id=0; rbd_grab(0);
+        scan.ack=NULL;
+        if (direct) printf("direct frames=%llu\n",(unsigned long long)scan.count);
+    }
     if (c->pidfd>=0) {
         syscall(SYS_pidfd_send_signal,c->pidfd,SIGKILL,NULL,0);
         close(c->pidfd);
@@ -463,7 +533,7 @@ static int inherit_fd(int from,int to) {
 
 int rbd_launch(unsigned id,unsigned w,unsigned h) {
     if (id<APP_TRACKER || id>CLIENTS || clients[id].front || !fits(w,h)) return -1;
-    // A game is an already running peer. No path, driver or GPU fd enters the server.
+    // A game is an already running peer. Only --game-direct permits PRIME imports.
     if (id==APP_END && game_fd>=0) {
         int sock=game_fd;
         game_fd=-1;
@@ -629,6 +699,106 @@ int rbd_input(unsigned id,const uint8_t *data,size_t n) {
     return 0;
 }
 
+static int seat_event(RbdGameEvent e) {
+    struct client *c=clients+APP_END;
+    if (!c->front || c->pidfd>=0) return -1;
+    RbdClientWin *w=&c->panel.win;
+    struct { RbdWireHdr h; RbdGameEvent e; } packet={
+        {RBD_PROTO_MAGIC,RBD_OP_SEAT,APP_END,w->epoch,sizeof e},e};
+    if (TEMP_FAILURE_RETRY(send(w->sock,&packet,sizeof packet,MSG_NOSIGNAL|MSG_DONTWAIT))==sizeof packet) return 0;
+    shutdown(w->sock,SHUT_RDWR); // a stuck game cannot retain a pressed key
+    return -1;
+}
+
+int rbd_game(int enable) {
+    static unsigned serial;
+    capture_id=0;
+    rbd_grab(0);
+    int mode=enable?(scan.plane && direct?RBD_DIRECT:RBD_GRAB):RBD_FREE;
+    if ((enable && serial==UINT32_MAX) || seat_event((RbdGameEvent){RBD_FOCUS,mode,0})) return -1;
+    if (enable) { capture_id=++serial; rbd_grab(capture_id); }
+    return 0;
+}
+
+// The kernel validates the PRIME import. Never map peer memory here.
+static uint32_t import_frame(int fd,unsigned pitch) {
+    uint32_t h[4]={0},strides[4]={pitch},off[4]={0},fb=0;
+    off_t bytes=lseek(fd,0,SEEK_END);
+    if (pitch!=640*4 || bytes<(off_t)pitch*480 || bytes>4*1024*1024 ||
+        drmPrimeFDToHandle(card,fd,h)) return 0;
+    // PRIME imports of the same object on one DRM file return one handle.
+    // Retain at most a single four-image swapchain until its disable flip.
+    for (unsigned i=0;i<4;i++) {
+        if (!scan.images[i].fb) {
+            if (drmModeAddFB2(card,640,480,DRM_FORMAT_XRGB8888,h,strides,off,&fb,0)) break;
+            scan.images[i].handle=h[0]; scan.images[i].fb=fb;
+            return fb;
+        }
+        if (scan.images[i].handle==h[0]) return scan.images[i].fb;
+    }
+    drmCloseBufferHandle(card,h[0]);
+    return 0;
+}
+
+static int scan_request(struct client *c) {
+    RbdClientWin *w=&c->panel.win;
+    RbdWireHdr h;
+    struct iovec io={&h,sizeof h};
+    union { struct cmsghdr align; char buf[CMSG_SPACE(sizeof(int))]; } ctrl;
+    struct msghdr m={.msg_iov=&io,.msg_iovlen=1,.msg_control=ctrl.buf,.msg_controllen=sizeof ctrl.buf};
+    ssize_t n=TEMP_FAILURE_RETRY(recvmsg(w->sock,&m,MSG_CMSG_CLOEXEC|MSG_DONTWAIT|MSG_TRUNC));
+    if (n<0) return -1;
+    int fd=-1,bad=m.msg_flags&(MSG_TRUNC|MSG_CTRUNC);
+    for (struct cmsghdr *a=CMSG_FIRSTHDR(&m);a;a=CMSG_NXTHDR(&m,a)) {
+        if (a->cmsg_level!=SOL_SOCKET || a->cmsg_type!=SCM_RIGHTS ||
+            a->cmsg_len<CMSG_LEN(sizeof(int))) { bad=1; continue; }
+        for (size_t j=0;j+sizeof(int)<=a->cmsg_len-CMSG_LEN(0);j+=sizeof(int)) {
+            int f;
+            memcpy(&f,CMSG_DATA(a)+j,sizeof f);
+            if (fd<0) fd=f; else { close(f); bad=1; }
+        }
+    }
+    if (bad || n!=sizeof h || h.magic!=RBD_PROTO_MAGIC || h.win_id!=APP_END ||
+        h.op!=RBD_OP_SCAN || !h.epoch || h.epoch!=w->epoch+1 || !!h.len!=(fd>=0) ||
+        !scan.plane || until || !scanning || c->panel.staged || c->panel.awaiting) {
+        if (fd>=0) close(fd);
+        return -1;
+    }
+    uint32_t fb=fd>=0 && capture_id && direct?import_frame(fd,h.len):0;
+    if (fd>=0) close(fd);
+    w->epoch=h.epoch;
+    c->deadline=0;
+    if (fb && fb==scan.fb) return -1;
+    if (fb) {
+        drmModeAtomicReq *req=drmModeAtomicAlloc();
+        if (req) {
+            set_overlay(req,fb,c->x,c->y);
+            int ok=(scan.fb || !drmModeAtomicCommit(card,req,DRM_MODE_ATOMIC_TEST_ONLY,NULL)) && !submit(req,0);
+            drmModeAtomicFree(req);
+            if (ok) {
+                scan.next=fb; scan.changing=1; scan.ack=w;
+                return 0;
+            }
+        }
+        if (!scan.fb) discard_images();
+    }
+    if (h.len && direct && capture_id) {
+        direct=0;
+        if (seat_event((RbdGameEvent){RBD_FOCUS,RBD_GRAB,0})) return -1;
+        puts("VC4 using copied frames");
+    }
+    if (!scan.fb) return rbd_offer_release(w);
+    // Retire and downgrade both require a real disable flip before reuse.
+    drmModeAtomicReq *req=drmModeAtomicAlloc();
+    if (!req) return -1;
+    set_overlay(req,0,0,0);
+    int rc=submit(req,0);
+    drmModeAtomicFree(req);
+    if (rc) return -1;
+    scan.next=0; scan.changing=1; scan.ack=w;
+    return 0;
+}
+
 #include "metrics.h"
 
 int rbd_alerts(void) {
@@ -751,6 +921,16 @@ int rbd_next(uint8_t *data,size_t cap) {
                     continue;
                 }
             }
+            if (i==APP_END && c->pidfd<0 && scan.plane && !c->panel.awaiting) {
+                RbdWireHdr h;
+                if (TEMP_FAILURE_RETRY(recv(w->sock,&h,sizeof h,MSG_PEEK|MSG_TRUNC|MSG_DONTWAIT))==sizeof h &&
+                    h.op==RBD_OP_SCAN) {
+                    if (scan_request(c)) return LOST+i;
+                    cursor=i; after_client=1;
+                    break;
+                }
+                if (scan.fb) return LOST+i;
+            }
             int step=rbd_receive(&c->panel,c->front,w->width*4,w->size);
             if (step<0) return LOST+i;
             if (step) {
@@ -769,6 +949,13 @@ input:
             if (dim_due || dimmed) dim_due=millis()+DIM_DELAY;
             if (dimmed) { dimmed=0; return 206; }
             ssize_t n=TEMP_FAILURE_RETRY(recv(queue[0],data,cap,MSG_TRUNC));
+            if (n>0 && !data[0]) {
+                struct { unsigned marker,generation; RbdGameEvent e; } ev;
+                if (n!=sizeof ev) return -1;
+                memcpy(&ev,data,sizeof ev);
+                if (capture_id && ev.generation==capture_id && seat_event(ev.e)) return LOST+APP_END;
+                continue;
+            }
             request=n>5 && n<=LINE && !memcmp(data,"drag ",5)?observed:0;
             observed=0;
             // Collapse adjacent positions only. Never consume the following button or key.

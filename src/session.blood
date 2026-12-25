@@ -11,6 +11,7 @@ extern service SessionIO {
     fn hit(id: u32,x: i32,y: i32) -> i32 = "rbd_hit"
     fn under(mut pixels:[u8],x:i32,y:i32,w:i32,h:i32,moving:i32) -> i32 = "rbd_under"
     fn ticket(id:u32,token:[u8]) -> i32 = "rbd_ticket"
+    fn game(enable: i32) -> i32 = "rbd_game"
     fn cursor(x: i32,y: i32) -> i32 = "rbd_cursor"
     fn start(mode: i32) -> i32 = "rbd_start"
     fn next(mut data: [u8]) -> i32 = "rbd_next"
@@ -156,6 +157,7 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
     let tray=Tray { watch:1 }
     shelf_rows(mut shelf,m)
     let mouse=Seat { x:w/2,y:h/2 }
+    let captured=false
     let packet: [u8; 96]=[0u8;96]
     if !session_paint(mut fb,bg.pixels.view_of(),m,shelf,tray,0,mouse,work) { return 1 }
     loop {
@@ -194,6 +196,7 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
             continue
         }
         if n==206 {
+            if captured { let _=SessionIO.game(0); captured=false }
             tray.meter=Meter {}
         } else if n>=101 && n<=100+m.count.to_i32() {
             changed=(n-100).to_u8()
@@ -217,12 +220,26 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
             if changed!=0 && (win.rolled || !on_desk(m,win)) { continue }
         } else if n>=151 && n<=150+m.count.to_i32() {
             let id=(n-150).to_u32()
+            if id==PANEL_GAME { captured=false }
             if mouse.target==id { mouse.target=0 }
             let _=SessionIO.stop(id)
             wm_close(mut m.wins[id.to_u64()-1])
         } else if n>0 && n<=96 {
             let line=packet[..n.to_u64()]
             if std.bytes.eq(line,b"return") { return 0 }
+            let toggle=std.bytes.eq(line,b"game")
+            if captured {
+                let _=SessionIO.game(0)
+                captured=false
+                if !session_paint(mut fb,bg.pixels.view_of(),m,shelf,tray,0,mouse,work) { return 1 }
+                if toggle { continue }
+            } else if toggle {
+                if panel_focus(m)==PANEL_GAME && !shelf.search && !mouse.held && !m.wins[APPS.to_u64()].rolled {
+                    captured=SessionIO.game(1)==0
+                    if !session_paint(mut fb,bg.pixels.view_of(),m,shelf,tray,0,mouse,work) { return 1 }
+                }
+                continue
+            }
             if std.bytes.eq(line,b"mouse tree") { mouse_tree(mouse,m,work); continue }
             if line.len>5 && std.bytes.eq(line[..5],b"drag ") {
                 if mouse.held || shelf.search || !named_drag(mut m,line[5..],work) {
@@ -394,6 +411,9 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                     else if !mouse.moved && dx==0 && dy==0 { wm_toggle_rollup(mut m.wins[i]) }
                     else if !old.rolled && (dx!=0 || dy!=0) { wm_drag_by(mut m.wins[i],dx,dy,work) }
                 } else if mouse.zone!=tab_zone(old,mouse.x,mouse.y) { continue }
+                else if target==PANEL_GAME && mouse.zone==HIT_CLIENT && !mouse.moved && !shelf.search {
+                    captured=SessionIO.game(1)==0
+                }
                 else if mouse.zone==HIT_CLOSE { let _=SessionIO.input(target.to_u32(),b"close") }
                 else if mouse.zone==HIT_ZOOM { wm_toggle_maximize(mut m.wins[i],work) }
                 else { continue }
@@ -581,7 +601,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.os.Libc, std.sys.Fs } {
     if std.bytes.eq(mode,b"--panel") { return provide { PanelIO } { run_panel() } }
     let action: i32=if std.bytes.eq(mode,b"--probe") { 0 } else if std.bytes.eq(mode,b"--trial") { 1 }
         else if std.bytes.eq(mode,b"--headless") { 2 }
-        else if std.bytes.eq(mode,b"--game-trial") { 3 } else if std.bytes.eq(mode,b"--game-headless") { 4 } else { -1 }
+        else if std.bytes.eq(mode,b"--game-trial") { 3 } else if std.bytes.eq(mode,b"--game-headless") { 4 }
+        else if std.bytes.eq(mode,b"--game-direct") { 5 } else { -1 }
     if action<0 { return 2 }
     provide { SessionIO } { run_session(action) }
 }

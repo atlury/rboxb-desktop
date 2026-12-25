@@ -15,9 +15,14 @@ extern "C" {
 #define RBD_OP_COMMIT   3U
 #define RBD_OP_CLICK    4U
 #define RBD_OP_ACK      5U
+#define RBD_OP_SCAN     9U  // trusted VC4 peer, len is pitch or zero to retire
+#define RBD_OP_SEAT    10U  // directed input, never accepted from a renderer
+typedef struct { uint16_t type,code; int32_t value; } RbdGameEvent;
+enum { RBD_FOCUS=0, RBD_FREE=0, RBD_GRAB=1, RBD_DIRECT=2 };
+
 #define RBD_OP_RESIZE   8U // ordered resize followed by a new buffer offer
 #define RBD_OP_INPUT    7U // Private, ordered application input
-#define RBD_OP_RELEASE  6U // Explicit buffer-release fence notification (no tearing!)
+#define RBD_OP_RELEASE  6U // Buffer-release notification for an accepted epoch
 
 #define RBD_ROLE_WINDOW 0U
 #define RBD_ROLE_BUTTON 1U

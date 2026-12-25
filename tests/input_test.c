@@ -46,6 +46,28 @@ int main(void) {
         assert(recv(f[1],buf,sizeof buf,MSG_DONTWAIT)==(ssize_t)strlen(want[i]));
         assert(!strcmp(buf,want[i]));
     }
+    rbd_grab(17);
+    EVENT(EV_KEY,KEY_W,1);
+    EVENT(EV_REL,REL_X,2500);
+    EVENT(EV_REL,REL_Y,-1600);
+    EVENT(EV_REL,REL_WHEEL,-2);
+    EVENT(EV_SYN,SYN_REPORT,0);
+    EVENT(EV_KEY,BTN_RIGHT,1);
+    EVENT(EV_KEY,BTN_RIGHT,0);
+    EVENT(EV_KEY,KEY_F12,1);
+    const RbdGameEvent raw[]={{EV_KEY,KEY_W,1},{EV_REL,REL_X,2500},{EV_REL,REL_Y,-1600},
+        {EV_REL,REL_WHEEL,-2},{EV_KEY,BTN_RIGHT,1},{EV_KEY,BTN_RIGHT,0}};
+    for (unsigned i=0;i<sizeof raw/sizeof *raw;i++) {
+        struct { unsigned marker,generation; RbdGameEvent e; } packet;
+        assert(recv(f[1],&packet,sizeof packet,MSG_TRUNC|MSG_DONTWAIT)==sizeof packet);
+        assert(!packet.marker && packet.generation==17 && !memcmp(&packet.e,raw+i,sizeof packet.e));
+    }
+    char cmd[8];
+    assert(recv(f[1],cmd,sizeof cmd,MSG_DONTWAIT)==4 && !memcmp(cmd,"game",4));
+    rbd_grab(0);
+    EVENT(EV_KEY,KEY_W,2);
+    EVENT(EV_KEY,KEY_W,0);
+    assert(recv(f[1],cmd,sizeof cmd,MSG_DONTWAIT)<0 && errno==EAGAIN);
     int stream[2];
     assert(!pipe(stream) && dup2(stream[0],0)==0);
     assert(write(stream[1],"tree\n",5)==5);

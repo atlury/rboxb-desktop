@@ -35,6 +35,8 @@ int rbd_note(int save,void *buf,size_t cap,size_t n);
 int rbd_extract(const void *bytes,size_t n);
 int rbd_frame(void *bytes,size_t n);
 int rbd_fetch(const char *cmd,size_t n,void *out,size_t cap);
+int rbd_game(int enable);
+void rbd_grab(unsigned generation);
 void rbd_keymap(int swap);
 void rbd_seat(int fd,int enable,int w,int h);
 void *rbd_read_input(void *unused);

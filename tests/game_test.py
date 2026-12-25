@@ -28,6 +28,14 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert os.pwrite(fds[slot],bytes([epoch])*size,0)==size
                 client.sendall(wire.pack(magic,3,game,epoch,slot))
                 assert release.recv(16)==struct.pack('<Q',(epoch<<32)|1)
+            def focus(command,mode):
+                proc.stdin.write(command+b'\n')
+                proc.stdin.flush()
+                assert client.recv(128)==wire.pack(magic,10,game,9,8)+struct.pack("<HHi",0,mode,0)
+            focus(b'game',1)
+            focus(b'game',0)
+            focus(b'pointer 350 350\ndown\nup',1)
+            focus(b'cancel',0)
             # A replay must disconnect just this client. No release is owed.
             client.sendall(wire.pack(magic,3,game,9,1))
             assert release.recv(16)==b''
@@ -42,4 +50,4 @@ with tempfile.TemporaryDirectory() as tmp:
         client.close()
         for fd in fds:
             os.close(fd)
-print("Game attach, slot alternation, release epochs, desktop damage and isolated replay refusal OK")
+print("Game capture, release, click, cancel, slot alternation, release epochs, desktop damage and isolated replay refusal OK")

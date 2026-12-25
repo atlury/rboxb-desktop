@@ -1,3 +1,60 @@
+Pi Zero 2 W | VC4 presentation and input, 2026-12-25
+Blood dev 3118b9b4. See platform/VC4.md for integration and trust assumptions.
+This section updates the earlier copied-window results below.
+
+Physical HDMI, 1920 x 1080 XB24 at 60 Hz, local ioquake3, 640 x 480 BGRA
+  Path                              Steady game flips/s     p95 interval
+  Earlier composited window                       55.97         33.331 ms
+  Direct overlay, waiting after every present     48.98         33.335 ms
+  Direct overlay, four guarded images             60.00         16.670 ms
+
+  The instrumented four-image run had 663 game flips, 671 display submissions
+  and 671 matching callbacks. After the first 120 game updates, all 542
+  intervals were one refresh. Including loading the rate was 43.41/s. The
+  compositor held one commit in flight and never CPU-mapped a game DMA-BUF.
+  Linux KMS programmed a separate overlay above the ordinary desktop pages.
+  This measures flip callbacks on this hardware. No optical measurement or
+  unconditional guarantee of tear-free output is implied.
+
+Startup investigation
+  The first game scene showed a repeatable delay. With caching disabled the
+  first heavy frame took 719 ms even on the standalone headless engine.
+  In a headless desktop pair that frame took 738 ms on an empty private
+  pipeline cache and 59 ms when warm. A separate timed pair measured 132
+  vkCmdDrawIndexed calls in each first heavy frame, 709895 vs 42472 us in
+  those calls. Queue submission and fence waits each took under 0.1 ms in
+  that frame. The experimental cache held 80 files, about 984 KiB.
+  The final warm physical run using the release desktop took 58 ms on frame
+  19, initialized the level in 2.44 s and accepted all 663 direct frames.
+  A warm cache still has first-use cost. The measurements include one map
+  and hardware configuration. The trial changed no installed cache settings.
+
+Input and isolation
+  A physical display trial with a temporary Linux uinput device exercised
+  F12, W, Space, both mouse buttons, signed relative X/Y and the wheel.
+  Initially the test device was readable by the game as well as the desktop.
+  The engine saw a click outside capture. The isolated rerun kept the device
+  root:input, gave only the desktop the input group, and checked that the
+  game had no readable event devices. Its own Key_IsDown state confirmed
+  that the held right button cleared on release and the click to recapture
+  did not reach the engine. This run contained 613 direct frames and used
+  the normal path between captures. Focus transitions can still cause a
+  visible pause. The temporary device and module were removed.
+
+Release checks
+  The final ARM64 session is 547192 bytes. SHA-256
+  74ade3f7adf75d6c4a3ad589509850f0b7dbb8db6c424ccd58be607a290a9ae2
+  The overlay timing build preceded the final import size and API guards.
+  Physical input and warm-start checks used the release desktop. The GPU
+  recovery counter remained zero. The previous USB desktop was restored.
+  Linux ARM64 and x86-64 passed the 27-app suite and the game capture,
+  cancellation, slot and epoch checks. All seven Linux CTest fixtures passed.
+  Nine Lean files passed and 124 faulty builds were rejected. Scanout.lean
+  proves held-image stability in an abstract model with trusted participants.
+
+Earlier measurements
+--------------------
+
 Pi Zero 2 W follow-up, 2026-12-25 | Blood dev 3118b9b4
 See platform/VC4.md and platform/REVIEW-c12458a.md for setup and scope.
 This section supersedes the borrowed-memory prerequisite and Viewer-only

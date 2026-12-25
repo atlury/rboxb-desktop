@@ -35,6 +35,21 @@ int main(void) {
     submitted=scanning;
     assert(complete_page(cookie)<0);
     submitted=scanning=NULL;
+    // An overlay-only flip must retire the old image exactly once. The
+    // primary plane stays live. No GL or DRM device needed for this model.
+    int ack[2];
+    assert(!socketpair(AF_UNIX,SOCK_SEQPACKET,0,ack));
+    RbdClientWin peer={.epoch=13,.release_evfd=ack[0]};
+    scan.fb=5; scan.next=6; scan.changing=1; scan.ack=&peer;
+    scanning=pages; cookie=257; until=1;
+    uint64_t event;
+    assert(complete_page(256)<0 && scan.fb==5 && scan.ack);
+    assert(recv(ack[1],&event,sizeof event,MSG_DONTWAIT)<0 && errno==EAGAIN);
+    assert(!complete_page(257) && scan.fb==6 && scanning==pages && !scan.ack);
+    assert(recv(ack[1],&event,sizeof event,MSG_DONTWAIT)==sizeof event && event==((13ULL<<32)|1));
+    assert(complete_page(257)<0 && !until);
+    close(ack[0]);close(ack[1]);
+    scan.fb=0; scanning=NULL;
     headless=1; until=0; queued=0;
     // Supersede motion, preserving both sides of a button transition.
     assert(send(queue[1],"pointer 0 0",11,0)==11);

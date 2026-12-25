@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
+#include "client-abi/rbd_client.h"
 #include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -14,10 +15,16 @@
 #include <unistd.h>
 
 enum { LINE=96, DEVICES=16 };
-struct device { int shift,alt,ctrl,skip,dx,dy,wheel; };
+struct device {
+    int shift,alt,ctrl,skip,dx,dy,wheel;
+    unsigned generation;
+    uint8_t held[KEY_MAX/8+1];
+};
 struct seat { int fd, keyboard, x,y,w,h; };
 static struct seat seat;
 #include <stdatomic.h>
+static atomic_uint grab;
+void rbd_grab(unsigned generation) { atomic_store(&grab,generation); }
 static atomic_int swap_yz;
 void rbd_keymap(int swap) { atomic_store(&swap_yz,swap); }
 
@@ -100,12 +107,39 @@ static int motion(struct device *d) {
     return emit(line);
 }
 
+static int game_event(unsigned generation,unsigned type,unsigned code,int value) {
+    struct { unsigned marker,generation; RbdGameEvent e; } packet={0,generation,{type,code,value}};
+    return TEMP_FAILURE_RETRY(send(seat.fd,&packet,sizeof packet,MSG_NOSIGNAL))==sizeof packet?0:-1;
+}
+
 static int translate(struct device *d,struct input_event e) {
+    unsigned g=atomic_load(&grab);
+    if (g!=d->generation) {
+        d->generation=g;
+        d->dx=d->dy=d->wheel=d->ctrl=d->alt=d->shift=0;
+    }
     if (e.type==EV_SYN && e.code==SYN_DROPPED) {
         *d=(struct device){.skip=1};
         return emit("cancel");
     }
+    if (!d->skip && e.type==EV_KEY && e.code==KEY_F12) return e.value==1?emit("game"):0;
+    if (!d->skip && e.type==EV_KEY && e.code<=KEY_MAX && e.value>=0 && e.value<=2) {
+        uint8_t *held=&d->held[e.code>>3],bit=1U<<(e.code&7);
+        int was=*held&bit;
+        if (!e.value) *held&=~bit;
+        if (g) {
+            if (e.value) *held|=bit;
+            return game_event(g,e.type,e.code,e.value);
+        }
+        if (was) return 0;
+    }
     if (e.type==EV_SYN && e.code==SYN_REPORT) {
+        if (g) {
+            int x=d->dx,y=d->dy,w=d->wheel;
+            d->dx=d->dy=d->wheel=d->skip=0;
+            return (x && game_event(g,EV_REL,REL_X,x)) || (y && game_event(g,EV_REL,REL_Y,y)) ||
+                   (w && game_event(g,EV_REL,REL_WHEEL,w)) ? -1:0;
+        }
         int wheel=d->wheel;
         d->skip=d->wheel=0;
         if (motion(d)) return -1;
@@ -113,6 +147,7 @@ static int translate(struct device *d,struct input_event e) {
     }
     if (d->skip) return 0;
     if (e.type==EV_KEY) {
+        if (g) return 0;
         if (e.code==BTN_LEFT && motion(d)) return -1;
         return key(d,e.code,e.value);
     }
