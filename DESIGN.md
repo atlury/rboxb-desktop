@@ -83,6 +83,14 @@ The reference is [Olo's desktop gallery](https://github.com/benmyles/olo) and it
 
 The mechanical tests cover hit regions, action routing, saved state and input delivery. They cannot establish legibility, preference or task speed. Check the corner hit, drag, search and recovery tasks on a physical keyboard and mouse at 800 × 600 and 1920 × 1080. Record errors, time and user feedback before tuning the targets.
 
+### Proposed status tray
+
+In [Olo's dark desktop](https://raw.githubusercontent.com/benmyles/olo/main/website/assets/img/desktop-dark-1920.webp) a shallow strip sits between the clock and the CPU, network and memory rows. The [tray code](https://github.com/benmyles/olo/blob/7ee47461d8146b72353efa8342deb86f8baed008/apps/deskbar/src/main.rs#L4400-L4414) puts configurable measurements first. The [status controls](https://github.com/benmyles/olo/blob/7ee47461d8146b72353efa8342deb86f8baed008/apps/deskbar/src/main.rs#L4683-L4895) include performance supervision, Ethernet, notifications, stay-awake and an indicator for automatic approvals. A mark alone cannot establish which sensor a user selected.
+
+For the Pi, try one strip below the date with 16-pixel symbols inside larger targets. The unprivileged trial user can read the CPU thermal zone and USB carrier. Let temperature open Activity, link state open Power, and an unsaved document indicator bring its editor forward without exposing text. Keep automatic approvals out of this strip. A status mark needs a real data source, an accessible name and an action. Hide unavailable measurements and stop sampling when folded. Keep continuous graphs opt-in in Activity.
+
+Acceptance requires an idle trace with the bar folded, a missing-sensor run, a keyboard route to every action and a click test at each hit boundary. Check for stale values across workspace changes and ensure that inspecting a status cannot authorize an action. This strip is a design proposal. The current trial has date and time shortcuts and a workspace grid.
+
 ## Blood and rboxb transition
 
 Ship the native desktop, its libraries and its verification rules in Blood. Use the kernel ABI for device and filesystem operations. Keep every temporary C or foreign-library dependency visible in build and runtime evidence. Release sizes include the adapters. Track external runtime dependencies separately. Qt and GTK are optional client compatibility tests. They stay outside the required desktop runtime.
