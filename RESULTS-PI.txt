@@ -1,0 +1,55 @@
+Physical Raspberry Pi Zero 2 W Rev 1.0, Bootstrapo 7.2.11-zero2w-r48 aarch64
+Source SHA-256 8582a73fd7281b4fd25ade901db612623cf4ccfcdf2fe5d0123326e2937329c7
+Linux 4 KiB pages, Cortex-A53. Boot and active display unchanged.
+Blood 3118b9b4 LLVM IR, Apple Clang 21, GCC 13.3 cross-link, QEMU 8.2.2 startup checks.
+Nine Blood programs = 1,472,872 bytes. All nine matched a second build byte for byte.
+With the three optional checks = 1,536,096 bytes.
+All 12 ARM64 ELFs checked for PIE, NX stack, BIND_NOW and GNU_RELRO.
+
+Physical USB run of tests/board.py with HDMI clock and GPU_IMAGE_COPY=1
+core matches host
+auth matches host
+share matches host
+pqc matches host
+pqc-wire matches host
+mldsa matches host
+7 golden PNGs, live PNG and private agent action OK
+schedule waiting, due, revoked, expired and clock rollback OK
+Vulkan VideoCore IV HW type=1 optimal=dd83 linear=d183
+submit_to_fence_us=17922
+rbd-desk Vulkan nearest 1280x800 exact
+scene two clients, stopped peer, revoked and stale actions, resume OK
+Vulkan VideoCore IV HW type=1 optimal=dd83 linear=d183
+submit_to_fence_us=16096
+scene Vulkan nearest 1280x800 exact
+ALSA period=240 capacity=960 played=24016 elapsed_us=500059 updates=101 video_ticks=26 skipped=4
+
+Offscreen submit through fence only, alternating copy settings, 11 runs each.
+All 22 live desktop results matched the 4,096,000-byte reference.
+GPU_IMAGE_COPY 0 median_us 144860 samples 144859 145112 144911 144444 144967 144890 143653 143998 144860 145969 143898
+GPU_IMAGE_COPY 1 median_us 14145 samples 14145 14010 14087 14184 14093 14075 14456 14800 14465 14147 14051
+
+Five additional runs of scene and scale alongside the silent HDMI clock
+ALSA period=240 capacity=960 played=24016 elapsed_us=500026 updates=101 video_ticks=26 skipped=4
+ALSA period=240 capacity=960 played=24016 elapsed_us=500054 updates=101 video_ticks=26 skipped=4
+ALSA period=240 capacity=960 played=24016 elapsed_us=500047 updates=101 video_ticks=26 skipped=4
+ALSA period=240 capacity=960 played=24016 elapsed_us=500041 updates=101 video_ticks=26 skipped=4
+ALSA period=240 capacity=960 played=24016 elapsed_us=500038 updates=101 video_ticks=26 skipped=4
+
+Separate x86_64 Linux toolkit run with Qt 6.4.2 and GTK 4.14.5
+ctest --repeat until-fail:5 passed, swapping peer order each time.
+No toolkit libraries installed on the Pi. No display or speaker latency measured.
+
+ARM64 file sizes in bytes and SHA-256
+clock            22440  f5dda9476a964830b520dfcb578d19ed7e0c9878b52c253f193361d4ca87c98f
+olo-screen      202792  3804c3f2f20026234ffda742dc5bf91a1b671a05ede35e67b7e71a60d4cffce3
+rbd-auth        120872  b5ed6da72e9d5407d70d54f19004770eb206c0d8653b288b90a581e1537c1872
+rbd-core         96296  7059001b35da0f60bccc693efc941dde9bb04ade49ef10aa5ef684ccf28f8c36
+rbd-desk        362536  1d398d4122dcbf4f6d0ff2c6e1222733d948e38b374c0a5b1663320cee2aa0a5
+rbd-mldsa       161832  57d153d29a6b142bbd6207fa8258af9542620d633a19e91707add6dad9bf04e0
+rbd-pqc          96296  49946d8b75756986c5b855f9a39ef10fdfd44067f0b3f0dfc85f379e76cf6232
+rbd-pqc-wire    157736  15d5d351c935401cf448bc22fea077424e3555bdcab7b735d3505859750ad9c3
+rbd-render      149544  c67f2d81f3f4e712c6c0af700b07baaf5861662d80be01c947aa9b3b0d2a1b59
+rbd-share       124968  157b6e18911f49dae903e2c859b7449ad9afae510a4cea842aac602edf520e14
+scale            18344  97a8037a505552eae691853fe86c42670129b5506e2c70beecfd4efac7195a95
+scene            22440  1cce2e30cb577186ee7fa3a1be11454771ca0d51fabb7addda361f79932f5f55

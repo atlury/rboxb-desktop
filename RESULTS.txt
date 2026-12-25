@@ -2,9 +2,9 @@ blood 0.0.20 (#f331e353, store vintage #84dcf744)
 Blood dev 3118b9b4f3b4dc653c4e80c7a56d32129265ff2d
 Compiler SHA-256 8838577bb906c322438da3482ff7be10cd060878b2b793c27ecee187d346bda4
 Darwin 25.5.0 arm64
-Source SHA-256 13f2af06e4f85c4a3232da977ef35dd88100caa2d9ce036c756c8a862b37a7fc
+Source SHA-256 8582a73fd7281b4fd25ade901db612623cf4ccfcdf2fe5d0123326e2937329c7
 B5 targets: rbd-core rbd-render olo-screen rbd-desk rbd-auth rbd-share rbd-pqc rbd-pqc-wire rbd-mldsa
-Lean proofs: 7/7 passed (-DwarningAsError=true) [Lean (version 4.37.1, arm64-apple-darwin24.6.0, commit 6be762c4573d467cf3159beda61a8e74cc269a36, Release)]
+Lean proofs: 8/8 passed (-DwarningAsError=true) [Lean (version 4.37.1, arm64-apple-darwin24.6.0, commit 6be762c4573d467cf3159beda61a8e74cc269a36, Release)]
 Binary run: rboxb-desktop passed 45 finite gates for theme region layout scene font raster vector wire display deskcalc vt500 query desk auth share pqc linux pma kit tile atlas hvif extras live audio comp apps2 bfs codec live24 deep kitx qryx gfxx gpos ddyn dmn aafn uiic uids brtk sbox olol entp perf
 Mach-O arm64, libSystem-only, codesign verified, zero forbidden imports
 Binary run: rbd-auth sha3_256=fips202_ok attenuate=ok read=allow write=deny screen0=deny expired=deny
@@ -26,6 +26,7 @@ Live frames OK (focus, modal, hidden and rolled windows, recovery, overlapping p
 rbd-desk suite OK (6 apps, Tracker .MD=3, DeskCalc 1/3+1/6=1/2, VT500 green, WCAG ok, Take Control ok)
 PNG desk-suite         640x400    19943B sha256:aa6856625da6a009 deterministic+valid
 WM + REPL FUZZ OK: ptr_routing=ok adv=11/11 prop_steps=400/400 anchor_inv=ok olo_sync=ok
+Schedule private start, replay, scope, expiry, revocation, rollback, lock, uncertain outcome and torn record OK
 THEME theme.blood rejected check+build case 461
 THEME theme.blood rejected check+build case 2
 THEME theme.blood rejected check+build case 1001
@@ -123,6 +124,8 @@ SBOX sandbox_rt.blood rejected check+build case 23
 OLOL olo_live.blood rejected check+build case 7
 ENTP enterprise_rt.blood rejected check+build case 4
 PERF perf_rt.blood rejected check+build case 6
+BRTK beos_rt.blood rejected check+build case 7
+BRTK beos_rt.blood rejected check+build case 19
 BRTK beos_rt.blood rejected check+build case 14
 SBOX sandbox_rt.blood rejected check+build case 15
 OLOL olo_live.blood rejected check+build case 14
@@ -148,11 +151,11 @@ KIT kit.blood rejected check+build case 72
 KIT kit.blood rejected check+build case 78
 KIT kit.blood rejected check+build case 82
 FFI main.blood rejected unauthorized extern service (missing .Ffi capability)
-Rejected 122 faulty builds (121 model faults at check+build)
+Rejected 124 faulty builds (123 model faults at check+build)
 olo-screen     185127  4d3c2c6967d62b29e001ded939f83a133afc1f27d33eb4601c4943a8c14d38b1
 rbd-auth       118677  60b32dae0ba5a4efe1cd5e176d7943ef55cb09871e975e344c17eaccb69c9bc6
 rbd-core       101813  5f5a1779bf51f4c58959939f4a811bdf9aff0d88d3219843738998a7a5a20ca3
-rbd-desk       317685  23ab502d86d1b2024d2880f2e5c1db8605eb882366595e7095021ba170510b21
+rbd-desk       317685  7e5b7f413d36da295226c2b32d5d469b9edaeeaa0bdfc6d400957beac5b150eb
 rbd-mldsa      151862  b37cfaf5964c75e81541fc050ae94e6cef17e937015ff03b310382fe31c97bdb
 rbd-pqc        101812  e24b58fde8aaaf619310dc98b10c85e4fa1ff334f95f65ca2c1080ff11c20da9
 rbd-pqc-wire   135353  6d16529a8d859edb34b92d6e89f289fe6d45078d34b638c73af452760d346fb2

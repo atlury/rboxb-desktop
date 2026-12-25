@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cross-build Blood programs for the Pi Zero 2 W using Clang and an ARM64 Linux linker."""
+"""Cross-build Blood programs for the 4 KiB-page Pi Zero 2 W using Clang and an ARM64 Linux linker."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import os, re, subprocess as sp, sys, tarfile, tempfile
@@ -13,7 +13,7 @@ d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
 cd "$d"
 tar xf -
-aarch64-linux-gnu-gcc -pie -s -Wl,--gc-sections,--build-id=none,-z,relro,-z,now,-z,noexecstack *.o -lm -ldl -lpthread -o app
+aarch64-linux-gnu-gcc -pie -s -Wl,--gc-sections,-z,max-page-size=4096,-z,separate-code,--build-id=none,-z,relro,-z,now,-z,noexecstack *.o -lm -ldl -lpthread -o app
 qemu-aarch64 -L /usr/aarch64-linux-gnu -cpu cortex-a53 ./app >/dev/null
 cat app"""
 

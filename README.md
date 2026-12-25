@@ -18,6 +18,21 @@ The VM uses Ctrl+P or F1 for the palette, Escape to dismiss it, Alt+Tab to switc
 
 Use `olo-screen --repl` only from a trusted local console. The [Unix socket adapter](platform/olo_daemon.py) uses `--agent-repl`. Run `python3 platform/olo_daemon.py serve bin/olo-screen` and pass the printed socket path to `python3 platform/olo_daemon.py send PATH tree 1`. The private directory must belong to this user. Clients on this socket share screen 1. One request can execute at a time. Concurrent callers may receive `err busy`. Stop the adapter locally with Ctrl+C.
 
+## Physical Pi and direct toolkit checks
+
+The [Pi Zero 2 W report](RESULTS-PI.txt) records the Cortex-A53 binaries, offscreen GPU checks and silent HDMI clock test. Follow the [hardware runbook](platform/PI.md) for the board build and USB workflow. The Pi test leaves the active desktop alone.
+
+On Linux with Qt 6.4.2 development and private headers, GTK 4, CMake and pkg-config, run the two independent clients in both panel positions.
+
+```sh
+work=$(mktemp -d)
+cmake -S platform/toolkits -B "$work"
+cmake --build "$work"
+ctest --test-dir "$work" --output-on-failure
+```
+
+The [Qt plugin](platform/toolkits/qt.cpp) hosts one fixed-size raster button on a private socket. The [GTK client](platform/toolkits/gtk_panel.c) renders a [GtkSnapshot](https://docs.gtk.org/gtk4/class.Snapshot.html) using GSK and Cairo. It has no GDK window backend. Each client runs independently of the other, with X11 and Wayland unavailable during the test.
+
 ## Documents
 
 - [Desktop goals and acceptance scenarios](DESIGN.md#desktop-goals) cover the live desktop, native toolkit support, independent input and audio, per-window authority and optional enterprise services. The original B0–B5 milestones describe foundations. Integrated applications, full toolkit backends and physical hardware qualification remain open.
@@ -109,6 +124,6 @@ Measured peak RSS, clock-independent counters (`/usr/bin/time -l`), and REPL thr
 
 Run `./verify.sh` for macOS and `./verify-linux.sh` with the local Linux image and compiler volume. The separate QEMU script uses the cached Alpine kernel and modules or provisions them with Docker.
 
-- [macOS report](RESULTS.txt) covers nine binaries, seven Lean files, finite checks and compiler rejection tests. [FrameCredit.tla](proofs/FrameCredit.tla) is a separate model.
+- [macOS report](RESULTS.txt) covers nine binaries, eight Lean files, finite checks and compiler rejection tests. [FrameCredit.tla](proofs/FrameCredit.tla) is a separate model.
 - [Linux report](RESULTS-LINUX.txt) covers Linux execution and comparison with the seven checked-in reference frames. A reference image change requires deliberate review.
-- A model check establishes its declared cases. The tests do not establish unrestricted race freedom, end-to-end security, perfect A/V sync or real toolkit support.
+- A model check establishes its declared cases. The tests do not establish unrestricted race freedom, end-to-end security, perfect A/V sync or general toolkit compatibility.
