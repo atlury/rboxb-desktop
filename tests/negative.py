@@ -203,6 +203,8 @@ MODEL_MUTATIONS = [
      "if usb_eval_policy(mut pol, 0xfeed, 0xbad0, USB_CLASS_HID) == USB_VERDICT_DENY { return 4 }", 4),
     ("PERF", "perf_rt.blood", "if fence_signal(mut f, t2 + 1) { return 6 }",
      "if !fence_signal(mut f, t2 + 1) { return 6 }", 6),
+    ("BRTK", "beos_rt.blood", "&& !w.stalled && !w.owner_locked", "&& !w.owner_locked", 7),
+    ("BRTK", "beos_rt.blood", "(r.tail + r.count) & RT_INPUT_MASK", "r.count & RT_INPUT_MASK", 19),
     ("BRTK", "beos_rt.blood", "if dll.rate_adj_ppb <= 0 || dll.rate_adj_ppb > 5000000 { return 14 }",
      "if dll.rate_adj_ppb > 0 { return 14 }", 14),
     ("SBOX", "sandbox_rt.blood", "if openat2_flags_safe(RESOLVE_BENEATH) { return 15 }",

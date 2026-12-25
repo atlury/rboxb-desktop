@@ -27,7 +27,7 @@ struct RtWinSlot {
     active: bool = false,
     owner_locked: bool = false,
     stalled: bool = false,
-    pending_input: u16 = 0,
+    input: RtInputRing = RtInputRing {},
     commits: u64 = 0,
     last_pts_us: u64 = 0,
     dirty_bits: u32 = 0,
@@ -44,26 +44,27 @@ struct RtInputEvent {
 @derive(Copy)
 struct RtInputRing {
     slots: [RtInputEvent; 16] = [RtInputEvent {}; 16],
-    head: u64 = 0,
     tail: u64 = 0,
+    count: u64 = 0,
     dropped: u64 = 0,
 }
 
-// High-priority input producer: O(1) wait-free enqueue, NEVER checks renderer lock or stalled flag!
+// Each mailbox has one owner. Indices stay in range even after arbitrary wraps.
 fn rt_input_enqueue(mut r: RtInputRing, ev: RtInputEvent) -> u8 {
-    if r.head < r.tail || r.head - r.tail >= RT_INPUT_CAP {
-        r.dropped += 1
+    if r.count >= RT_INPUT_CAP {
+        if r.dropped < 0xffffffffffffffff { r.dropped += 1 }
         return RT_ERR_FULL
     }
-    r.slots[r.head & RT_INPUT_MASK] = ev
-    r.head += 1
+    r.slots[(r.tail + r.count) & RT_INPUT_MASK] = ev
+    r.count += 1
     RT_OK
 }
 
 fn rt_input_dequeue(mut r: RtInputRing, mut out: RtInputEvent) -> bool {
-    if r.head <= r.tail { return false }
-    out = r.slots[r.tail & RT_INPUT_MASK]
-    r.tail += 1
+    if r.count == 0 { return false }
+    out = r.slots[r.tail]
+    r.tail = (r.tail + 1) & RT_INPUT_MASK
+    r.count -= 1
     true
 }
 
@@ -147,7 +148,6 @@ fn audio_dll_step(mut d: AudioDllState, wake_ns: i64) -> i64 {
 @derive(Copy)
 struct BeosRuntime {
     wins: [RtWinSlot; 8] = [RtWinSlot {}; 8],
-    input: RtInputRing = RtInputRing {},
     audio: AudioClockState = AudioClockState {},
     active_subsystems: u32 = 0, // ALL subsystems dormant (0) until explicitly woken!
     blocking_waits: u64 = 0,
@@ -182,15 +182,16 @@ fn rt_win_commit(mut rt: BeosRuntime, win_id: u64, pts_us: u64, dirty: u32) -> u
 fn rt_dispatch_input(mut rt: BeosRuntime, win_id: u8, kind: u8, code: u16, ts_us: u64) -> u8 {
     if win_id.to_u64() >= RT_MAX_WINS || !rt.wins[win_id.to_u64()].active { return RT_ERR_BAD_WIN }
     rt.active_subsystems = rt.active_subsystems | SUB_INPUT
-    let rc = rt_input_enqueue(mut rt.input, RtInputEvent { win_id, kind, code, ts_us })
-    if rc == RT_OK { rt.wins[win_id.to_u64()].pending_input += 1 }
-    rc
+    rt_input_enqueue(mut rt.wins[win_id.to_u64()].input, RtInputEvent { win_id, kind, code, ts_us })
 }
 
 // Event-driven wait decision: returns -1 (block indefinitely, NO polling!) when idle.
 fn rt_epoll_timeout_ms(rt: BeosRuntime) -> i32 {
     if rt.active_subsystems == 0 { return -1 }
-    if rt.input.head > rt.input.tail { return 0 }
+    for i: u64 in 0..RT_MAX_WINS {
+        let w = rt.wins[i]
+        if w.active && !w.stalled && !w.owner_locked && w.input.count > 0 { return 0 }
+    }
     -1 // block on kernel epoll/timerfd/eventfd — NEVER poll!
 }
 
@@ -210,9 +211,9 @@ fn brtk_counterexample() -> u64 {
 
     // 4. High-priority input enqueues onto stalled window 0 with zero blocking!
     if rt_dispatch_input(mut rt, 0, 1, 30, 5100) != RT_OK { return 6 }
-    if rt.wins[0].pending_input != 1 { return 7 }
+    if rt.wins[0].input.count != 1 || rt_epoll_timeout_ms(rt) != -1 { return 7 }
     let ev = RtInputEvent {}
-    if !rt_input_dequeue(mut rt.input, mut ev) || ev.code != 30 { return 8 }
+    if !rt_input_dequeue(mut rt.wins[0].input, mut ev) || ev.code != 30 { return 8 }
 
     // 5. Audio clock advances strictly at 5000 us/period even while video stalls at 5000 us!
     rt.active_subsystems = rt.active_subsystems | SUB_AUDIO
@@ -223,12 +224,27 @@ fn brtk_counterexample() -> u64 {
     // Video stayed at 5000 us -> drift is -10000 us (audio never blocked!).
     if av_sync_drift_us(rt.audio) != -10000 { return 10 }
 
-    // 6. Input ring bounded cap (16) drops cleanly instead of overflowing!
-    for i: u64 in 0..16 {
-        if rt_input_enqueue(mut rt.input, RtInputEvent { code: i.to_u16() }) != RT_OK { return 11 }
+    // A stalled window cannot consume a second window's input budget.
+    for i: u64 in 0..RT_INPUT_CAP {
+        if rt_dispatch_input(mut rt, 0, 1, i.to_u16(), 0) != RT_OK { return 11 }
     }
-    if rt_input_enqueue(mut rt.input, RtInputEvent { code: 99 }) != RT_ERR_FULL { return 12 }
-    if rt.input.dropped != 1 { return 13 }
+    if rt_dispatch_input(mut rt, 0, 1, 99, 0) != RT_ERR_FULL { return 12 }
+    if rt.wins[0].input.dropped != 1 || rt_epoll_timeout_ms(rt) != -1 { return 13 }
+    if rt_dispatch_input(mut rt, 1, 1, 42, 0) != RT_OK || rt_epoll_timeout_ms(rt) != 0 { return 17 }
+    if !rt_input_dequeue(mut rt.wins[1].input, mut ev) || ev.code != 42 || rt_epoll_timeout_ms(rt) != -1 { return 18 }
+    for i: u64 in 0..RT_INPUT_CAP {
+        if !rt_input_dequeue(mut rt.wins[0].input, mut ev) || ev.code != i.to_u16() { return 19 }
+    }
+    for tail: u64 in 0..16 {
+        for count: u64 in 0..17 {
+            let r = RtInputRing { tail, count }
+            let rc = rt_input_enqueue(mut r, RtInputEvent { code: 5 })
+            if count == 16 {
+                if rc != RT_ERR_FULL || r.count != 16 { return 20 }
+            } else if rc != RT_OK || r.count != count + 1 || r.slots[(tail + count) % 16].code != 5 { return 21 }
+            if !rt_input_dequeue(mut r, mut ev) || r.tail != (tail + 1) % 16 { return 22 }
+        }
+    }
 
     // 7. Adriaensen (2005) DLL tracks +1000 ppm (+5 us/period) DAC clock skew cleanly!
     let dll = AudioDllState {}
