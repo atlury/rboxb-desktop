@@ -36,6 +36,15 @@ fn utility_action(mut app: PanelState,line: [u8]) -> bool needs { PanelIO } {
         return false
     }
     if app.id==8 && !std.bytes.eq(line,b"refresh") { return tasks_action(mut app,line) }
+    if app.id==6 {
+        if std.bytes.eq(line,b"week") { app.pan_x=0; return true }
+        if std.bytes.eq(line,b"month") { app.pan_x=1; return true }
+        if std.bytes.eq(line,b"dayview") { app.pan_x=2; return true }
+        if std.bytes.eq(line,b"earlier") || std.bytes.eq(line,b"later") {
+            app.pan_y=(app.pan_y+(if line.len==5 { 6 } else { 18 }))%24
+            return true
+        }
+    }
     if app.id==6 && line.len>4 && std.bytes.eq(line[..4],b"day ") {
         let day=coord(line[4..])
         if day<1 || day>31 { return false }
@@ -103,55 +112,129 @@ fn date_panel(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs { Pa
         ui_progress_bar(mut fb,rect_new(c.x2/2-112,mid+44,c.x2/2+112,mid+51),clock.sec.to_i32()*100/59,t.tab_bot,t,c)
         return
     }
-    let body=rect_new(8,36,c.x2-8,c.y2-32)
-    ui_field(mut fb,body,t.surface,t,c)
-    let step=(c.x2-177)/7
-    let h=(body.y2-102)/6
-    let x0=c.x2-22-7*step
     let selected=if app.page>0 && civil_from_days(start+app.page.to_i64()-1).month==month { app.page.to_i32() }
         else if app.scroll==2048 { current.day.to_i32() } else { 1 }
-    let offset=start+selected.to_i64()-1-days
-    let weekday=weekday_from_days(days+offset).to_u64()
-    let side=rect_new(body.x1+1,body.y1+1,x0-12,body.y2-1)
-    fb_fill_rect(mut fb,side,c,t.panel_alt)
-    let days_of_week=b"SunMonTueWedThuFriSat"
-    let number=std.bytes.Bytes.new()
-    number.push_u64(selected.to_u64())
-    let diff=std.bytes.Bytes.new()
-    if offset==0 { diff.push_str("Today") }
-    else {
-        diff.push_u64(if offset>0 { offset.to_u64() } else { (-offset).to_u64() })
-        diff.push_str(if offset==1 || offset== -1 { " day" } else { " days" })
-        diff.push_str(if offset>0 { " ahead" } else { " ago" })
+    let date=start+selected.to_i64()-1
+    let sunday=date-weekday_from_days(date).to_i64()
+    let names=b"SunMonTueWedThuFriSat"
+    let l=if c.x2>=720 { 213 } else { 161 }
+    let r=c.x2-17
+    let bottom=c.y2-16
+    let side=rect_new(17,39,l-13,bottom)
+    inset(mut fb,side,t.panel_alt,t,c)
+    caption(mut fb,31,51,text.view_of(),true,t,c)
+    let w=(l-43)/7
+    let h=if c.y2<359 { 19 } else { 22 }
+    let x0=(l+4-w*7)/2
+    let tab=rect_new(l,91,r,bottom)
+    inset(mut fb,tab,t.panel,t,c)
+    native_tab(mut fb,rect_new(l+7,69,l+73,92),b"Day",b"dayview",app.pan_x==2,t,c)
+    native_tab(mut fb,rect_new(l+73,69,l+148,92),b"Week",b"week",app.pan_x==0,t,c)
+    native_tab(mut fb,rect_new(l+148,69,l+230,92),b"Month",b"month",app.pan_x==1,t,c)
+    native_button(mut fb,rect_new(l,39,l+24,63),b"<",b"key up",t,c)
+    native_button(mut fb,rect_new(l+24,39,l+48,63),b">",b"key down",t,c)
+    native_button(mut fb,rect_new(l+60,39,l+140,63),b"Today",b"refresh",t,c)
+    let title=std.bytes.Bytes.new()
+    let first_day=if app.pan_x==0 { sunday } else { date }
+    let from=civil_from_days(first_day)
+    title.push_bytes(month_name(from.month)); title.push_byte(32)
+    if app.pan_x!=1 { title.push_u64(from.day.to_u64()) }
+    if app.pan_x==0 {
+        let to=civil_from_days(sunday+6)
+        title.push_str(" - ")
+        if from.month!=to.month { title.push_bytes(month_name(to.month)); title.push_byte(32) }
+        title.push_u64(to.day.to_u64())
     }
-    let mid=(side.x1+side.x2)/2
-    shelf_icon(mut fb,mid-22,56,6,side)
-    aa_draw_text(mut fb,mid-13,116,days_of_week[weekday*3..weekday*3+3],14,true,t.muted,side)
-    aa_draw_text(mut fb,mid-aa_text_width(number.view_of(),32)/2,140,number.view_of(),32,true,t.ink,side)
-    aa_draw_text(mut fb,mid-aa_text_width(diff.view_of(),12)/2,190,diff.view_of(),12,false,t.ink,side)
-    aa_draw_text(mut fb,x0+7,47,text.view_of(),18,true,t.ink,c)
-    for i: u64 in 0..7 {
-        let x=x0+i.to_i32()*step
-        let label=days_of_week[i*3..i*3+3]
-        aa_draw_text(mut fb,x+(step-aa_text_width(label,12))/2,78,label,12,true,t.muted,c)
+    if app.pan_x!=1 { title.push_str(", ") }
+    title.push_u64(civil_from_days(if app.pan_x==0 { sunday+6 } else { date }).year.to_u64())
+    aa_draw_text(mut fb,l+152,42,title.view_of(),if l==213 { 16 } else { 12 },true,t.ink,c)
+    let grid=rect_new(l+16,107,r-16,bottom-16)
+    inset(mut fb,grid,t.surface,t,c)
+    let step=(grid.x2-grid.x1-2)/7
+    let row=(grid.y2-grid.y1-26)/6
+    for j:u64 in 0..7 {
+        let x=x0+j.to_i32()*w
+        center_text(mut fb,rect_new(x,69,x+w,88),names[j*3..j*3+1],false,t,c)
+        if app.pan_x==1 {
+            let dx=grid.x1+1+j.to_i32()*step
+            center_text(mut fb,rect_new(dx,108,dx+step,132),names[j*3..j*3+3],true,t,c)
+        }
     }
-    for i: i32 in 0..31 {
-        let day=start+i.to_i64()
-        if civil_from_days(day).month!=month { break }
+    for j:i32 in 0..42 {
+        let d=start+(j-first).to_i64()
+        let day=civil_from_days(d)
         let n=std.bytes.Bytes.new()
-        n.push_u64(i.to_u64()+1)
-        let x=x0+step*((i+first)%7)
-        let y=96+h*((i+first)/7)
-        let cell=rect_new(x,y,x+step,y+h)
-        let cmd=std.bytes.Bytes.new()
-        cmd.push_str("day "); cmd.push_bytes(n.view_of())
-        bind_action(cmd.view_of(),cmd.view_of(),cell)
-        let active=i+1==selected
-        if active { aa_fill_rrect(mut fb,cell,4,t.sel_bg,c) }
-        else if (i+first)%7==0 || (i+first)%7==6 { fb_fill_rect(mut fb,cell,c,c_mix(t.surface,t.panel_alt,38)) }
-        if day==days { aa_stroke_rrect(mut fb,cell,4,t.accent,c) }
-        aa_draw_text(mut fb,x+(step-aa_text_width(n.view_of(),14))/2,y+(h-14)/2,n.view_of(),14,active || day==days,if active { t.sel_fg } else { t.ink },cell)
+        n.push_u64(day.day.to_u64())
+        for k:i32 in 0..2 {
+            if k==1 && app.pan_x!=1 { break }
+            let x=if k==0 { x0+j%7*w } else { grid.x1+1+j%7*step }
+            let y=if k==0 { 88+j/7*h } else { 132+j/7*row }
+            let cell=rect_new(x,y,x+(if k==0 { w } else { step }),y+(if k==0 { h } else { row }))
+            if k==1 { bevel(mut fb,cell,t.border_hi,t.panel,c) }
+            if d>=sunday && d<sunday+7 { fb_fill_rect(mut fb,cell,c,c_mix(t.surface,t.accent,17)) }
+            if d==date { bevel(mut fb,cell,t.accent,t.accent,c) }
+            let palette=t
+            if day.month!=month { palette.ink=t.muted }
+            else {
+                let action=std.bytes.Bytes.new()
+                action.push_str("day "); action.push_bytes(n.view_of())
+                if (k==0 && app.pan_x!=1) || k==1 { bind_action(action.view_of(),action.view_of(),cell) }
+            }
+            center_text(mut fb,cell,n.view_of(),d==date || d==days,palette,c)
+        }
     }
+    caption(mut fb,27,93+6*h,b"Calendar",true,t,c)
+    let delta=date-days
+    let distance=std.bytes.Bytes.new()
+    if delta==0 { distance.push_str("Today") }
+    else {
+        distance.push_u64(if delta<0 { (-delta).to_u64() } else { delta.to_u64() })
+        distance.push_str(if delta==1 || delta== -1 { " day" } else { " days" })
+        distance.push_str(if delta<0 { " ago" } else { " ahead" })
+    }
+    caption(mut fb,27,159+6*h,distance.view_of(),false,t,side)
+    kit_icon(mut fb,27,113+6*h,4,16,c)
+    caption(mut fb,50,114+6*h,b"UTC",false,t,c)
+    if app.data[8]==1 { aa_draw_text(mut fb,27,136+6*h,b"USB time estimate",12,false,t.muted,c) }
+    if app.pan_x==1 { return }
+    let columns=if app.pan_x==2 { 1 } else { 7 }
+    let base=((now/3600%24).to_i32()+app.pan_y)%24
+    let top=if c.y2<390 { 153 } else { 176 }
+    let ticks=if grid.y2-top-1>=222 { 6 } else { 4 }
+    let hour=if base<2 { 0 } else if base>26-ticks { 24-ticks } else { base-2 }
+    let gx=grid.x1+(if l==213 { 57 } else { 39 })
+    let width=grid.x2-gx-1
+    for i:i32 in 0..columns {
+        let d=first_day+i.to_i64()
+        let x=gx+i*width/columns
+        let z=gx+(i+1)*width/columns
+        if d==date { fb_fill_rect(mut fb,rect_new(x,108,z,grid.y2-1),c,c_mix(t.surface,t.accent,8)) }
+        let head=std.bytes.Bytes.new()
+        let j=weekday_from_days(d).to_u64()*3
+        if z-x>=47 { head.push_bytes(names[j..j+3]); head.push_byte(32) }
+        head.push_u64(civil_from_days(d).day.to_u64())
+        center_text(mut fb,rect_new(x,109,z,135),head.view_of(),d==date,t,c)
+        fb_fill_rect(mut fb,rect_new(x,136,x+1,grid.y2-1),c,t.panel)
+    }
+    let hh=grid.y2-top-1
+    for i:i32 in 0..ticks {
+        let y=top+i*hh/ticks
+        let time=std.bytes.Bytes.new()
+        two_digits(mut time,((hour+i)%24).to_u8())
+        if l==213 { time.push_str(":00") }
+        monitor_right(mut fb,gx-7,y+5,time.view_of(),false,t,c)
+        fb_fill_rect(mut fb,rect_new(grid.x1+1,y,grid.x2-1,y+1),c,t.panel_alt)
+        let half=y+hh/ticks/2
+        fb_fill_rect(mut fb,rect_new(gx,half,grid.x2-1,half+1),c,c_mix(t.surface,t.panel,62))
+    }
+    let elapsed=(now%86400).to_i32()-hour*3600
+    if days>=first_day && days<first_day+columns.to_i64() && elapsed>=0 && elapsed<ticks*3600 {
+        let y=top+elapsed*hh/(ticks*3600)
+        let j=(days-first_day).to_i32()
+        fb_fill_rect(mut fb,rect_new(gx+j*width/columns,y,gx+(j+1)*width/columns,y+1),c,c_hex(0xda3422))
+    }
+    native_button(mut fb,rect_new(r-70,66,r-44,90),b"^",b"earlier",t,c)
+    native_button(mut fb,rect_new(r-44,66,r-18,90),b"v",b"later",t,c)
 }
 
 fn compare_rows(app: PanelState) -> std.bytes.Bytes {
@@ -212,6 +295,15 @@ fn listing(mut fb: Framebuffer,text: [u8],skip: u64,t: UiTheme,c: Rect) {
 fn paint_utility(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs { PanelIO } {
     let x=14i32
     if app.id==7 || app.id==8 { paint_monitor(mut fb,app,t,c); return }
+    if app.id==6 && app.status==0 {
+        strip(mut fb,t,c)
+        menu_item(mut fb,mut x,b"Calendar",b"",t,c)
+        menu_item(mut fb,mut x,b"Previous",b"key up",t,c)
+        menu_item(mut fb,mut x,b"Next",b"key down",t,c)
+        menu_item(mut fb,mut x,b"Close",b"close",t,c)
+        date_panel(mut fb,app,t,c)
+        return
+    }
     let toggle=app.id==11 || app.id==12
     let nav=app.id==6 || app.id>=13
     let prev: [u8]=if nav { b"Previous"[..] } else { b"x"[..0] }

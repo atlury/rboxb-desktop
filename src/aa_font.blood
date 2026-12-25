@@ -486,7 +486,19 @@ fn aa_fb_line_q8(mut fb: Framebuffer, ax: i64, ay: i64, bx: i64, by: i64, rad_q8
     }
 }
 
+// Live text uses a small OFL atlas of unsigned advances, bearings and paired 4-bit coverages.
+// Larger display sizes and symbolic byte aliases keep the vector rasterizer.
+fn face_slot(ch:u8,sz:i32,bold:bool) -> u64 {
+    if FACE_DATA.len<=1 || ch<32 || ch>126 { return 0 }
+    let face=if sz==0 { 3u64 } else if sz==10 { 2u64 } else if sz>=11 && sz<=14 { if bold { 1u64 } else { 0u64 } }
+        else if sz>=15 && sz<=18 { if bold { 5u64 } else { 4u64 } } else if sz==21 { 6u64 } else { return 0 }
+    let i=(face*95+ch.to_u64()-32)*2
+    1330+FACE_DATA[i].to_u64()+256*FACE_DATA[i+1].to_u64()
+}
+
 fn aa_char_adv(ch: u8, size_px: i32) -> i32 {
+    let p=face_slot(ch,size_px,false)
+    if p!=0 { return FACE_DATA[p].to_i32() }
     let idx = ch.to_u64()
     if idx >= 140 { return size_px / 2 }
     let adv = (size_px * AA_ADV[idx].to_i32() + 11) / 23
@@ -494,19 +506,23 @@ fn aa_char_adv(ch: u8, size_px: i32) -> i32 {
 }
 
 fn aa_kern_px(l: u8, r: u8, size_px: i32) -> i32 {
+    if size_px==0 { return 0 }
     let tight = ((l == 65 || l == 76) && (r == 84 || r == 86 || r == 87 || r == 89))
         || ((l == 84 || l == 86 || l == 87 || l == 89 || l == 70 || l == 80) && r == 65)
         || ((l == 84 || l == 86 || l == 87 || l == 89) && (r == 111 || r == 97 || r == 101))
     if tight { -((size_px + 7) / 14) } else { 0 }
 }
 
-fn aa_text_width(s: [u8], size_px: i32) -> i32 {
+fn aa_text_width(s: [u8], size_px: i32) -> i32 { label_width(s,size_px,false) }
+
+fn label_width(s:[u8],size_px:i32,bold:bool) -> i32 {
     let w = 0i32
     let prev = 0u8
     for i: u64 in 0..s.len {
         let ch = s[i]
         if prev != 0 { w += aa_kern_px(prev, ch, size_px) }
-        w += aa_char_adv(ch, size_px)
+        let p=face_slot(ch,size_px,bold)
+        w += if p==0 { aa_char_adv(ch,size_px) } else { FACE_DATA[p].to_i32() }
         prev = ch
     }
     w
@@ -516,6 +532,22 @@ fn aa_text_width(s: [u8], size_px: i32) -> i32 {
 fn aa_draw_glyph(mut fb: Framebuffer, ox: i32, oy: i32, ch: u8, size_px: i32, bold: bool, col: Rgba, clip: Rect) -> i32 {
     let idx = ch.to_u64()
     if idx >= 140 { return size_px / 2 }
+    let p=face_slot(ch,size_px,bold)
+    if p!=0 {
+        let w=FACE_DATA[p+3].to_i32()
+        let h=FACE_DATA[p+4].to_i32()
+        let x=ox+FACE_DATA[p+1].to_i32()-8
+        let y=oy+FACE_DATA[p+2].to_i32()-32+(if size_px==0 { 11 } else { size_px-1 })
+        for j:i32 in 0..h {
+            for i:i32 in 0..w {
+                let k=(j*w+i).to_u64()
+                let pair=FACE_DATA[p+5+k/2]
+                let ink=if k%2==0 { pair&15 } else { pair>>4 }
+                if ink!=0 { fb_blend_cov(mut fb,x+i,y+j,col,ink*17,clip) }
+            }
+        }
+        return FACE_DATA[p].to_i32()
+    }
     let adv = aa_char_adv(ch, size_px)
     let olen = AA_LEN[idx].to_u64()
     if olen == 0 { return adv }

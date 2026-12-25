@@ -26,6 +26,19 @@ def package(folder: Path, target: str = "rbd-core", extra_ffi: str = ""):
     mods, caps = TARGETS[target]
     for mod in mods:
         shutil.copyfile(ROOT / "src" / f"{mod}.blood", folder / f"{mod}.blood")
+    if "aa_font" in mods:
+        # Only the live session ships the fixed-size text atlas. Portable targets use strokes.
+        atlas = bytes(1)
+        if target == "rbd-session":
+            atlas = (ROOT / "platform/fonts/ui.rba").read_bytes()
+            if hashlib.sha256(atlas).hexdigest() != "4a3877ad218949af62234110096834d85a9e5b368b5ec35996b97ae2f31d132f":
+                raise ValueError("unexpected UI atlas")
+            icons = (ROOT / "platform/icons/icons.rba").read_bytes()
+            if hashlib.sha256(icons).hexdigest() != "2c795b55ec847c02cf868a529287f8a2153e6c6d60a541d6f27d1b8a3d005a0f":
+                raise ValueError("unexpected icon atlas")
+            atlas += icons
+        data = "".join(f"\\x{n:02x}" for n in atlas)
+        (folder / "face_data.blood").write_text(f'namespace rbd\nconst FACE_DATA: [u8;{len(atlas)}] = b"{data}"\n')
     caps_str = ", ".join(caps)
     ffi = f", ffi: Ffi {{ symbols: [\"{extra_ffi}\"] }}" if extra_ffi else ""
     (folder / "package.blood").write_text(
@@ -69,7 +82,7 @@ def blood(folder: Path, *args: str):
 
 def fingerprint() -> str:
     digest = hashlib.sha256()
-    for pat in ("src/*.blood", "proofs/*.lean", "proofs/*.tla", "tests/*.py", "tests/*.blood", "tests/*.c",
+    for pat in ("src/*.blood", "platform/fonts/*", "platform/icons/*", "proofs/*.lean", "proofs/*.tla", "tests/*.py", "tests/*.blood", "tests/*.c",
                 "tests/golden/*.png", "platform/*.sh", "platform/*.py", "platform/*.m", "platform/*.[ch]",
                 "platform/client-abi/*.[ch]", "platform/toolkits/*", "build.py", "verify*.sh"):
         for f in sorted(ROOT.glob(pat)):

@@ -17,12 +17,12 @@ int main(void) {
     assert(!setenv("RBD_TEST_TOOLKITS","1",1));
     assert(rbd_start(2)>0);
     static uint8_t current[1280*800*4], before[sizeof current], input[96];
-    for (int id=23;id<=24;id++) assert(!rbd_launch(id,320,400));
-    int frames[25]={0};
-    while (frames[23]<2 || frames[24]<2) {
+    for (int id=28;id<=29;id++) assert(!rbd_launch(id,320,400));
+    int frames[30]={0};
+    while (frames[28]<2 || frames[29]<2) {
         int id=rbd_next(input,sizeof input)-100;
-        assert(id==23 || id==24);
-        int x=(id-23)*320;
+        assert(id==28 || id==29);
+        int x=(id-28)*320;
         assert(rbd_copy(id,current,sizeof current,x,0)==1);
         if (!frames[id]++) {
             assert(rbd_copy(id,before,sizeof before,x,0)==1);
@@ -37,5 +37,5 @@ int main(void) {
             assert(changed);
         }
     }
-    assert(!rbd_stop(23) && !rbd_stop(24));
+    assert(!rbd_stop(28) && !rbd_stop(29));
 }

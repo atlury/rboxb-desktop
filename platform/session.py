@@ -12,7 +12,7 @@ ABI = {
 }
 
 def package(folder):
-    build.TARGETS["rbd-session"] = (build.CORE_MODULES + ["desktop","tray","accessories","utilities","activity","session"], [".Env", ".Fs"])
+    build.TARGETS["rbd-session"] = (build.CORE_MODULES + ["desktop","tray","accessories","utilities","activity","native","extra","session"], [".Env", ".Fs"])
     build.package(folder, "rbd-session", '", "'.join("rbd_"+name for name in ABI))
 
 def check_abi(shards):

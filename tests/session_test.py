@@ -319,7 +319,7 @@ with TemporaryDirectory() as tmp:
                 expect("frame 5 4")
             elif i==6:
                 assert {"day 1","day 28","Previous","Next","Today"}<=a.keys()
-                for epoch,cmd in enumerate(("day 28","Previous","Next","Today"),2):
+                for epoch,cmd in enumerate(("day 28","Previous","Next","Today","Month","day 5","Day","Week","^","v"),2):
                     send(f"click {grant}.{epoch} {cmd}")
                     expect(f"frame 6 {epoch+1}")
             elif i==7:
@@ -456,6 +456,27 @@ with TemporaryDirectory() as tmp:
         send("click 25.3 Processes")
         assert "RSS" in tree(8,"26.2")
         print("Activity pause, hidden suspension, Tasks search, sorting and both link paths OK")
+        for grant,(i,name,action) in enumerate(((23,"To-Do","row 1"),(24,"Updates","row 2"),
+                (26,"Drive Setup","Refresh"),(27,"Disk Usage","Rescan"),(25,"Logs","Live")),27):
+            send("open "+name)
+            pid=int(expect(f"launch {i} pid ").split()[-1])
+            epoch=3 if i==25 else 2
+            expect(f"frame {i} {epoch}")
+            if i>=26: service(pid)
+            a=tree(i,f"{grant}.{epoch}")
+            assert "Content" in a and action in a,(name,a)
+            if i>=26: assert "row 0" in a
+            send(f"click {grant}.{epoch} {action}")
+            expect(f"frame {i} {epoch+1}")
+            a=tree(i,f"{grant}.{epoch+1}")
+            assert "Content" in a
+            if i==25: assert "Resume" in a
+            if i==24:
+                send("text Tracker")
+                expect("frame 24 4")
+                a=tree(24,f"{grant}.4")
+                assert "row 1" in a and "row 0" not in a
+            print(name,"OK")
         send("return")
         assert proc.wait(timeout=3)==0
         print("PTY commands, unknown command refusal, palette, line limit and quiet output OK")

@@ -1,3 +1,53 @@
+Native app layouts and launchers on the Zero 2 W
+Source SHA-256 08598ea12a1b4b5f961b4d22950b58dffed28c58ac093d3068c61e49c624925a
+USB trial, unprivileged Linux ARM64, HDMI 1920 x 1080 at 60 Hz
+bin/arm64/rbd-session 502496 bytes 450d4bd4f4c8eed831a7471bff75f6c9cf1c8e4c27a74e6fe30efb7a27bd4f9c
+platform/pi-session.png 244917 bytes b5020e54211c2003f944ec3505d4d598459416289749d143395cf73555761bbd
+platform/pi-activity.png 284429 bytes b2de400d39c6ed7feaec6163020c40cf041379fa51ae7d33483e2d67101650bc
+platform/pi-night.png 272251 bytes cc56faba74beb41d7f4dc2751d86d3bcb6ed48c96d395e8a4ba986d17fc9649c
+
+Five rboxb diagnostics from b5d6656 were hash-checked and exercised on the board.
+The display was reloaded without boot changes. The saved note hash was unchanged.
+Full-resolution crops and the limits of each view are in platform/gallery.
+Linux toolkit fixtures passed 5/5, including Qt and GTK in slots 28 and 29.
+Separate headless run opened all 27 renderers together with NoNewPrivs and
+seccomp. Of 20 service children, 18 had filters. Terminal and Media did not.
+The 4096-byte document round trip and Tracker cross-batch navigation passed.
+This run did not measure latency, PSS or test untrusted applications.
+
+Pi tests/session_test.py --pcm
+nice input=0 render=1
+Tray names, keyboard, hit boundaries, display idle mode and folded graph suspension OK
+Four processes, kernel filters, named selection, paging, case-insensitive search and stale refusal OK
+Dirty close refusal, private save, reopen, cursor movement and undo/redo OK
+Stopped peer, calculator input, partial update, movement, crash, relaunch OK
+Search, transfer, workspace pointer and hidden edit retention OK
+Pointer hit, maximize, snap, resize and dirty document continuity OK
+External save conflict and no-clobber recovery OK
+Clock OK
+Calendar OK
+Activity OK
+Tasks OK
+Power OK
+Doctor OK
+Preferences OK
+Keymap OK
+FontBook OK
+Notes OK
+People OK
+Diff OK
+HexView OK
+One-file extraction, redaction, exclusive capture, viewer and private controls OK
+HDMI PCM kept running during renderer suspension and reached frame 20 in 14 commits
+Activity pause, hidden suspension, Tasks search, sorting and both link paths OK
+To-Do OK
+Updates OK
+Drive Setup OK
+Disk Usage OK
+Logs OK
+PTY commands, unknown command refusal, palette, line limit and quiet output OK
+
+Prior USB run and measurements on the earlier build
 USB trial on Raspberry Pi Zero 2 W, Bootstrapo 7.2.11-zero2w-r48 aarch64
 Desktop code 45852ea with rboxb b5d6656d86c23dec9ac5ae29384a5295c96a6a7b
 Source SHA-256 9b818850cc38a29639ea6455ad434ffc1f5aecb3ce844bbaa2737ab89ff6ddda

@@ -43,7 +43,7 @@ The [ALSA PCM](https://www.alsa-project.org/alsa-doc/alsa-lib/pcm.html) check wr
 
 ## USB desktop trial
 
-The [Blood session](../src/session.blood) uses the kit typeface and window painters with its own [landscape, shortcuts and Deskbar](../src/desktop.blood). The 22 launchable clients use [RBD2](client-abi/rbd_scene.c) over private packet sockets. The new ARM64 binary is separate from the nine portable targets. The Pi supplies libdrm, ALSA and libc. No X server, Wayland server or network listener is required.
+The [Blood session](../src/session.blood) uses [Noto and Olo artwork](gallery/README.md) and shared [controls](../src/native.blood) with its own [landscape, shortcuts and Deskbar](../src/desktop.blood). The 27 launchable clients use [RBD2](client-abi/rbd_scene.c) over private packet sockets. The new ARM64 binary is separate from the nine portable targets. The Pi supplies libdrm, ALSA and libc. No X server, Wayland server or network listener is required.
 
 Use the build environment above. In the disposable cross-build container, install the libdrm headers, expose `xf86drm.h` and `xf86drmMode.h` in `/tmp/pi`, keep `drm.h` and companions in `/usr/include/libdrm` and provide the target's trusted ARM64 `libdrm.so.2` as `/tmp/libdrm.so`. Provide the ALSA headers under /tmp/pi/alsa and the target libasound.so.2 as /tmp/libasound.so. Supply the matching libm.so, libc.so.6 and dynamic loader in /tmp when the cross-compiler sysroot differs. The build checks the emitted LLVM parameter lists against the declared C ABI, then cross-links for the A53.
 
@@ -125,6 +125,10 @@ For a line like `window 4 4.2`, send `click 4.2 7` to activate the named button.
 | `open Tracker`, `open StyledEdit`, `open Terminal`, `open DeskCalc` | Launch or bring forward, restore if minimized |
 | `deskbar`, `palette`, `alttab` | Fold the bar, open app search or switch between visible windows. F1 searches all clients. Use letters, arrows, Enter, 1 through 9 or Esc |
 | `workspace 2`, `send 2` | Switch to desk 2 or move the focused window there. Alt+1 through 4 switches, Shift+Alt+1 through 4 sends. Drag a title tab onto a workspace preview to send it |
+| `open Logs`, `kind`, `pause` | Filter the last 15 session events by type, toggle updates or type a search. The time source is the display clock. |
+| `open Disk Usage`, `open Drive Setup`, `row 0`, `refresh` | Choose a mounted volume by zero-based row or by arrow keys. Counts are snapshots. The ring and bar show used, reserved and available space. |
+| `open To-Do`, `open Updates` | Select rows in two nonpersistent previews. No service or install action. |
+| `dayview`, `week`, `month`, `earlier`, `later` | Change Calendar view or time range. |
 | `day 25`, `refresh` | In Calendar, select a date in the displayed month or return to today. Click the Deskbar date for Calendar or its time for Clock |
 | `overview`, `memory`, `pause`, `resume`, `refresh` | Select and control Activity readings |
 | `text Term`, `key esc`, `sort 1` | In Tasks, type a filter, clear it or sort by RSS. Columns 0 through 3 are PID, RSS, Anon and Threads. |

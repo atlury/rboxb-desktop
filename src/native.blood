@@ -1,0 +1,127 @@
+namespace rbd
+
+// All coordinates are pixels at native scale, with half-open right and bottom edges.
+const TAB_H:i32=21
+fn tab_width(title:[u8]) -> i32 { label_width(title,12,true)+48 }
+fn client_rect(w:WmWindow) -> Rect { rect_new(w.x+4,w.y+TAB_H+4,w.x+w.w-4,w.y+w.h-4) }
+
+fn bevel(mut fb:Framebuffer,r:Rect,hi:Rgba,lo:Rgba,c:Rect) {
+    fb_fill_rect(mut fb,rect_new(r.x1,r.y1,r.x2,r.y1+1),c,hi)
+    fb_fill_rect(mut fb,rect_new(r.x1,r.y1,r.x1+1,r.y2),c,hi)
+    fb_fill_rect(mut fb,rect_new(r.x1,r.y2-1,r.x2,r.y2),c,lo)
+    fb_fill_rect(mut fb,rect_new(r.x2-1,r.y1,r.x2,r.y2),c,lo)
+}
+
+fn inset(mut fb:Framebuffer,r:Rect,fill:Rgba,t:UiTheme,c:Rect) {
+    fb_fill_rect(mut fb,r,c,fill)
+    bevel(mut fb,r,c_mix(t.border,t.ink,35),t.border_hi,c)
+}
+
+fn desk_window(mut fb:Framebuffer,r:Rect,title:[u8],t:UiTheme,active:bool,c:Rect) {
+    let x=r.x1
+    let y=r.y1
+    let right=x+tab_width(title)
+    let tab=rect_new(x,y,right,y+TAB_H)
+    let body=rect_new(x,y+TAB_H,r.x2,r.y2)
+    let top=if active { t.tab_top } else { t.panel_alt }
+    let bot=if active { t.tab_bot } else { c_mix(t.panel_alt,t.border,22) }
+    let ink=if active { t.tab_fg } else { t.ink }
+    let edge=c_mix(bot,ink,63)
+    aa_draw_shadow(mut fb,body,1,6,48,3,c)
+    fb_fill_rect(mut fb,body,c,t.panel)
+    bevel(mut fb,body,t.border,t.border,c)
+    bevel(mut fb,rect_new(x+1,body.y1+1,r.x2-1,r.y2-1),t.border_hi,c_mix(t.panel,t.border,54),c)
+    aa_fill_grad_v(mut fb,tab,c,top,bot)
+    bevel(mut fb,tab,edge,edge,c)
+    bevel(mut fb,rect_new(x+1,y+1,right-1,tab.y2-1),c_mix(top,t.border_hi,57),bot,c)
+    aa_draw_text(mut fb,x+24,y+4,title,12,true,ink,c)
+    for i:i32 in 0..3 {
+        let box=if i==0 { rect_new(x+5,y+4,x+18,y+17) }
+            else if i==1 { rect_new(right-14,y+8,right-5,y+17) } else { rect_new(right-18,y+4,right-11,y+11) }
+        aa_fill_grad_v(mut fb,box,c,c_mix(top,c_hex(0xffffff),65),c_mix(bot,edge,22))
+        bevel(mut fb,box,edge,edge,c)
+    }
+}
+
+fn caption(mut fb:Framebuffer,x:i32,y:i32,s:[u8],bold:bool,t:UiTheme,c:Rect) {
+    aa_draw_text(mut fb,x,y,s,12,bold,t.ink,c)
+}
+
+fn center_text(mut fb:Framebuffer,r:Rect,s:[u8],bold:bool,t:UiTheme,c:Rect) {
+    caption(mut fb,(r.x1+r.x2-label_width(s,12,bold))/2,(r.y1+r.y2-13)/2,s,bold,t,rect_intersect(r,c))
+}
+
+fn native_button(mut fb:Framebuffer,r:Rect,s:[u8],cmd:[u8],t:UiTheme,c:Rect) needs { PanelIO } {
+    let live=cmd.len!=0
+    let edge=if live { c_mix(t.border,t.ink,45) } else { t.border }
+    aa_fill_grad_v(mut fb,r,c,c_mix(t.surface,t.panel,30),if live { t.panel_alt } else { t.panel })
+    bevel(mut fb,r,edge,edge,c)
+    bevel(mut fb,rect_new(r.x1+1,r.y1+1,r.x2-1,r.y2-1),t.border_hi,c_mix(t.panel_alt,t.border,48),c)
+    let palette=t
+    if live { bind_action(s,cmd,r) } else { palette.ink=t.muted }
+    center_text(mut fb,r,s,false,palette,c)
+}
+
+fn native_tab(mut fb:Framebuffer,r:Rect,s:[u8],cmd:[u8],active:bool,t:UiTheme,c:Rect) needs { PanelIO } {
+    let fill=if active { t.surface } else { t.panel_alt }
+    let edge=c_mix(t.ink,t.panel,40)
+    for i:i32 in 0..r.y2-r.y1 {
+        let pad=(r.y2-r.y1-i)/3
+        let y=r.y1+i
+        fb_fill_rect(mut fb,rect_new(r.x1+pad,y,r.x2-pad,y+1),c,edge)
+        if i>0 { fb_fill_rect(mut fb,rect_new(r.x1+pad+1,y,r.x2-pad-1,y+1),c,if i==1 { t.border_hi } else { fill }) }
+    }
+    center_text(mut fb,r,s,active,t,c)
+    bind_action(s,cmd,r)
+}
+
+fn table_head(mut fb:Framebuffer,r:Rect,t:UiTheme,c:Rect) {
+    inset(mut fb,r,t.surface,t,c)
+    aa_fill_grad_v(mut fb,rect_new(r.x1+1,r.y1+1,r.x2-1,r.y1+18),r,t.panel,t.panel_alt)
+    fb_fill_rect(mut fb,rect_new(r.x1+1,r.y1+18,r.x2-1,r.y1+19),r,t.border)
+}
+
+fn field_search(mut fb:Framebuffer,r:Rect,s:[u8],t:UiTheme,c:Rect) {
+    inset(mut fb,r,t.surface,t,c)
+    draw_icon16(mut fb,r.x1+4,r.y1+4,IC_SEARCH,r)
+    aa_draw_text(mut fb,r.x1+26,r.y1+5,s,12,false,t.muted,r)
+}
+
+fn strip(mut fb:Framebuffer,t:UiTheme,c:Rect) {
+    fb_fill_rect(mut fb,rect_new(0,0,c.x2,26),c,t.panel)
+    fb_fill_rect(mut fb,rect_new(0,26,c.x2,27),c,t.border)
+}
+
+fn menu_item(mut fb:Framebuffer,mut x:i32,s:[u8],cmd:[u8],t:UiTheme,c:Rect) needs { PanelIO } {
+    caption(mut fb,x,7,s,false,t,c)
+    let end=x+aa_text_width(s,12)
+    if cmd.len>0 { bind_action(s,cmd,rect_new(x-5,0,end+5,27)) }
+    x=end+17
+}
+
+fn terminal_tabs(mut fb:Framebuffer,app:PanelState,t:UiTheme,c:Rect) needs { PanelIO } {
+    strip(mut fb,t,c)
+    let x=16i32
+    menu_item(mut fb,mut x,b"Terminal",b"",t,c)
+    menu_item(mut fb,mut x,b"Recall",b"key up",t,c)
+    menu_item(mut fb,mut x,b"Clear",b"clear",t,c)
+    menu_item(mut fb,mut x,b"Close",b"close",t,c)
+    aa_draw_text(mut fb,c.x2-148,7,b"Local diagnostics",12,false,t.muted,c)
+    let badge=t
+    badge.ink=c_hex(0xffffff)
+    for i:i32 in 0..26 {
+        let pad=(25-i)/3
+        fb_fill_rect(mut fb,rect_new(12+pad,35+i,83-pad,36+i),c,c_hex(0x863229))
+        if i>0 { fb_fill_rect(mut fb,rect_new(13+pad,35+i,82-pad,36+i),c,c_hex(0xd83d2b)) }
+    }
+    center_text(mut fb,rect_new(12,35,83,61),b"RBOXB",true,badge,c)
+    let step=if c.x2>=750 { 122 } else { (c.x2-98)/5 }
+    for i:i32 in 0..5 {
+        let k:[u8]=if i==0 { b"uname"[..] } else if i==1 { b"date"[..] } else if i==2 { b"id"[..] } else if i==3 { b"uptime"[..] } else { b"whoami"[..] }
+        let cmd=std.bytes.Bytes.new()
+        cmd.push_str("run "); cmd.push_bytes(k)
+        let r=rect_new(89+step*i,35,87+step*(i+1),61)
+        native_tab(mut fb,r,k,cmd.view_of(),std.bytes.eq(app.last.buf[..app.last.gap_start],k),t,c)
+        if step>=108 { draw_icon16(mut fb,r.x1+13,r.y1+5,34,r) }
+    }
+}

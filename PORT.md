@@ -12,7 +12,7 @@ The important link is `spawn_and_register_managed_applet` in `applets/display/sr
 
 ### Application inventory
 
-The session hosts Deskbar and the switch palette. Each of the other 22 families launches a private process. Four start by default. [Window management](src/session.blood), [system and document views](src/utilities.blood) and [accessories](src/accessories.blood) share the same event protocol. The Pi opened all 22 simultaneously. This table distinguishes tested slices from remaining product work.
+The session hosts Deskbar and the switch palette. Each of the other 22 families launches a private process. Four start by default. [Window management](src/session.blood), [system and document views](src/utilities.blood) and [accessories](src/accessories.blood) share the same event protocol. Five [additional views](src/extra.blood) bring the total to 27. All 27 ran together on the Pi at the headless test geometry. Large surfaces still share the 24 MiB scene limit. This table distinguishes tested slices from remaining product work.
 
 | Rust entry | Available now | Remaining work |
 |---|---|---|
@@ -29,7 +29,7 @@ The session hosts Deskbar and the switch palette. Each of the other 22 families 
 | screenshot | Explicit focused Enter or USB capture, masks client bodies and saves an exclusive preview | User-selected rectangle and destination, revocable sharing |
 | doctor | Inspect private directory, session user and groups, service filter, privileges, clock and swap | End-to-end service probes and recovery actions |
 | media | ALSA playback worker, audio-position-driven RGB preview, skip stale frames after a pause | General containers, seeking, device changes and measured lip sync |
-| calendar | UTC month grid, select a date to see its distance from today, month navigation and time source label | Local time zones, appointments and notifications |
+| calendar | UTC day, week and month grids, select a date to see its distance from today, month navigation and time source label | Local time zones, appointments and notifications |
 | mail / notes | Notes stores a private editable Notes.txt document | Structured messages, mail transport and search |
 | power | USB link and available battery capacity on refresh | Hardware change subscription, remaining-time estimates |
 | people | A private free-text People.txt address book | Field validation, search and duplicate handling |
@@ -40,6 +40,22 @@ The session hosts Deskbar and the switch palette. Each of the other 22 families 
 | tasks | Filter names and sort a read-only snapshot of the top 127 by PID, RSS, anonymous resident memory or threads | Full paging beyond the snapshot, per-process CPU deltas and stable identity for any future process actions |
 | expander | Check a bounded single-file ustar archive, save to an exclusive fixed name | Multiple entries, compressed input and transaction recovery |
 | keymap | Save QWERTY or a Y/Z swap for the physical keyboard | Full layouts, modifiers, repeat policy and configurable shortcuts |
+
+### Connecting rboxb
+
+The [rboxb inventory](https://github.com/atlury/rboxb/tree/b5d6656/bin-linux-x86_64) contains 300 Linux x86-64 tools. Only uname, date, uptime, id and whoami have been adapted for the ARM64 [Terminal](platform/diagnostics.py). The other clients use Blood state and narrow platform services. A command name alone does not establish a desktop feature.
+
+| Desktop operation | Reuse or extend | Missing work |
+|---|---|---|
+| Tasks and Activity | ps -J, free, vmstat, iostat, uptime | Check ARM64 field layouts and units. Keep live sampling on existing descriptors. |
+| Drive Setup and Disk Usage | lsblk -J, findmnt -J, blkid, df, du | Cross-build read-only probes. Add cancellable tree accounting and filesystem-specific format and repair support only with a separate write grant. Current sfdisk inspects images. |
+| Tracker, documents and archives | stat, find, file, cp, mv, diff, xxd, tar, unzip | Confine each request to approved objects and expose progress, cancellation and recovery. |
+| Logs | dmesg, logger, syslogd | The current view records window events only. Add scoped, redacted history with retention limits. |
+| Updates | Planned Blood zpk | Signed transaction plan, authorization, execution and restart recovery. Preview data must never authorize an update. |
+| Networking and hardware | ip, ss, rfkill, udhcpc, lsusb | Wi-Fi association, audio route and volume control, device policy and hotplug. |
+| Calendar, To-Do, media, window management | Native Blood models and services | Event storage, recurrence, notifications and codecs. Keep rendering, input and real-time audio independent of command execution. |
+
+First port the three JSON probes. Validate bounded results and versions before updating a view. Use a separate broker with fixed executable identities, argument schemas, deadlines and output limits. Never let a renderer construct a shell command. For privileged operations, bind approval to a specific plan and recheck the target before committing.
 
 ### Eight engine areas
 
@@ -66,7 +82,7 @@ The session hosts Deskbar and the switch palette. Each of the other 22 families 
 | Shared buffers | Two shared client buffers, a retained copy per window and double-buffered KMS output. Direct scanout and GPU composition remain open. |
 | Independent sound | HDMI PCM stayed running while the Media renderer was stopped for 850 ms. It reached frame 20 in 14 commits using silent input. |
 | Compact state | Shared integer vector kit and one executable. The retained wallpaper, window snapshots and scanout pages have a real memory cost. |
-| Dormant subsystems | The sensor worker sleeps between requests. Closed clients stay closed until launched. Four clients start with the trial. The other 18 launch on demand. The ALSA library is linked at startup, the PCM opens on Play. |
+| Dormant subsystems | The sensor worker sleeps between requests. Closed clients stay closed until launched. Four clients start with the trial. The other 23 launch on demand. The ALSA library is linked at startup, the PCM opens on Play. |
 
 ## Order of work
 

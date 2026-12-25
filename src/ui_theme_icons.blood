@@ -278,7 +278,23 @@ const IC_CALC: u8 = 14
 const IC_CALENDAR: u8 = 15
 const IC_ACTIVITY: u8 = 16
 
+// Paired RG and BA nibbles at the final output size. No runtime SVG parser.
+fn kit_icon(mut fb:Framebuffer,x:i32,y:i32,kind:u8,sz:i32,c:Rect) {
+    if FACE_DATA.len<92638 || kind>=24 || (sz!=16 && (sz!=44 || kind>=12)) { return }
+    let off=33886u64+(if sz==16 { 0u64 } else { 12288u64 })+kind.to_u64()*sz.to_u64()*sz.to_u64()*2
+    for j:i32 in 0..sz {
+        for i:i32 in 0..sz {
+            let k=off+2*(j*sz+i).to_u64()
+            let b=FACE_DATA[k+1]
+            if (b&15)==0 { continue }
+            let a=FACE_DATA[k]
+            fb_blend_cov(mut fb,x+i,y+j,Rgba {r:(a>>4)*17,g:(a&15)*17,b:(b>>4)*17,a:255},(b&15)*17,c)
+        }
+    }
+}
+
 fn draw_icon16(mut fb: Framebuffer, ox: i32, oy: i32, kind: u8, clip: Rect) {
+    if kind>=32 { kit_icon(mut fb,ox,oy,kind-32,16,clip); return }
     let outline = c_hex(0x283244)
     if kind == IC_CALC || kind == IC_CALENDAR {
         let calc=kind==IC_CALC

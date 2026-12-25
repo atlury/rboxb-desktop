@@ -11,7 +11,7 @@ fn redacted(frame: [u8],w: i32,h: i32,m: WmManager) -> std.bytes.Bytes {
             let hide=false
             for j: u64 in 0..m.count {
                 let v=m.wins[j]
-                if wm_is_visible(v) && !v.rolled && sx>=v.x && sx<v.x+v.w && sy>=v.y+26 && sy<v.y+v.h {
+                if wm_is_visible(v) && !v.rolled && sx>=v.x && sx<v.x+v.w && sy>=v.y+TAB_H && sy<v.y+v.h {
                     hide=true
                     break
                 }

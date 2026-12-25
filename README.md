@@ -6,13 +6,15 @@ The core uses integer rendering and standalone executables with limited Blood ef
 
 ## Live Pi session
 
-The [USB trial](platform/PI.md#usb-desktop-trial) runs one display owner with 22 launchable clients, Deskbar and the switch palette. Tracker, StyledEdit, Terminal and DeskCalc open initially. The other 18 start on demand. [PORT.md](PORT.md) lists exactly what each app can do and the work left. Boot stays unchanged.
+The [USB trial](platform/PI.md#usb-desktop-trial) runs one display owner with 27 launchable clients, Deskbar and the switch palette. Tracker, StyledEdit, Terminal and DeskCalc open initially. The other 23 start on demand. [PORT.md](PORT.md) lists exactly what each app can do and the work left. Boot stays unchanged.
 
-Click **Apps** to browse the launcher. Use the top-right chevrons or **F2** to fold Deskbar. **F1** searches all 22 apps. Drag a window's yellow tab onto any of the four workspace previews. The date opens Calendar and the time opens Clock. Preferences previews Day and Night using the same drawing code as the live desktop.
+Click the **orb** to browse the launcher. Use the top-right chevrons or **F2** to fold Deskbar. **F1** searches all 27 apps. Drag a window's yellow tab onto any of the four workspace previews. The date opens Calendar and the time opens Clock. Preferences previews Day and Night using the same drawing code as the live desktop.
 
 The [status tray](platform/PI.md#status-tray) works by mouse, keyboard and USB. Press **F3** and use the arrows to explore the six controls. The gauge toggles live graphs, and the bell returns to apps that need attention.
 
 Open **Activity** for live CPU, USB and memory history. Choose **Memory** to see available RAM, completely free pages and cache. **Processes** opens the sortable Tasks list. DeskCalc accepts decimals and keeps results exact, including fractions.
+
+[Native screenshots and artwork credits](platform/gallery/README.md) include the 27-client session's new storage and log views. **Drive Setup** and **Disk Usage** show real, read-only mount data. **Logs** shows recent desktop events. **To-Do** and **Updates** are visual previews with sample data.
 
 ![Day on the Pi at 1920 × 1080 with Tracker, Calendar, Terminal and DeskCalc](platform/pi-session.png)
 

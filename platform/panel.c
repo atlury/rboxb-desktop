@@ -28,6 +28,8 @@
 #include "counters.h"
 static struct counters counters;
 #include <sys/sysinfo.h>
+#include <sys/statvfs.h>
+#include <mntent.h>
 static RbdClientWin win;
 #include <sys/eventfd.h>
 int media_start(int,int);
@@ -57,6 +59,7 @@ static int restrict_panel(int broker) {
         STD(read),STD(write),STD(close),STD(sendto),STD(recvfrom),STD(recvmsg),STD(ppoll),
         STD(exit_group),STD(exit),STD(mmap),STD(munmap),STD(mremap),STD(madvise),STD(brk),
         STD(clock_gettime),STD(futex),STD(rt_sigreturn),STD(getpid),STD(gettid),STD(getrandom),
+        RULE(statfs,broker && (id==26 || id==27)),
         RULE(sysinfo,broker && (id==7 || id==10)),RULE(pread64,broker && id==7),
         RULE(getdents64,broker && (id==TRACKER || id==8 || id==9)),
         RULE(newfstatat,read_files),RULE(fstat,read_files),RULE(geteuid,read_files),
@@ -81,11 +84,11 @@ int rbd_look(void) { return night; }
 int rbd_connect(void) {
     uint32_t size[2];
     if (recv(3,&size,sizeof size,MSG_TRUNC)!=sizeof size || size[1]>1 || fcntl(3,F_SETFD,FD_CLOEXEC) ||
-        rbd_accept(&win,3,size[0]&65535,size[0]>>16) || win.win_id>22) return -1;
+        rbd_accept(&win,3,size[0]&65535,size[0]>>16) || win.win_id>27) return -1;
     night=size[1];
     const char *names[]={"","Tracker","StyledEdit","Terminal","DeskCalc",
         "Clock","Calendar","Activity","Tasks","Power","Doctor","Preferences","Keymap",
-        "FontBook","Notes","People","Diff","HexView","Expander","Viewer","Screenshot","Media","AgentScreens"};
+        "FontBook","Notes","People","Diff","HexView","Expander","Viewer","Screenshot","Media","AgentScreens","To-Do","Updates","Logs","Drive Setup","Disk Usage"};
     prctl(PR_SET_NAME,names[win.win_id]);
     if (prctl(PR_SET_DUMPABLE,0) || attach_service() || restrict_panel(0)) return -1;
     if (open("/dev/null",O_RDONLY)!=-1 || errno!=EPERM ||
@@ -298,7 +301,7 @@ static int diagnostic(const char *cmd,size_t len,char *dst,size_t cap) {
 }
 
 // Fixed, read-only /proc snapshot. Never read command arguments or environments.
-struct task { uint32_t pid,rss,anon,threads; char name[16]; };
+struct task { uint32_t pid,rss,anon; uint16_t threads,uid; char name[15],state; };
 _Static_assert(sizeof(struct task)==32,"Tasks record");
 static int tasks(char *dst) {
     DIR *root=opendir("/proc");
@@ -318,7 +321,7 @@ static int tasks(char *dst) {
         close(fd);
         if (n<=0) { meta[1]++; continue; }
         buf[n]=0;
-        struct task row={0};
+        struct task row={.uid=UINT16_MAX};
         char *rest=buf,*line;
         while ((line=strsep(&rest,"\n"))) {
             if (!strncmp(line,"Name:\t",6)) {
@@ -329,7 +332,14 @@ static int tasks(char *dst) {
             } else if (!strncmp(line,"Pid:",4)) row.pid=strtoul(line+4,NULL,10);
             else if (!strncmp(line,"VmRSS:",6)) row.rss=strtoul(line+6,NULL,10);
             else if (!strncmp(line,"RssAnon:",8)) row.anon=strtoul(line+8,NULL,10);
-            else if (!strncmp(line,"Threads:",8)) row.threads=strtoul(line+8,NULL,10);
+            else if (!strncmp(line,"State:\t",7) && line[7]) row.state=line[7];
+            else if (!strncmp(line,"Uid:",4)) {
+                unsigned long uid=strtoul(line+4,NULL,10);
+                if (uid<UINT16_MAX) row.uid=uid;
+            } else if (!strncmp(line,"Threads:",8)) {
+                unsigned long threads=strtoul(line+8,NULL,10);
+                if (threads<UINT16_MAX) row.threads=threads;
+            }
         }
         if (!row.pid || !row.threads) { meta[1]++; continue; }
         meta[0]++;
@@ -345,6 +355,35 @@ static int tasks(char *dst) {
     memcpy(dst,meta,sizeof meta);
     memcpy(dst+sizeof meta,rows,count*sizeof *rows);
     return sizeof meta+count*sizeof *rows;
+}
+
+// Ship only local, explicitly named mount points and capacity counters.
+struct volume { uint64_t size,free,available,files; char name[16],type[16],path[32]; };
+_Static_assert(sizeof(struct volume)==96,"Storage record");
+static int storage(unsigned char *out) {
+    FILE *f=setmntent("/proc/self/mounts","re");
+    if (!f) return -1;
+    struct mntent m;
+    char buf[2048];
+    int used=0;
+    while (used<8*96 && getmntent_r(f,&m,buf,sizeof buf)) {
+        const char *p=m.mnt_dir;
+        if (strcmp(p,"/") && strcmp(p,"/media/boot") && strcmp(p,"/run") && strcmp(p,"/dev/shm") &&
+            strcmp(p,"/tmp") && strcmp(p,"/var/lib/rboxb-desktop/store")) continue;
+        struct statvfs v;
+        if (statvfs(p,&v) || !v.f_blocks || !v.f_frsize || v.f_blocks>UINT64_MAX/v.f_frsize ||
+            v.f_bfree>v.f_blocks || v.f_bavail>v.f_bfree || v.f_ffree>v.f_files) continue;
+        struct volume row={v.f_blocks*v.f_frsize/1024,v.f_bfree*v.f_frsize/1024,
+            v.f_bavail*v.f_frsize/1024,v.f_files-v.f_ffree,{0},{0},{0}};
+        if (!row.size) continue;
+        snprintf(row.name,sizeof row.name,"%.15s",strrchr(m.mnt_fsname,'/')?strrchr(m.mnt_fsname,'/')+1:m.mnt_fsname);
+        snprintf(row.type,sizeof row.type,"%.15s",m.mnt_type);
+        snprintf(row.path,sizeof row.path,"%.31s",p);
+        memcpy(out+used,&row,sizeof row);
+        used+=sizeof row;
+    }
+    endmntent(f);
+    return used?used:-1;
 }
 
 static int nnp;
@@ -386,6 +425,7 @@ static int fetch(unsigned id,const char *cmd,unsigned char *out) {
             (long)getpid(),(s.freeswap*s.mem_unit)>>20,time(NULL)<1577836800?"check date":"set");
     }
     if (id==8) return tasks(dst);
+    if (id==26 || id==27) return storage(out);
     if (id==9) {
         char ch=0;
         int fd=open("/sys/class/net/usb0/carrier",O_RDONLY|O_CLOEXEC);
@@ -462,7 +502,7 @@ static int serve(struct message *m,size_t n) {
 }
 
 static int attach_service(void) {
-    if (win.win_id==CALC || win.win_id==13 || win.win_id==20 || win.win_id==22) return 0;
+    if (win.win_id==CALC || win.win_id==13 || win.win_id==20 || (win.win_id>=22 && win.win_id<=25)) return 0;
     if (win.win_id==21 && (tick=eventfd(0,EFD_CLOEXEC|EFD_NONBLOCK))<0) return -1;
     int s[2];
     if (socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,s)) return -1;

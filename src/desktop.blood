@@ -4,7 +4,7 @@ namespace rbd
 @derive(Copy)
 struct Shelf {
     night: bool=false, folded: bool=false, search: bool=false, query: [u8;16]=[0u8;16], used: u64=0, cursor: u64=0,
-    minute: i32= -1, ids: [u8;22]=[0u8;22], count: u64=0,
+    minute: i32= -1, ids: [u8;27]=[0u8;27], count: u64=0,
 }
 
 fn on_desk(m: WmManager,w: WmWindow) -> bool {
@@ -102,26 +102,12 @@ fn panel_bar(mut fb: Framebuffer,m: WmManager,t: UiTheme,s: Shelf,a: Tray) {
     fb_fill_rect(mut fb,r,clip,t.panel)
     aa_stroke_rrect(mut fb,r,0,t.border,clip)
     aa_fill_grad_v(mut fb,rect_new(x+1,1,clip.x2,40),clip,t.border_hi,t.panel)
-    draw_olo_orb(mut fb,x+22,20,11,clip)
-    if short {
-        let info=std.bytes.Bytes.new()
-        info.push_str("Desk ")
-        info.push_u64(m.desk.to_u64()+1)
-        info.push_str(" / ")
-        info.push_u64(s.count)
-        info.push_str(if s.count==1 { " app" } else { " apps" })
-        aa_draw_text(mut fb,x+39,14,info.view_of(),11,true,t.ink,clip)
-    } else {
-        aa_draw_text(mut fb,x+41,12,b"Apps",15,true,t.ink,clip)
-        aa_draw_text(mut fb,x+99,14,b"F1",12,false,t.muted,clip)
-        draw_icon16(mut fb,x+118,12,IC_SEARCH,clip)
-    }
-    fb_fill_rect(mut fb,rect_new(x+144,7,x+145,33),clip,t.border)
-    for i: i32 in 0..2 {
-        let y=if short { 12+i*6 } else { 25-i*6 }
-        let d=if short { 5 } else { -5 }
-        for j: i32 in 0..2 {
-            aa_fb_line_q8(mut fb,(x+158+j*12).to_i64()*256,y.to_i64()*256,(x+164).to_i64()*256,(y+d).to_i64()*256,232,t.ink,clip)
+    draw_olo_orb(mut fb,x+86,19,11,clip)
+    for i:i32 in 0..2 {
+        let a=x+158+i*5
+        let b=if short { a-4 } else { a+4 }
+        for j:i32 in 0..2 {
+            aa_fb_line_q8(mut fb,a.to_i64()*256,(16+j*8).to_i64()*256,b.to_i64()*256,20*256,175,t.muted,clip)
         }
     }
     if short { return }
@@ -155,7 +141,7 @@ fn panel_bar(mut fb: Framebuffer,m: WmManager,t: UiTheme,s: Shelf,a: Tray) {
         let caption=b"Workspace "
         let number: [u8;1]=[49+m.desk]
         aa_draw_text(mut fb,x+11,first-21,caption,12,true,t.ink,clip)
-        aa_draw_text(mut fb,x+11+aa_text_width(caption,12),first-21,number[..],12,true,t.ink,clip)
+        aa_draw_text(mut fb,x+11+label_width(caption,12,true),first-21,number[..],12,true,t.ink,clip)
     }
     if s.count==0 { aa_draw_text(mut fb,x+14,first+4,if s.search { b"No matches"[..] } else { b"Open apps with F1"[..] },12,false,t.muted,clip) }
     let focused=panel_focus(m)
@@ -173,75 +159,26 @@ fn panel_bar(mut fb: Framebuffer,m: WmManager,t: UiTheme,s: Shelf,a: Tray) {
 
 
 fn desk_theme(night: bool) -> UiTheme {
-    let t=if night { ui_get_theme(9) } else { ui_theme_light(0,CHROME_BEOS_TAB,0xb2d0ff,0x83b6fc,0xfff2d6,0xdeecff,0xdce4ef,0x2468cc,0xffde49,0xffc315) }
+    let t=if night { ui_get_theme(9) } else { ui_theme_light(0,CHROME_BEOS_TAB,0xb2d0ff,0x83b6fc,0xfff2d6,0xdeecff,0xdce3ee,0x2468cc,0xffde49,0xffc315) }
     t.chrome=CHROME_BEOS_TAB
     t.tab_top=c_hex(0xffe258)
     t.tab_bot=c_hex(0xffc619)
     t.tab_fg=c_hex(0x181609)
-    if !night { t.panel_alt=c_hex(0xd2dce9); t.muted=c_hex(0x435369); t.border=c_hex(0x8694a5) }
+    if !night { t.panel_alt=c_hex(0xd2d9e5); t.sel_bg=c_hex(0xc4d6f2); t.ink=c_hex(0x0b111b); t.muted=c_hex(0x435369); t.border=c_hex(0x8694a5) }
     t
 }
 
-fn shortcut(i: i32) -> u8 {
-    if i==0 { 1 } else if i==1 { 14 } else if i==2 { 6 } else if i==3 { 7 } else { 11 }
+fn shortcut(i:i32) -> u8 {
+    let apps:[u8;8]=[1,14,6,7,3,27,26,11]
+    apps[i.to_u64()]
 }
 
-fn shortcut_at(w: i32,h: i32,x: i32,y: i32) -> u8 {
+fn shortcut_at(w:i32,h:i32,x:i32,y:i32) -> u8 {
     if x<w-276 || x>=w-186 { return 0 }
     if y>=h-98 && y<h-22 { return 11 }
-    if y>=14 && y<398 && (y-14)%96<78 { return shortcut((y-14)/96) }
+    let count=if h>=820 { 7 } else { 4 }
+    if y>=14 && y<14+96*count && (y-14)%96<78 { return shortcut((y-14)/96) }
     0
-}
-
-// Small enamel icons. Draw the body and bevel at output resolution.
-fn tile_face(mut fb: Framebuffer,r: Rect,a: u32,b: u32,clip: Rect) {
-    aa_fill_rrect(mut fb,r,3,c_hex(0x344251),clip)
-    aa_fill_grad_v(mut fb,rect_new(r.x1+1,r.y1+1,r.x2-1,r.y2-1),clip,c_hex(a),c_hex(b))
-    fb_fill_rect(mut fb,rect_new(r.x1+2,r.y1+1,r.x2-2,r.y1+2),clip,c_mix(c_hex(a),c_hex(0xffffff),70))
-}
-
-fn shelf_icon(mut fb: Framebuffer,x: i32,y: i32,id: u8,c: Rect) {
-    let r=rect_new(x+4,y+5,x+40,y+40)
-    aa_draw_shadow(mut fb,r,4,5,90,3,c)
-    if id==1 {
-        tile_face(mut fb,rect_new(x+1,y+4,x+19,y+21),0xffde71,0xffb42d,c)
-        tile_face(mut fb,rect_new(x+1,y+9,x+41,y+39),0xffde71,0xe89618,c)
-        tile_face(mut fb,rect_new(x+5,y+12,x+38,y+26),0xfefefe,0xd7e7ff,c)
-        tile_face(mut fb,rect_new(x+3,y+16,x+44,y+41),0xffea9a,0xffbf34,c)
-    } else if id==14 || id==6 {
-        tile_face(mut fb,r,0xffffff,0xe0e9f6,c)
-        if id==6 {
-            tile_face(mut fb,rect_new(x+4,y+4,x+40,y+16),0xff765c,0xd8352b,c)
-            for j: i32 in 0..4 { tile_face(mut fb,rect_new(x+9+8*j,y+1,x+12+8*j,y+10),0xf9fcff,0x8395a8,c) }
-            for j: i32 in 0..15 {
-                let l=x+8+6*(j%5)
-                let b=y+20+6*(j/5)
-                fb_fill_rect(mut fb,rect_new(l,b,l+4,b+4),c,if j==7 { c_hex(0xff671c) } else { c_hex(0x4578b8) })
-            }
-        } else {
-            for j: i32 in 0..5 { fb_fill_rect(mut fb,rect_new(x+10,y+12+j*5,x+32,y+13+j*5),c,c_hex(0x89a8d1)) }
-            for i: i32 in 0..3 {
-                aa_fb_line_q8(mut fb,(x+18+i).to_i64()*256,(y+38).to_i64()*256,(x+39+i).to_i64()*256,(y+14).to_i64()*256,
-                    if i==0 { 1050i64 } else if i==1 { 780i64 } else { 300i64 },if i==0 { c_hex(0x192c47) } else if i==1 { c_hex(0x1575ec) } else { c_hex(0x97dfff) },c)
-            }
-        }
-    } else if id==7 {
-        tile_face(mut fb,r,0xeef4ff,0x8196af,c)
-        tile_face(mut fb,rect_new(x+7,y+8,x+37,y+37),0x162439,0x363f57,c)
-        let v: [i32;5]=[6,12,9,20,15]
-        for j: i32 in 0..5 {
-            let l=x+10+5*j
-            fb_fill_rect(mut fb,rect_new(l,y+33-v[j.to_u64()],l+3,y+33),c,if j<3 { c_hex(0x68eda9) } else { c_hex(0x66caff) })
-        }
-    } else {
-        tile_face(mut fb,r,0xe5f0ff,0x7788a0,c)
-        for j: i32 in 0..3 {
-            let top=y+j*10+12
-            let l=if j==1 { x+27 } else { x+12 }
-            fb_fill_rect(mut fb,rect_new(x+8,top,x+36,top+3),c,c_hex(0x344352))
-            tile_face(mut fb,rect_new(l,top-3,l+7,top+6),0xffffff,0x5480c3,c)
-        }
-    }
 }
 
 // Layered gradients follow smooth cubic profiles. Only wallpaper changes regenerate the raster.
@@ -251,15 +188,16 @@ fn landscape(mut fb: Framebuffer,night: bool) {
     let h=c.y2
     let t=desk_theme(night)
     paint_sky(mut fb,night,c)
-    for i: i32 in 0..5 {
+    for i:i32 in 0..8 {
+        if h<820 && i>=4 && i<7 { continue }
         let id=shortcut(i)
-        let y=if i==4 { h-92 } else { 20+i*96 }
+        let y=if i==7 { h-92 } else { 20+i*96 }
         let x=w-232
-        shelf_icon(mut fb,x-22,y,id,c)
+        kit_icon(mut fb,x-22,y,panel_icon(id)-32,44,c)
         let name=panel_name(id)
-        let l=x-aa_text_width(name,13)/2
-        let text=if night || i==4 { c_hex(0xffffff) } else { t.ink }
-        aa_draw_text(mut fb,l,y+52,name,13,true,text,c)
+        let l=x-aa_text_width(name,12)/2
+        let text=if night || y+52>h*54/100 { c_hex(0xffffff) } else { t.ink }
+        aa_draw_text(mut fb,l,y+52,name,12,false,text,c)
     }
 }
 
