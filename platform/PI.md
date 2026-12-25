@@ -43,16 +43,19 @@ The [ALSA PCM](https://www.alsa-project.org/alsa-doc/alsa-lib/pcm.html) check wr
 
 ## USB desktop trial
 
-The [Blood session](../src/session.blood) uses the same vector type, wallpaper, window and widget painters as the classic showcase. The 22 launchable clients use [RBD2](client-abi/rbd_scene.c) over private packet sockets. The new ARM64 binary is separate from the nine portable targets. The Pi supplies libdrm, ALSA and libc. No X server, Wayland server or network listener is required.
+The [Blood session](../src/session.blood) uses the kit typeface and window painters with its own [landscape, shortcuts and Deskbar](../src/desktop.blood). The 22 launchable clients use [RBD2](client-abi/rbd_scene.c) over private packet sockets. The new ARM64 binary is separate from the nine portable targets. The Pi supplies libdrm, ALSA and libc. No X server, Wayland server or network listener is required.
 
 Use the build environment above. In the disposable cross-build container, install the libdrm headers, expose `xf86drm.h` and `xf86drmMode.h` in `/tmp/pi`, keep `drm.h` and companions in `/usr/include/libdrm` and provide the target's trusted ARM64 `libdrm.so.2` as `/tmp/libdrm.so`. Provide the ALSA headers under /tmp/pi/alsa and the target libasound.so.2 as /tmp/libasound.so. Supply the matching libm.so, libc.so.6 and dynamic loader in /tmp when the cross-compiler sysroot differs. The build checks the emitted LLVM parameter lists against the declared C ABI, then cross-links for the A53.
 
 ```sh
 mkdir -p bin/arm64
 python3 -B platform/session.py bin/arm64/rbd-session
+python3 -B platform/diagnostics.py bin/arm64/rboxb
 ```
 
-For the non-display test, copy the executable and [session test](../tests/session_test.py) to an empty, trusted directory on the board. The test uses a private temporary note. From that directory run the following as the local operator.
+The second command expects [rboxb at b5d6656d](https://github.com/atlury/rboxb/tree/b5d6656d86c23dec9ac5ae29384a5295c96a6a7b) in the adjacent directory and qemu-aarch64 in the cross-build container. It probes the target ABI, checks the 400-byte ARM64 utmp layout and reads running time from CLOCK_BOOTTIME for uptime. The port reuses rboxb sources with build-time adaptations in [diagnostics.py](diagnostics.py).
+
+For the non-display test, copy the executable, its complete sibling rboxb/ directory and the [session test](../tests/session_test.py) to an empty, trusted directory on the board. Keep rboxb/ and the five executables root-owned and unwritable by group and others. The Tracker navigation test expects multiple pages in /usr/bin and a single visible match for WHOAMI. The test uses a private temporary note. From that directory run the following as the local operator.
 
 ```sh
 chpst -u nobody:video setpriv --nnp timeout 80 python3 -IBu session_test.py ./rbd-session
@@ -61,13 +64,15 @@ chpst -u nobody:video setpriv --nnp timeout 5 ./rbd-session --probe
 
 For the optional sound test check that the HDMI PCM is idle. Use the audio group and add `--pcm` after `./rbd-session` on the session test command. It writes silence on the Pi's vc4hdmi card, uses a temporary clip and suspends only its own Media renderer. Allow at least 4 MiB of temporary storage. The test expects the PCM status under card1.
 
-For the physical trial use an authorized Bootstrapo USB connection. The current desktop will stop, so save any work first. Stage `rbd-session`, [pi-trial.sh](pi-trial.sh) as `trial` and a trusted host-generated `SHA256SUMS` covering both files in `/run/rboxb-hdmi/desktop`. The directory and parents must be root-owned and unwritable by others. The launcher drops to nobody with video, input and audio groups and no new privileges. Only the launcher and operator manage the old service and private FIFO. The launcher does not edit boot configuration.
+For the physical trial use an authorized Bootstrapo USB connection. The current desktop will stop, so save any work first. Stage `rbd-session`, the `rboxb/` directory and [pi-trial.sh](pi-trial.sh) as `trial` in `/run/rboxb-hdmi/desktop`. Generate `SHA256SUMS` in the matching trusted host staging directory with `shasum -a 256 rbd-session trial rboxb/{uname,date,id,uptime,whoami} > SHA256SUMS` in Bash or Zsh. Transfer the manifest with the files. The directory and parents must be root-owned and unwritable by others. The launcher drops to nobody with video, input and audio groups and no new privileges. Only the launcher and operator manage the old service and private FIFO. The launcher does not edit boot configuration.
 
 ```sh
 cd /run/rboxb-hdmi/desktop
 sha256sum -c SHA256SUMS
 setsid sh ./trial view </dev/null >session.log 2>&1 &
 ```
+
+A board with an unset clock can use an optional UTC estimate for display. Pass the **host's** current integer Unix time in the trial environment as `RBD_USB_UTC` just before launch. The launcher accepts it only when system time is earlier than 2020, then uses boot-relative elapsed time. Calendar and Clock label this estimate. It has transfer delay and clock drift. The Pi system clock, deadlines, file times and Terminal's `date` remain independent. The Deskbar clock wakes for minute changes only while visible.
 
 Use `short` instead of `view` for an 18-second trial. View mode stays active until explicit return, lost USB carrier, a session failure or reboot. The normal exit handler requests the previous service. If the launcher itself is killed, first stop the trial and use `/sbin/rust-init start mayonnaise-desktop` from the authorized recovery console. On reboot the original enabled service remains selected.
 
@@ -95,20 +100,24 @@ For a line like `window 4 4.2`, send `click 4.2 7` to activate the named button.
 | Command | Behavior |
 |---|---|
 | `open Tracker`, `open StyledEdit`, `open Terminal`, `open DeskCalc` | Launch or bring forward, restore if minimized |
-| `alttab`, `palette` and `key 1` through `key 9` | Switch windows. Escape dismisses the palette |
+| `deskbar`, `palette`, `alttab` | Fold the bar, open app search or switch between visible windows. F1 searches all clients. Use letters, arrows, Enter, 1 through 9 or Esc |
+| `workspace 2`, `send 2` | Switch to desk 2 or move the focused window there. Alt+1 through 4 switches, Shift+Alt+1 through 4 sends. Drag a title tab onto a workspace preview to send it |
+| `day 25`, `refresh` | In Calendar, select a date in the displayed month or return to today. Click the Deskbar date for Calendar or its time for Clock |
 | `move left`, `move right`, `move up`, `move down`, `rollup`, `min` | Move, roll the tab or minimize |
 | `max`, `restore`, `snap l`, `snap r`, `resize DX DY` | Resize with ordered buffer handoff. Snap requires sufficient space for the minimum width |
 | `pointer X Y`, `down`, `up`, `cancel` | Absolute pointer and button commands. Drag a tab or border and release to apply. A tab click rolls up. The left and right tab squares close and maximize |
 | `key X`, `key space`, `key backspace`, `key enter`, `key esc`, `text TEXT` | Send input to the active app |
-| `go /usr`, `refresh`, `key up`, `key down` | Tracker accepts six preset places and a substring filter. Listings are bounded to 64 non-hidden ASCII names of up to 61 bytes. A partial listing is marked |
-| `key left`, `key right`, `save` | Move the edit cursor and save a private document. StyledEdit also accepts recover |
-| `run uname`, `run date`, `run uptime`, `run id`, `run whoami` | Run one preselected system diagnostic on a PTY. No shell expansion |
+| `go /usr`, `refresh`, `key up`, `key down` | Tracker filters six preset places case-insensitively. Select a row with `select 2`, turn pages with `previous` and `next`, clear with Esc |
+| `key left`, `key right`, `save` | Move the edit cursor and save. Home, End, Up and Down move between line positions. `undo` alternates undo and redo for the last edit. StyledEdit also accepts `recover` |
+| `run uname`, `run date`, `run uptime`, `run id`, `run whoami` | Run one approved ARM64 rboxb executable on a PTY. Up recalls the command. The 4 KiB transcript resets on overflow. No shell expansion |
 | `close` | Ask the app to exit. StyledEdit refuses with unsaved changes |
 | `stop` | Force the active client to exit. Unsaved edits will be lost |
 | `return` | Exit the whole USB session, losing unsaved edits and restoring the previous service |
 
-Use open followed by any name from Deskbar. See [the application inventory](../PORT.md#application-inventory). Local keyboard shortcuts include F1, Alt+Tab, Alt+F4, Alt+Left or Right for snap, Alt+Up for maximize, Alt+Down for minimize and Ctrl+S for save. The evdev reader watches event0 through event15 for keyboards and relative mice. Touch input and independent seats are outside this test.
+Tracker requests at most 64 eligible entries per batch. It skips dotfiles and flags omitted names outside the printable ASCII range or longer than 61 bytes. It sorts within a batch. The plus sign indicates more entries. A new request rescans the directory, so concurrent changes can repeat or skip rows. Tracker offers read-only selection.
+
+Use open followed by any name from Deskbar. See [the application inventory](../PORT.md#application-inventory). Local keyboard shortcuts include F1, F2 to fold, Alt+Tab, Alt+F4, Alt+Left or Right for snap, Alt+Up for maximize, Alt+Down for minimize and Ctrl+S for save. Ctrl+Z toggles the last edit. The evdev reader watches event0 through event15 for keyboards and relative mice. Touch input and independent seats are outside this test.
 
 The input reader and display loop are separate. Queue overflow ends the session. The display owner keeps the last completed client image, enforces a five-second startup deadline and waits at most two seconds for a flip event. A stalled app after startup remains visible until recovery or explicit stop. The two-page scanout path updates both generations of damage. Changes while a flip is pending coalesce into a full refresh.
 
-Renderers have a 32-descriptor limit, a 96 MiB address-space limit and an ARM64 seccomp allowlist. A renderer cannot open paths or execute programs. A private service per applicable role handles fixed file, telemetry, diagnostic or playback requests. The services and the display owner are outside the renderer filters. They share the same Linux identity and supplementary groups. The current kernel lacks Landlock. These measures reduce renderer authority. Hostile workloads, service compromise, same-UID interference and denial of service remain outside the assurance evidence. Use the trial for trusted local applications only.
+Renderers have a 32-descriptor limit, a 96 MiB address-space limit and an ARM64 seccomp allowlist. A renderer cannot open paths or execute programs. A private service per applicable role handles fixed file, telemetry, diagnostic or playback requests. Sixteen of eighteen support services have role-specific syscall filters. The Terminal and Media services and the display owner have broader authority. They share the same Linux identity and supplementary groups. The current kernel lacks Landlock. These measures reduce renderer authority. Hostile workloads, service compromise, same-UID interference and denial of service remain outside the assurance evidence. Use the trial for trusted local applications only.

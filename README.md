@@ -8,11 +8,13 @@ The core uses integer rendering and standalone executables with limited Blood ef
 
 The [USB trial](platform/PI.md#usb-desktop-trial) runs one display owner with 22 launchable clients, Deskbar and the switch palette. Tracker, StyledEdit, Terminal and DeskCalc open initially. The other 18 start on demand. [PORT.md](PORT.md) lists exactly what each app can do and the work left. Boot stays unchanged.
 
-The target is a Blood desktop with Blood libraries and the standalone rboxb CLI. The current ARM64 session still links Linux C adapters, libc, libdrm and ALSA. Terminal can run five fixed host diagnostics. The Linux rboxb executables available on this development host are x86-64. Switching the Pi requires tested Linux ARM64 builds.
+Use the top-right chevrons or **F2** to fold Deskbar. **F1** searches all 22 apps. Drag a window's yellow tab onto any of the four workspace previews. The date opens Calendar and the time opens Clock. Preferences previews Day and Night using the same drawing code as the live desktop.
 
-[See which of the 24 app families and eight engine areas are connected](PORT.md) and [what was tested on HDMI](RESULTS-SESSION.txt). The VM demo, gallery, toolkit tests and private agent screens still run separately.
+![Day on the Pi at 1920 × 1080 with Tracker, Calendar, Terminal and DeskCalc](platform/pi-session.png)
 
-![Pi HDMI capture with AgentScreens above the four startup windows at 1920 × 1080](platform/pi-session.png)
+[See Night with the folded Deskbar](platform/pi-night.png) · [Physical tests](RESULTS-SESSION.txt) · [Design references](DESIGN.md#interaction-and-visual-design)
+
+Terminal runs five standalone ARM64 [rboxb](https://github.com/atlury/rboxb) tools. Click a command or press Up to recall it. The target is an all-Blood desktop. The session still links Linux C adapters, libc, libdrm and ALSA. The VM demo, gallery, toolkit tests and private agent screens run separately.
 
 ## Try the desktop
 

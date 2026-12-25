@@ -1,4 +1,91 @@
 USB trial on Raspberry Pi Zero 2 W, Bootstrapo 7.2.11-zero2w-r48 aarch64
+Desktop code 00cb0e2 with rboxb b5d6656d86c23dec9ac5ae29384a5295c96a6a7b
+Source SHA-256 c036398610dd28df298c5abdb1929e21f61f1d45f0a2071ff90904e12b07def1
+rbd-session 317952 bytes 3211a9cf48b965f6d6468206a8b2b85cc9d17466d946bad52f71af33bc976285
+Five ARM64 commands 788920 bytes
+Session and commands 1106872 bytes, excluding shared libraries
+platform/pi-session.png 23d985f1989b40d6deef613a8a5afd1d396c099fe756a86938529b1b03d2f063
+platform/pi-night.png 5c5f645691bcf08e1cd93d70af87268c0b1623b6eecc1cfe9a06970c2acdcf8c
+
+Build and launch
+Blood dev 3118b9b4, Cortex-A53 profile, native HDMI 1920 x 1080 at 60 Hz.
+The session ELF is a PIE with GNU_RELRO, BIND_NOW, a non-executable stack and no
+RPATH or RUNPATH. It needs libdrm.so.2, libasound.so.2, libc.so.6 and ld-linux-aarch64.so.1.
+The launcher checked all seven manifest entries before switching the USB trial.
+The original boot selection and board clock were left unchanged.
+
+ARM64 rboxb tools
+ea7972872484755a85d4c6cf6e48c4c127dc6025d2e72b47c1d02355508f8deb  uname
+72c5b86f7889d0818e986be2091ca1284becc57d6b3c86d79e7cf0fd82792ec7  id
+8d67e19b13430ff7d7c6f9dde2480a0c08f3042df6cf655ab2eb9fba847b58eb  date
+af5d38135d7028b5c108524dcec66e0bf6c0ad5a3015f961219f733ed1a76adb  uptime
+88ddbdd286594f8bc03585d56f704a4b3d4c442612335a9ef364a41303bbf506  whoami
+
+All five returned zero as nobody with no new privileges. uname -srm reported
+Linux 7.2.11-zero2w-r48 aarch64. date -u -d @0 +%F reported 1970-01-01.
+A temporary session with the bundle absent showed Command (attention) for uname
+even though the host command was present. The GUI never fell back to PATH.
+
+Repeatable non-display session checks with --pcm
+nice input=0 render=1
+Four processes, kernel filters, named selection, paging, case-insensitive search and stale refusal OK
+Dirty close refusal, private save, reopen, cursor movement and undo/redo OK
+Stopped peer, calculator input, partial update, movement, crash, relaunch OK
+Search, transfer, workspace pointer and hidden edit retention OK
+Pointer hit, maximize, snap, resize and dirty document continuity OK
+External save conflict and no-clobber recovery OK
+Clock OK
+Calendar OK
+Activity OK
+Tasks OK
+Power OK
+Doctor OK
+Preferences OK
+Keymap OK
+FontBook OK
+Notes OK
+People OK
+Diff OK
+HexView OK
+One-file extraction, redaction, exclusive capture, viewer and private controls OK
+HDMI PCM kept running during renderer suspension and reached frame 20 in 14 commits
+PTY commands, unknown command refusal, palette, line limit and quiet output OK
+
+Additional observations on this build
+A separate headless session launched all 22 clients simultaneously. Process status
+reported no new privileges and seccomp mode 2 on all 22 renderers and 16 of 18
+support services. Terminal and Media services used mode 0. A full 4096-byte test
+note survived rejected input, Backspace, Undo, Home, End and Save byte for byte.
+A maximized Tracker exposed 38 nodes including its label and paged across a batch.
+
+The two screenshots are physical scanout captures. Day shows Tracker, Terminal,
+DeskCalc and Calendar. Night shows Preferences, Activity, Terminal and DeskCalc
+with the Deskbar folded. The Deskbar date opened Calendar. Clicking the preview
+switched between themes. Day was restored. The private note checksum matched.
+The GUI used a USB time estimate because system time was in January 1970.
+Two scanouts taken five seconds apart matched byte for byte. The input and
+display threads and Tracker accumulated zero CPU ticks over that interval.
+After 58 more seconds, 122 changed pixels were all inside the Deskbar clock.
+These are measurements on one idle session.
+
+Linux input and toolkit checks
+Debian x86-64 CTest passed direct, session, input-events and document (4/4).
+Qt 6.4.2 QPA and GTK 4 Snapshot responded in the headless session without X or Wayland.
+A temporary QEMU guest with the current input.c, evdev and virtio_input produced
+key A, alttab, pointer 682 409, down, up, cancel, save, undo, deskbar, workspace 2,
+send 4 and cancel during key, mouse, removal and keyboard reconnection tests.
+No physical keyboard or mouse was attached to the Pi.
+
+Limits
+Use trusted clients. Shared identity, broader Terminal and Media service authority,
+physical input latency, end-to-end lip sync and hostile-client isolation remain open.
+The tests and finite checks do not prove universal correctness or race freedom.
+The portable suite results are in RESULTS.txt and RESULTS-LINUX.txt.
+
+=== Historical measurements from the prior session at 8ad4829 follow ===
+The screenshot hashes and service descriptions below apply to that earlier tree.
+
+USB trial on Raspberry Pi Zero 2 W, Bootstrapo 7.2.11-zero2w-r48 aarch64
 Source SHA-256 c167c2fc48ed3c19468ec1fbe5cf0826211d7ee198ddb05b2976047f40a8b115
 rbd-session 276992 bytes 9b3043d29a450f10dcfdbe8c70006c0b6727f04fcde3a1721a4bc64451ffdafc
 platform/pi-session.png 5f59460921f3998249bb48cb29ad5727feebf63996bb788096f24502dfa63ef1
