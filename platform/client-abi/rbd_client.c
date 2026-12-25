@@ -57,7 +57,7 @@ static int make_sealed_memfd(size_t sz, uint8_t **out_map) {
     return mfd;
 }
 
-int rbd_win_create(RbdClientWin *w, int sock, uint32_t win_id, uint32_t width, uint32_t height) {
+static int create(RbdClientWin *w, int sock, uint32_t win_id, uint32_t width, uint32_t height, int offer) {
     if (!w || width == 0 || height == 0 || width > 8192 || height > 8192) return -1;
     memset(w, 0, sizeof(*w));
     w->memfd[0] = -1; w->memfd[1] = -1; w->release_evfd = -1;
@@ -68,7 +68,11 @@ int rbd_win_create(RbdClientWin *w, int sock, uint32_t win_id, uint32_t width, u
     if (fds[0] < 0) return -1;
     fds[1] = make_sealed_memfd(sz, &maps[1]);
     if (fds[1] < 0) { munmap(maps[0], sz); close(fds[0]); return -1; }
-    fds[2] = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    int channel[2]={-1,-1};
+    if (offer) {
+        if (!socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_NONBLOCK|SOCK_CLOEXEC,0,channel))
+            fds[2]=channel[1];
+    } else fds[2] = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     if (fds[2] < 0) {
         munmap(maps[0], sz); close(fds[0]);
         munmap(maps[1], sz); close(fds[1]);
@@ -86,7 +90,8 @@ int rbd_win_create(RbdClientWin *w, int sock, uint32_t win_id, uint32_t width, u
     cmsg->cmsg_len = CMSG_LEN(sizeof(int) * 3);
     memcpy(CMSG_DATA(cmsg), fds, sizeof(fds));
     ssize_t r;
-    do { r = sendmsg(sock, &msg, MSG_NOSIGNAL); } while (r < 0 && errno == EINTR);
+    do { r = sendmsg(sock, &msg, MSG_NOSIGNAL | MSG_DONTWAIT); } while (r < 0 && errno == EINTR);
+    if (offer) { close(fds[2]); fds[2]=channel[0]; }
     if (r != (ssize_t)sizeof(hdr)) {
         munmap(maps[0], sz); close(fds[0]);
         munmap(maps[1], sz); close(fds[1]);
@@ -101,6 +106,31 @@ int rbd_win_create(RbdClientWin *w, int sock, uint32_t win_id, uint32_t width, u
     w->back = 0; w->size = sz;
     w->win_id = win_id; w->width = width; w->height = height; w->epoch = 1;
     return 0;
+}
+
+int rbd_win_create(RbdClientWin *w, int sock, uint32_t id, uint32_t width, uint32_t height) {
+    return create(w,sock,id,width,height,0);
+}
+
+int rbd_offer(RbdClientWin *w, int sock, uint32_t id, uint32_t width, uint32_t height) {
+    return create(w,sock,id,width,height,1);
+}
+
+int rbd_accept(RbdClientWin *w, int sock, uint32_t width, uint32_t height) {
+    RbdWireHdr h;
+    int fds[3];
+    if (!width || width>8192 || !height || height>8192 || rbd_recv_attach_dbl(sock,&h,fds)) return -1;
+    *w=(RbdClientWin){.sock=sock,.win_id=h.win_id,.width=width,.height=height,.epoch=h.epoch,
+        .memfd={fds[0],fds[1]},.release_evfd=fds[2],.size=h.len};
+    if (h.len!=width*height*4 || !h.win_id || h.epoch!=1) goto fail;
+    for (int i=0;i<2;i++) {
+        w->pixels[i]=mmap(NULL,h.len,PROT_READ|PROT_WRITE,MAP_SHARED,fds[i],0);
+        if (w->pixels[i]==MAP_FAILED) goto fail;
+    }
+    return 0;
+fail:
+    rbd_win_destroy(w);
+    return -1;
 }
 
 uint8_t *rbd_win_back_pixels(RbdClientWin *w) {
@@ -147,6 +177,11 @@ int rbd_win_wait_release(RbdClientWin *w, int timeout_ms) {
     return 0;
 }
 
+int rbd_offer_release(RbdClientWin *w) {
+    uint64_t value=release_value(w->epoch);
+    return send(w->release_evfd,&value,sizeof value,MSG_NOSIGNAL|MSG_DONTWAIT)==sizeof value?0:-1;
+}
+
 int rbd_server_release(int release_evfd, uint32_t epoch) {
     uint64_t one = release_value(epoch);
     ssize_t r;
@@ -176,7 +211,7 @@ int rbd_recv_attach_dbl(int sock, RbdWireHdr *hdr, int out_fds[3]) {
     if (r < 0) return -1;
     struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
     if (!cmsg || cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS) return -1;
-    if (r != sizeof(*hdr) || (msg.msg_flags & MSG_CTRUNC) || hdr->magic != RBD_PROTO_MAGIC
+    if (r != sizeof(*hdr) || (msg.msg_flags & (MSG_CTRUNC|MSG_TRUNC)) || hdr->magic != RBD_PROTO_MAGIC
         || hdr->op != RBD_OP_ATTACH || cmsg->cmsg_len != CMSG_LEN(sizeof(int) * 3)) {
         size_t count = (cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int);
         for (size_t i = 0; i < count; ++i) close(((int *)CMSG_DATA(cmsg))[i]);

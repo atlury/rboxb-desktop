@@ -4,6 +4,10 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 // Direct zero-Wayland / zero-X11 native client C-ABI for Qt6 QPA & GTK4 Gdk backends.
 #define RBD_PROTO_MAGIC 0x32444252U // "RBD2" LE, release events carry the commit epoch
 #define RBD_OP_ATTACH   1U
@@ -48,6 +52,10 @@ typedef struct {
     uint32_t win_id, width, height, epoch;
 } RbdClientWin;
 
+// A private scene offers its own buffers. Only the server holds the release writer.
+int rbd_offer_release(RbdClientWin *w);
+int rbd_offer(RbdClientWin *w, int sock, uint32_t win_id, uint32_t width, uint32_t height);
+int rbd_accept(RbdClientWin *w, int sock, uint32_t width, uint32_t height);
 int rbd_win_create(RbdClientWin *w, int sock, uint32_t win_id, uint32_t width, uint32_t height);
 uint8_t *rbd_win_back_pixels(RbdClientWin *w);
 int rbd_win_publish_tree(RbdClientWin *w, const RbdNode *nodes, uint32_t count);
@@ -64,4 +72,7 @@ int rbd_recv_hdr(int sock, RbdWireHdr *hdr);
 int rbd_send_all(int fd, const void *buf, size_t len);
 int rbd_recv_all(int fd, void *buf, size_t len);
 
+#ifdef __cplusplus
+}
+#endif
 #endif

@@ -149,6 +149,10 @@ PY
     cp /work/platform/client-abi/rbd_client.h /work/platform/client-abi/rbd_client.c /work/platform/client-abi/rbd_client_live.c "$tmp/"
     gcc -O2 -Wall -Wextra -Werror "$tmp/rbd_client.c" "$tmp/rbd_client_live.c" -o "$tmp/bin/rbd_client_live"
     timeout 10 "$tmp/bin/rbd_client_live"
+    abi=/work/platform/client-abi
+    gcc -O2 -Wall -Wextra -Werror -I"$abi" "$abi/rbd_client.c" "$abi/rbd_scene.c" /work/tests/scene_live.c -o "$tmp/bin/scene"
+    timeout 10 "$tmp/bin/scene" > "$tmp/frame"
+    test "$(wc -c < "$tmp/frame")" = 1024000
     echo "=== Pillar 5: Live USB Sysfs Deny-by-Default Policy Probe ==="
     cp /work/platform/usb_policy_probe.c "$tmp/usb_policy_probe.c"
     gcc -O2 -Wall -Wextra -Werror "$tmp/usb_policy_probe.c" -o "$tmp/bin/usb_policy_probe"
