@@ -137,7 +137,9 @@ For a line like `window 4 4.2`, send `click 4.2 7` to activate the named button.
 | `text 12.5+7.25`, `key enter`, `key up` | DeskCalc computes an exact result and recalls the previous expression |
 | `move left`, `move right`, `move up`, `move down`, `rollup`, `min` | Move, roll the tab or minimize |
 | `max`, `restore`, `snap l`, `snap r`, `resize DX DY` | Resize with ordered buffer handoff. Snap requires sufficient space for the minimum width |
-| `pointer X Y`, `down`, `up`, `cancel` | Absolute pointer and button commands. Drag a tab or border and release to apply. A tab click rolls up. The left and right tab squares close and maximize |
+| `pointer X Y`, `down`, `up`, `cancel` | Absolute pointer and button commands. A normal window follows its title tab. Release commits the move or border resize. Cancel restores the original position. A stationary tab click rolls up. The tab squares close and maximize |
+| `mouse tree` | Inspect the pointer and focused window. Returns screen rectangles for Titlebar, Close, Zoom and the lower-right ResizeSE handle when expanded |
+| `drag TICKET Titlebar DX DY`, `drag TICKET ResizeSE DX DY` | Move or resize the observed window by signed pixels without moving the user’s pointer. The reply is `moved` or `refused` |
 | `key X`, `key space`, `key backspace`, `key enter`, `key esc`, `text TEXT` | Send input to the active app |
 | `go /usr`, `refresh`, `key up`, `key down` | Tracker filters six preset places case-insensitively. Select a row with `select 2`, turn pages with `previous` and `next`, clear with Esc |
 | `key left`, `key right`, `save` | Move the edit cursor and save. Home, End, Up and Down move between line positions. `undo` alternates undo and redo for the last edit. All three editors accept `recover` |
@@ -145,6 +147,14 @@ For a line like `window 4 4.2`, send `click 4.2 7` to activate the named button.
 | `close` | Ask the app to exit. StyledEdit refuses with unsaved changes |
 | `stop` | Force the active client to exit. Unsaved edits will be lost |
 | `return` | Exit the whole USB session, losing unsaved edits and restoring the previous service |
+
+### Named pointer controls
+
+Request `mouse tree` through the same private FIFO as `tree`. Read through `end`. The mouse row contains X, Y and the captured window ID, with zero for no capture. Each target row contains X, Y, width, height and a stable name. The window manager supplies these rectangles. Use the regular tree for buttons inside a client.
+
+A ready window can return a one-use ticket. Make a single relative drag the next command, within five seconds. For a 48-pixel move left and a 24-pixel move down, substitute the returned ticket in `drag TICKET Titlebar -48 24`. The session checks the focused instance, current frame, pending resize, button state and action. An intervening pointer or keyboard command invalidates the ticket. Close and Zoom are inspection targets only for this command. On refusal or timeout, query the tree again and check the actual result before deciding on another action. Resize completion needs a new committed client frame.
+
+This is the trusted local operator channel. A ticket guards freshness. It grants no access to the FIFO. Keep agents on private screens unless a separate controller mediates physical access, limits actions and can revoke access on human input. Never hand the raw FIFO to an untrusted agent.
 
 Tracker requests at most 64 eligible entries per batch. It skips dotfiles and flags omitted names outside the printable ASCII range or longer than 61 bytes. Tracker sorts the entire filtered result by name before slicing pages. It refuses requests with more than 65,536 eligible rows. The plus sign indicates more entries. A new request rescans the directory, so concurrent changes can repeat or skip rows. Tracker offers read-only selection.
 

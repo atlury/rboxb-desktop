@@ -6,6 +6,34 @@ int main(void) {
     uint8_t data[LINE];
     headless=1;
     assert(!socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,queue));
+    // Restore an obscured rectangle before capturing the next overlapping one.
+    W=5; H=3;
+    uint32_t pixels[15];
+    for (unsigned i=0;i<15;i++) pixels[i]=i;
+    uint8_t *buf=(uint8_t *)pixels;
+    assert(!rbd_under(buf,sizeof pixels,3,1,3,2,0));
+    assert(rbd_under(buf,sizeof pixels,0,1,3,2,0));
+    pixels[5]=pixels[11]=99;
+    assert(rbd_under(buf,sizeof pixels,1,0,3,2,1));
+    assert(pixels[5]==5 && pixels[11]==11);
+    pixels[6]=99;
+    assert(rbd_under(buf,sizeof pixels,2,1,3,2,1) && pixels[6]==6);
+    assert(!rbd_under(buf,sizeof pixels,0,0,0,0,0) && !under);
+    // Three draws arrive while scanout owns the other page. Preserve the middle one.
+    headless=0; until=1;
+    assert(!rbd_show(buf,sizeof pixels,1,1,1,1));
+    assert(!rbd_show(buf,sizeof pixels,4,0,1,1));
+    assert(!rbd_show(buf,sizeof pixels,0,2,1,1));
+    assert(queued && !pending.x && !pending.y && pending.r==5 && pending.b==3);
+    headless=1; until=0; queued=0;
+    // Supersede motion, preserving both sides of a button transition.
+    assert(send(queue[1],"pointer 0 0",11,0)==11);
+    assert(send(queue[1],"pointer 1 1",11,0)==11);
+    assert(send(queue[1],"down",4,0)==4);
+    assert(send(queue[1],"pointer 2 2",11,0)==11);
+    assert(rbd_next(data,sizeof data)==11 && !memcmp(data,"pointer 1 1",11));
+    assert(rbd_next(data,sizeof data)==4 && !memcmp(data,"down",4));
+    assert(rbd_next(data,sizeof data)==11 && !memcmp(data,"pointer 2 2",11));
     assert(number(-1)==UINT64_MAX);
     char input[]="MemFree: 31 kB\nMemTotal: 400 kB\nCached: 44 MB\nMemAvailable: 251 kB\n";
     uint64_t ram[FIELDS];

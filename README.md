@@ -10,6 +10,8 @@ The [USB trial](platform/PI.md#usb-desktop-trial) runs one display owner with 27
 
 Click the **orb** to browse the launcher. Use the top-right chevrons or **F2** to fold Deskbar. **F1** searches all 27 apps. Drag a window's yellow tab onto any of the four workspace previews. The date opens Calendar and the time opens Clock. Preferences previews Day and Night using the same drawing code as the live desktop.
 
+Drag a title tab to move a window live. The [named mouse controls](platform/PI.md#named-pointer-controls) also let a trusted local operator inspect and move the focused window while leaving the human pointer in place.
+
 The [status tray](platform/PI.md#status-tray) works by mouse, keyboard and USB. Press **F3** and use the arrows to explore the six controls. The gauge toggles live graphs, and the bell returns to apps that need attention.
 
 Open **Activity** for live CPU, USB and memory history. Choose **Memory** to see available RAM, completely free pages and cache. **Processes** opens the sortable Tasks list. DeskCalc accepts decimals and keeps results exact, including fractions.

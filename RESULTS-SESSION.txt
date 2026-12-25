@@ -1,3 +1,82 @@
+Pi Zero 2 W desktop and memory comparison, 2026-12-25
+USB build, Blood dev 3118b9b4, rboxb diagnostics f1a7361f
+rbd-session 518512 bytes 51c19ddd9971308348408c1a33bffed415b5f77a0e8e03a418ca43e0a1898f77
+
+The ARM64 session and Linux x86-64 headless suite passed all 27 native apps.
+The six CTest fixtures passed. New checks cover a stopped peer during drag,
+live control coordinates, cancellation, a one-use named move, replay refusal,
+intervening human input, an overlapping resize, unsaved edit retention,
+overlapping saved rectangles, motion ordering and queued damage.
+
+HDMI at native 1920 x 1080, 60 Hz, XB24, two KMS pages
+* A temporary Linux uinput mouse sent the same 1801 reports per run through
+  evdev, including five DeskCalc drags. The installed 502496-byte original
+  moved on release. It showed no position change at any mid-drag sample.
+  The updated design changed position at all 43 mid-drag samples. The window
+  returned to its original position in both runs.
+* Timing builds logged every page flip. Rates below count completed flip
+  intervals inside each drag, excluding pauses and release. The prototype
+  that repainted the entire scene averaged 16.87 Hz on an earlier path.
+  The operator described the partial repaint as smooth. No optical sensor
+  was used. Timing cannot establish universal freedom from visible tearing.
+
+  Path                             Mean Hz    Median ms    p95 ms
+  Partial redraw, ordinary copies    59.86       16.67      16.68
+  Client paints into transfer slot   59.93       16.67      16.68
+  Compose into inactive KMS page     29.17       33.33      50.00
+  Both direct paths                  29.35       33.33      33.34
+
+  Ordinary copies paired 894 submissions with 894 flip events. Two of 869
+  within-drag intervals spanned two refresh periods. Direct composition
+  synchronized before reuse and copied the previous damage between pages.
+  This test measures that entire path, including the extra synchronization.
+
+Memory decisions
+* At 1080p, sum proportional set size from smaps_rollup for the compositor,
+  four native apps and three services after redrawing every app. Minimize
+  all four, restore and redraw. The Pi ran instrumented headless sessions.
+  These figures exclude physical scanout memory and kernel allocations.
+  PSS varies with shared pages and instrumentation.
+
+  Path                              Drawn KiB    Minimized KiB    Restored KiB
+  Original buffer policy                38455            38455           38455
+  Updated session                       34050            24262           34050
+  Direct test harness, copies on        33533            23745           33533
+  Direct test harness, client direct    28702            23798           28702
+
+  DeskCalc added 536 KiB while held and released it after cancellation.
+  Test the policies separately when comparing future builds.
+
+  1. Reuse one released native transfer slot. The second sealed slot remains
+     available to the ABI. Toolkit clients still use both.
+  2. On minimize, advise away disposable transfer and private raster pages.
+     Keep the last committed snapshot. Repaint the full raster on next post.
+  3. Fonts and icons already share read-only mappings.
+  4. Keep the wallpaper. Run-length encoding cost about 13 percent on
+     full moves. Regeneration also increased repaint time.
+  5. Retain full color. RGB565 changed 66.13 percent of replayed pixels.
+  6. Retain both scanout pages. A simulated one-page write allowed mixed
+     old and new rows at 12238 of 21580 modeled row boundaries.
+  7. Direct client drawing saved 4831 KiB in the matched harness. It needs
+     a supported Blood interface for borrowed pixel memory before release.
+  8. Keep composition in ordinary memory. Direct scanout-page composition
+     materially lowered motion cadence on this board.
+
+The direct paths used disposable compiler-output instrumentation for bounded
+pixel views. They are absent from the USB executable. Each passed the full
+27-app headless suite on ARM64. At 1080p all 41 captured states matched the
+ordinary path byte for byte with fixed clock and temperature. The partial
+redraw matched forced full redraw at both 1280 x 800 and 1920 x 1080.
+
+The board's local ioquake3, demo map and Bootstrapo Vulkan driver produced
+16 distinct 640 x 480 frames in an isolated network namespace. The test
+letterboxed them into Viewer's 320 x 180 private image format. Every RGB
+sample and full desktop capture matched for all four paths. A second pass
+fed fresh frames to Viewer on physical HDMI with both direct options. The
+test observed all 16 Viewer commits and the GPU recovery counter stayed at
+zero. This used a temporary screenshot bridge. No live Vulkan swapchain
+integration or game frame rate is implied.
+
 Desktop review follow-up, 2026-12-25
 Source SHA-256 bd0dcdbee7bd4f5556eccb3165757ddf025852db252b5d5dcc5bdc46f9415ae2
 Blood dev 3118b9b4, ARM64 diagnostics from rboxb f1a7361f

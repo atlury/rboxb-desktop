@@ -3,6 +3,9 @@
 #include "apps.h"
 #include <stddef.h>
 
+int rbd_under(uint8_t *pixels,size_t len,int x,int y,int w,int h,int moving);
+int rbd_ticket(unsigned id,const uint8_t *token,size_t n);
+int rbd_trim(uint8_t *pixels,size_t len);
 int rbd_cursor(int x,int y);
 int rbd_capture(const unsigned char *rgb,size_t n);
 int rbd_start(int action);

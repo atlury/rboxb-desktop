@@ -17,7 +17,7 @@ header=Path(__file__).with_suffix(".h").read_text()
 ABI={name:signature(args) for name,args in re.findall(r"^int rbd_(\w+)\(([^)]*)\);$",header,re.M)}
 
 def package(folder):
-    build.TARGETS["rbd-session"] = (build.CORE_MODULES + ["desktop","tray","accessories","utilities","activity","native","extra","documents","panels","session"], [".Env", ".Fs"])
+    build.TARGETS["rbd-session"] = (build.CORE_MODULES + ["desktop","tray","accessories","utilities","activity","native","extra","documents","panels","pointer","session"], [".Env", ".Fs"])
     apps=re.findall(r'^\s*X\(([A-Z]+),"([^"]+)"\)',(build.ROOT/"platform/apps.h").read_text(),re.M)
     if len(apps)!=27 or len({k for k,_ in apps})!=len(apps) or len({n for _,n in apps})!=len(apps):
         raise ValueError("Check application IDs")

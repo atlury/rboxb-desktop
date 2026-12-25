@@ -1,0 +1,131 @@
+namespace rbd
+
+@derive(Copy)
+struct Seat {
+    x: i32 = 0, y: i32 = 0, anchor_x: i32 = 0, anchor_y: i32 = 0,
+    target: u8 = 0, zone: u8 = 0, held: bool=false, moved: bool=false,
+}
+
+fn coord(text: [u8]) -> i32 {
+    if text.len==0 || text.len>5 { return 99999 }
+    let neg=text[0]==45
+    if neg && text.len==1 { return 99999 }
+    let n=0i32
+    for j: u64 in 0..text.len {
+        if j==0 && neg { continue }
+        if text[j]<48 || text[j]>57 { return 99999 }
+        n=n*10+text[j].to_i32()-48
+        if n>4096 { return 99999 }
+    }
+    if neg { -n } else { n }
+}
+
+fn coords(text: [u8],mut x: i32,mut y: i32) -> bool {
+    for j: u64 in 0..text.len {
+        if text[j]==32 {
+            x=coord(text[..j])
+            y=coord(text[j+1..])
+            return x!=99999 && y!=99999
+        }
+    }
+    false
+}
+
+fn tab_zone(win: WmWindow,px: i32,py: i32) -> u8 {
+    let x=px-win.x
+    let y=py-win.y
+    if !wm_is_visible(win) || x<0 || x>=win.w || y<0 || y>=win.h { return HIT_NONE }
+    let tw=tab_width(panel_name(win.id))
+    if y<TAB_H {
+        if x>=tw { return HIT_NONE }
+        if x>=4 && x<19 && y>=3 && y<18 { return HIT_CLOSE }
+        if x>=tw-19 && x<tw-4 && y>=3 && y<18 { return HIT_ZOOM }
+        return HIT_TITLEBAR
+    }
+    if win.rolled { return HIT_NONE }
+    let edge=if x<4 { EDGE_W } else if x>=win.w-4 { EDGE_E } else { 0u8 }
+    if y<TAB_H+4 { edge=edge|EDGE_N }
+    if y>=win.h-4 { edge=edge|EDGE_S }
+    if edge>0 { 10+edge } else { HIT_CLIENT }
+}
+
+fn reshape(mut win: WmWindow,old: WmWindow) needs { SessionIO } {
+    if old.w==win.w && old.h==win.h { return }
+    let c=client_rect(win)
+    if SessionIO.resize(win.id.to_u32(),(c.x2-c.x1).to_u32(),(c.y2-c.y1).to_u32())!=0 { win=old }
+}
+
+fn mouse_box(mut text: std.bytes.Bytes,x:i32,y:i32,w:i32,h:i32,name:[u8]) {
+    text.push_str("target "); text.push_u64(x.to_u64()); text.push_byte(32)
+    text.push_u64(y.to_u64()); text.push_byte(32); text.push_u64(w.to_u64())
+    text.push_byte(32); text.push_u64(h.to_u64()); text.push_byte(32); text.push_bytes(name); text.push_byte(10)
+}
+
+fn mouse_tree(s:Seat,m:WmManager,work:Rect) needs { SessionIO } {
+    let t=std.bytes.Bytes.new()
+    t.push_str("mouse "); t.push_u64(s.x.to_u64()); t.push_byte(32); t.push_u64(s.y.to_u64())
+    t.push_byte(32); t.push_u64(s.target.to_u64()); t.push_byte(10)
+    let id=panel_focus(m)
+    if id!=0 {
+        let win=drag_position(m.wins[id.to_u64()-1],s,work)
+        let tw=tab_width(panel_name(id))
+        t.push_str("window "); t.push_u64(id.to_u64()); t.push_byte(32); t.push_bytes(panel_name(id)); t.push_byte(10)
+        mouse_box(mut t,win.x+19,win.y,tw-38,TAB_H,b"Titlebar")
+        mouse_box(mut t,win.x+4,win.y+3,15,15,b"Close")
+        mouse_box(mut t,win.x+tw-19,win.y+3,15,15,b"Zoom")
+        if !win.rolled { mouse_box(mut t,win.x+win.w-4,win.y+win.h-4,4,4,b"ResizeSE") }
+    }
+    let _=SessionIO.describe(t.view_of()[..t.len()-1])
+    if !s.held && id!=0 && !m.wins[id.to_u64()-1].rolled { let _=SessionIO.ticket(id.to_u32(),b"") }
+    let _=SessionIO.describe(b"end")
+}
+
+// A named movement belongs to exactly one observation on the local control channel.
+// No synthetic button press, no cursor warp and no retargeting to the next window.
+fn named_drag(mut m:WmManager,line:[u8],work:Rect) -> bool needs { SessionIO } {
+    let id=panel_focus(m)
+    if id==0 { return false }
+    let i=id.to_u64()-1
+    let win=m.wins[i]
+    if win.rolled { return false }
+    for k:u64 in 1..line.len {
+        if line[k]!=32 { continue }
+        if SessionIO.ticket(id.to_u32(),line[..k])!=1 { return false }
+        let cmd=line[k+1..]
+        let dx=0i32
+        let dy=0i32
+        if cmd.len<=9 || !coords(cmd[9..],mut dx,mut dy) || (dx==0 && dy==0) { return false }
+        if std.bytes.eq(cmd[..9],b"Titlebar ") {
+            wm_drag_by(mut m.wins[i],dx,dy,work)
+        } else if std.bytes.eq(cmd[..9],b"ResizeSE ") {
+            wm_resize_by(mut m.wins[i],EDGE_E|EDGE_S,dx,dy,work)
+        } else { return false }
+        reshape(mut m.wins[i],win)
+        let next=m.wins[i]
+        return next.x!=win.x || next.y!=win.y || next.w!=win.w || next.h!=win.h
+    }
+    false
+}
+
+// Keep the model and workspace thumbnails at the committed position until release.
+fn tracks(win:WmWindow,s:Seat) -> bool {
+    s.target==win.id && s.zone==HIT_TITLEBAR && !win.rolled && win.state==WIN_NORMAL
+}
+fn drag_position(win:WmWindow,s:Seat,work:Rect) -> WmWindow {
+    let next=win
+    if tracks(win,s) { wm_drag_by(mut next,s.x-s.anchor_x,s.y-s.anchor_y,work) }
+    next
+}
+fn footprint(win:WmWindow) -> Rect {
+    // desk_window draws the body shadow with six pixels of spread and a +3 offset.
+    rect_new(win.x-6,win.y,win.x+win.w+6,win.y+win.h+9)
+}
+fn enclosing(a:Rect,b:Rect) -> Rect {
+    rect_new(if a.x1<b.x1 { a.x1 } else { b.x1 },if a.y1<b.y1 { a.y1 } else { b.y1 },
+             if a.x2>b.x2 { a.x2 } else { b.x2 },if a.y2>b.y2 { a.y2 } else { b.y2 })
+}
+fn under(mut fb:Framebuffer,box:Rect,moving:i32) -> bool needs { SessionIO } {
+    let len=fb.pixels.len()
+    let pixels=fb.pixels.slice_mut(0,len)
+    SessionIO.under(mut pixels,box.x1,box.y1,box.x2-box.x1,box.y2-box.y1,moving)==1
+}

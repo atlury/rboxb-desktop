@@ -6,6 +6,7 @@ extern service PanelIO {
     fn size() -> i32 = "rbd_size"
     fn wait(mut data: [u8]) -> i32 = "rbd_wait"
     fn button(name: [u8],command: [u8],x: i32,y: i32,r: i32,b: i32) -> i32 = "rbd_button_action"
+    fn trim(mut pixels:[u8]) -> i32 = "rbd_trim"
     fn post(data: [u8], dirty: i32) -> i32 = "rbd_post"
     fn frame(mut rgb: [u8]) -> i32 = "rbd_frame"
     fn extract(data: [u8]) -> i32 = "rbd_extract"
@@ -269,6 +270,12 @@ fn run_panel() -> u8 needs { PanelIO } {
             }
             if n<0 || n>96 { return 1 }
             let line=data[..n.to_u64()]
+            if std.bytes.eq(line,b"trim") {
+                let len=fb.pixels.len()
+                let bytes=fb.pixels.slice_mut(0,len)
+                if PanelIO.trim(mut bytes)!=0 { return 1 }
+                continue
+            }
             if std.bytes.eq(line,b"night") || std.bytes.eq(line,b"day") {
                 t=desk_theme(std.bytes.eq(line,b"night"))
                 break

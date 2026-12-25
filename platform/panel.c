@@ -77,8 +77,21 @@ int rbd_button_action(const char *name,size_t n,const char *cmd,size_t len,int x
     return 0;
 }
 
+// All native panels repaint their complete private raster before posting.
+// Discard whole pages only. The compositor keeps the committed scene.
+int rbd_trim(uint8_t *pixels,size_t len) {
+    if (!pixels || !len || len!=win.size || win.pending) return -1;
+    uintptr_t mask=(uintptr_t)getpagesize()-1;
+    uintptr_t first=((uintptr_t)pixels+mask)&~mask, end=((uintptr_t)pixels+len)&~mask;
+    if (first<end) (void)madvise((void *)first,end-first,MADV_DONTNEED);
+    (void)madvise(win.pixels[0],len,MADV_REMOVE);
+    return 0;
+}
+
 int rbd_post(const uint8_t *data,size_t len,int dirty) {
-    if (!data || !win.size || len!=win.size) return -1;
+    if (!data || !win.size || len!=win.size || win.pending) return -1;
+    // Native panels wait for the matching release before reuse. Leave slot 1 untouched.
+    win.back=0;
     const char *names[]={"","Location","Note","Command","Expression"};
     RbdNode node={.role=RBD_ROLE_LABEL,.flags=RBD_FLAG_VISIBLE,.subtree_len=1,
                   .x2=win.width,.y2=win.height};

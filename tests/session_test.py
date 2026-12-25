@@ -50,6 +50,19 @@ def tray():
     assert read()=="end"
     return nodes
 
+def mouse(held=0):
+    send("mouse tree")
+    _,x,y,owner=expect("mouse ").split()
+    assert int(owner)==held and read()=="window 4 DeskCalc"
+    points={}
+    for key in ("Titlebar","Close","Zoom","ResizeSE"):
+        tag,l,t,w,h,name=read().split()
+        assert tag=="target" and name==key
+        points[key]=(int(l)+int(w)//2,int(t)+int(h)//2)
+    ticket=None if held else expect("ticket ").split()[1]
+    assert read()=="end"
+    return (int(x),int(y)),points,ticket
+
 def tree(app, version):
     send("tree")
     assert expect("window ") == f"window {app} {version}"
@@ -210,6 +223,35 @@ with TemporaryDirectory() as tmp:
             raise AssertionError("editor did not stop")
         send("open DeskCalc")
         a = tree(4,"4.2")
+        # A ticket authorizes one relative action in this observation only.
+        # Hold the unrelated renderer stopped through drag, cancellation and trim.
+        pointer,targets,ticket=mouse()
+        send(f"drag {ticket} Titlebar -54 27")
+        expect("moved")
+        send(f"drag {ticket} Titlebar -54 27")
+        expect("refused")
+        still,shifted,ticket=mouse()
+        x,y=targets["Titlebar"]
+        assert still==pointer and shifted["Titlebar"]==(x-54,y+27)
+        send("pointer 12 30")
+        send(f"drag {ticket} Titlebar 54 -27")
+        expect("refused")
+        _,_,ticket=mouse()
+        send(f"drag {ticket} Close 10 10")
+        expect("refused")
+        send(f"pointer {x-54} {y+27}")
+        send("down")
+        send("pointer 193 200")
+        assert mouse(4)[1]["Titlebar"]==(193,200)
+        assert tree(4,"4.2")["7"]==(a["7"][0]+193-x,a["7"][1]+200-y)
+        send("cancel")
+        assert mouse()[1]==shifted
+        send(f"pointer {x-54} {y+27}")
+        send("down")
+        send(f"pointer {x} {y}")
+        send("up")
+        assert mouse()[1]==targets and tree(4,"4.2")==a
+        print("Live drag, named movement, replay, human takeover and cancel OK")
         keys="789()456*/123+-0.<=C"
         assert set(keys) <= a.keys()
         for i,key in enumerate(keys):
@@ -289,7 +331,9 @@ with TemporaryDirectory() as tmp:
         # Hold the renderer across two requests. Only one replacement may be pending.
         os.kill(children[4],signal.SIGSTOP)
         try:
-            send("resize -16 -8")
+            _,_,ticket=mouse()
+            send(f"drag {ticket} ResizeSE -16 -8")
+            expect("moved")
             send("resize 12 8")
             send("tree")
             expect("refused")
@@ -300,6 +344,10 @@ with TemporaryDirectory() as tmp:
         send("workspace 1")
         send("text unsaved")
         expect("frame 2 3")
+        for _ in range(3):
+            send("min")
+            send("open StyledEdit")
+            assert "Note (modified)" in tree(2,"6.3")
         send("workspace 2")
         send("pointer 1115 126")
         send("down")

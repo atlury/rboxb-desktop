@@ -9,6 +9,7 @@
 
 #include <pthread.h>
 #include <sys/resource.h>
+#include <sys/random.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -138,6 +139,9 @@ static void flipped(int fd,unsigned seq,unsigned sec,unsigned usec,void *unused)
 }
 
 struct area { unsigned x,y,r,b; };
+static struct area cover(struct area a,struct area b) {
+    return (struct area){a.x<b.x?a.x:b.x,a.y<b.y?a.y:b.y,a.r>b.r?a.r:b.r,a.b>b.b?a.b:b.b};
+}
 static unsigned px,py;
 static int pointer_on,dimmed;
 static int64_t dim_due;
@@ -155,13 +159,7 @@ static uint32_t output_rgb(uint32_t rgb) {
 static void present(const uint8_t *rgba, struct area d) {
     // Each back buffer is two commits old. Restore both generations of damage.
     static struct area last;
-    struct area a=d;
-    if (flips) {
-        if (last.x<a.x) a.x=last.x;
-        if (last.y<a.y) a.y=last.y;
-        if (last.r>a.r) a.r=last.r;
-        if (last.b>a.b) a.b=last.b;
-    }
+    struct area a=flips?cover(d,last):d;
     last=d;
     struct page *p=&pages[flips&1];
     for (unsigned y=a.y;y<a.b;y++) {
@@ -302,15 +300,47 @@ int rbd_start(int action) {
     return (int)(W+65536*H);
 }
 
+// During a title drag retain only the pixels obscured by the moving window.
+// Never hold a borrowed Blood pointer. A cache miss falls back to full repaint.
+static uint8_t *under;
+static struct area saved;
+int rbd_under(uint8_t *pixels,size_t len,int x,int y,int w,int h,int moving) {
+    if (!moving && under) {
+        munmap(under,4*(saved.r-saved.x)*(saved.b-saved.y));
+        under=NULL;
+    }
+    if (!pixels || w<=0 || h<=0 || len!=4*W*H || x<0 || y<0 || w>(int)W-x || h>(int)H-y ||
+        (size_t)w*h>1024*1024) return 0;
+    size_t row=4u*w;
+    if (moving) {
+        if (!under || (unsigned)w!=saved.r-saved.x || (unsigned)h!=saved.b-saved.y) return 0;
+        for (int j=0;j<h;j++) memcpy(pixels+4*(W*(saved.y+j)+saved.x),under+row*j,row);
+    } else {
+        under=mmap(NULL,row*h,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+        if (under==MAP_FAILED) { under=NULL; return 0; }
+    }
+    for (int j=0;j<h;j++) memcpy(under+row*j,pixels+4*(W*(y+j)+x),row);
+    saved=(struct area){x,y,x+w,y+h};
+    return 1;
+}
+
 static int queued;
+static struct area pending;
 int rbd_show(const uint8_t *rgba,size_t len,int x,int y,int width,int height) {
     if (len!=4*W*H || x<0 || y<0 || width<1 || height<1 ||
         width>(int)W-x || height>(int)H-y) return -1;
     if (headless) { printf("damage %d %d %d %d\n",x,y,width,height); return 0; }
-    if (until) { queued=1; return 0; }
+    struct area d={x,y,x+width,y+height};
+    if (until) {
+        pending=queued?cover(pending,d):d;
+        queued=1;
+        return 0;
+    }
+    // The flip handler's next call reborrows the current framebuffer (event 200).
+    if (queued) d=pending;
     if (!flips && (width!=(int)W || height!=(int)H)) return -1;
     queued=0;
-    present(rgba,(struct area){x,y,x+width,y+height});
+    present(rgba,d);
     return 0;
 }
 
@@ -461,6 +491,27 @@ int rbd_copy(unsigned id,uint8_t *dst,size_t len,int x,int y) {
     for (unsigned j=0;j<w->height;j++)
         memcpy(dst+4*((j+y)*W+x),c->front+4*j*w->width,4*w->width);
     return 1;
+}
+
+// A freshness check for the private local controller, never an access credential.
+// The next input consumes the observation. Recheck the renderer and pending resize.
+static unsigned observed,request;
+static int64_t expires;
+static uint64_t observation;
+int rbd_ticket(unsigned id,const uint8_t *token,size_t n) {
+    if (!id || id>NATIVE_CLIENTS || !clients[id].front || clients[id].next.size) return 0;
+    RbdPanel *p=&clients[id].panel;
+    if (!p->count || p->awaiting || p->staged) return 0;
+    if (!n) {
+        if (getrandom(&observation,sizeof observation,GRND_NONBLOCK)!=sizeof observation) return 0;
+        observed=id;
+        expires=millis()+5000;
+    }
+    char tag[80];
+    size_t len=snprintf(tag,sizeof tag,"%llu.%u.%llu",(unsigned long long)p->grant,
+                        p->win.epoch,(unsigned long long)observation);
+    if (!n) { printf("ticket %s\n",tag); return 1; }
+    return request==id && millis()<expires && n==len && !memcmp(tag,token,n);
 }
 
 // Only the local controller can request this listing. Never log field values.
@@ -661,6 +712,8 @@ int rbd_next(uint8_t *data,size_t cap) {
             int step=rbd_receive(&c->panel,c->front,w->width*4,w->size);
             if (step<0) return LOST+i;
             if (step) {
+                // Native senders synchronously wait for release. Toolkits still alternate slots.
+                if (i<=NATIVE_CLIENTS) w->back=0;
                 cursor=i; after_client=1;
                 if (w->epoch==2) event_notice(i,2);
                 if (!c->next.size) c->deadline=0;
@@ -674,6 +727,16 @@ input:
             if (dim_due || dimmed) dim_due=millis()+DIM_DELAY;
             if (dimmed) { dimmed=0; return 206; }
             ssize_t n=TEMP_FAILURE_RETRY(recv(queue[0],data,cap,MSG_TRUNC));
+            request=n>5 && n<=LINE && !memcmp(data,"drag ",5)?observed:0;
+            observed=0;
+            // Collapse adjacent positions only. Never consume the following button or key.
+            for (int k=0;k<64 && n>8 && n<=LINE && !memcmp(data,"pointer ",8);k++) {
+                uint8_t peek[LINE];
+                ssize_t m=recv(queue[0],peek,sizeof peek,MSG_DONTWAIT|MSG_PEEK|MSG_TRUNC);
+                if (m<=8 || m>LINE || memcmp(peek,"pointer ",8)) break;
+                n=TEMP_FAILURE_RETRY(recv(queue[0],data,cap,MSG_TRUNC));
+                if (n!=m) return -1;
+            }
             return n>0 && n<=LINE?(int)n:-1;
         }
     }
