@@ -196,15 +196,26 @@ fn pratt_parse(src: [u8], mut p: ParserPos, min_bp: u8) -> Rational {
         skip_ws(src, mut p)
         if p.pos >= src.len || src[p.pos] != 41 { p.depth -= 1; return rat_err(CALC_ERR_SYNTAX) }
         p.pos += 1
-    } else if ch >= 48 && ch <= 57 {
+    } else if (ch >= 48 && ch <= 57) || ch == 46 {
         let num = 0i64
-        while p.pos < src.len && src[p.pos] >= 48 && src[p.pos] <= 57 {
+        let den = 1i64
+        let point = false
+        let digit = false
+        while p.pos < src.len {
+            if src[p.pos] == 46 && !point { point = true; p.pos += 1; continue }
+            if src[p.pos] < 48 || src[p.pos] > 57 { break }
+            digit = true
+            if point {
+                if den > 922337203685477580 { p.depth -= 1; return rat_err(CALC_ERR_OVERFLOW) }
+                den *= 10
+            }
             let d = (src[p.pos] - 48).to_i64()
             if num > 922337203685477580 || (num == 922337203685477580 && d > 7) { p.depth -= 1; return rat_err(CALC_ERR_OVERFLOW) }
             num = num * 10 + d
             p.pos += 1
         }
-        lhs = Rational { num, den: 1, err: 0 }
+        if !digit { p.depth -= 1; return rat_err(CALC_ERR_SYNTAX) }
+        lhs = rat_norm(num, den)
     } else {
         p.depth -= 1
         return rat_err(CALC_ERR_SYNTAX)
@@ -267,6 +278,9 @@ fn deskcalc_counterexample() -> u64 {
     if eval_expr(b"(1+2").err != CALC_ERR_SYNTAX { return 1109 }
     if eval_expr(b"1 + ").err != CALC_ERR_SYNTAX { return 1110 }
     if eval_expr(b"1 2").err != CALC_ERR_SYNTAX { return 1111 }
+    if !rat_eq(eval_expr(b".1+0.2"), 3, 10) || !rat_eq(eval_expr(b"1.*-.25"), -1, 4) { return 1114 }
+    if eval_expr(b".").err != CALC_ERR_SYNTAX || eval_expr(b"1..2").err != CALC_ERR_SYNTAX { return 1115 }
+    if eval_expr(b".0000000000000000001").err != CALC_ERR_OVERFLOW { return 1116 }
     // Continued-fraction best rational approximation of 355/113 with max_den=10 -> 22/7!
     if !rat_eq(rat_approx_cf(Rational { num: 355, den: 113, err: 0 }, 10), 22, 7) { return 1113 }
     0

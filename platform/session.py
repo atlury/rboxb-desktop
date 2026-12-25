@@ -12,7 +12,7 @@ ABI = {
 }
 
 def package(folder):
-    build.TARGETS["rbd-session"] = (build.CORE_MODULES + ["desktop","tray","accessories","utilities","session"], [".Env", ".Fs"])
+    build.TARGETS["rbd-session"] = (build.CORE_MODULES + ["desktop","tray","accessories","utilities","activity","session"], [".Env", ".Fs"])
     build.package(folder, "rbd-session", '", "'.join("rbd_"+name for name in ABI))
 
 def check_abi(shards):
@@ -48,7 +48,7 @@ cat app"""
             with tarfile.open(fileobj=buf,mode="w") as tar:
                 for obj in objs:
                     tar.add(obj,obj.name)
-                for src in ["hdmi.c","display_time.h","metrics.h","documents.h","input.c","panel.c","playback.c","client-abi/rbd_scene.c","client-abi/rbd_client.c",
+                for src in ["hdmi.c","display_time.h","metrics.h","counters.h","documents.h","input.c","panel.c","playback.c","client-abi/rbd_scene.c","client-abi/rbd_client.c",
                             "client-abi/rbd_scene.h","client-abi/rbd_client.h"]:
                     tar.add(build.ROOT/"platform"/src,"platform/"+src)
             buf.seek(0)

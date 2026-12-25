@@ -196,7 +196,10 @@ with TemporaryDirectory() as tmp:
             raise AssertionError("editor did not stop")
         send("open DeskCalc")
         a = tree(4,"4.2")
-        assert {"7","+","5","="} <= a.keys()
+        keys="789()456*/123+-0.<=C"
+        assert set(keys) <= a.keys()
+        for i,key in enumerate(keys):
+            assert a[key]==(a[keys[i%5]][0],a[keys[i//5*5]][1])
         for epoch,key in enumerate("7+5=",2):
             send(f"click 4.{epoch} {key}")
             expect(f"frame 4 {epoch+1}")
@@ -319,6 +322,33 @@ with TemporaryDirectory() as tmp:
                 for epoch,cmd in enumerate(("day 28","Previous","Next","Today"),2):
                     send(f"click {grant}.{epoch} {cmd}")
                     expect(f"frame 6 {epoch+1}")
+            elif i==7:
+                assert {"Overview","Memory","Processes","Pause"} <= a.keys()
+                send(f"click {grant}.2 Memory")
+                expect("frame 7 3")
+                send(f"click {grant}.3 Pause")
+                expect("frame 7 4")
+                assert "Resume" in tree(7,f"{grant}.4")
+                time.sleep(2.2)
+                assert not any(x.startswith("frame 7 ") for x in list(lines.queue))
+                send("resume")
+                expect("frame 7 5")
+                expect("frame 7 6")
+                send("min")
+                expect("damage 0 0 ")
+                time.sleep(2.2)
+                assert not any(x.startswith("frame 7 ") for x in list(lines.queue))
+                send("open Activity")
+                expect("frame 7 7")
+            elif i==8:
+                assert {"PID","RSS","Anon","Threads","Activity"} <= a.keys()
+                for epoch,cmd in enumerate(("PID","RSS","RSS","Anon","Threads","Next","Previous"),2):
+                    send(f"click {grant}.{epoch} {cmd}")
+                    expect(f"frame 8 {epoch+1}")
+                for epoch,cmd in enumerate(("text TRaC","key backspace","key esc","refresh"),10):
+                    send(cmd)
+                    expect(f"frame 8 {epoch}")
+                assert "Content" in tree(8,f"{grant}.13")
             elif i in (14,15):
                 send("text "+name)
                 expect(f"frame {i} 3")
@@ -409,6 +439,23 @@ with TemporaryDirectory() as tmp:
                 labels.append(item)
             assert 1<frames<20 and any("Finished    Frame 20" in label for label in labels),(frames,labels)
             print("HDMI PCM kept running during renderer suspension and reached frame 20 in",frames,"commits")
+        send("open Activity")
+        expect("frame 7 2")
+        send("pause")
+        expect("frame 7 3")
+        x,y=tree(7,"25.3")["Processes"]
+        send(f"pointer {x+10} {y+10}")
+        send("down")
+        send("up")
+        expect("frame 8 2")
+        send("click 26.1 Activity")
+        expect("refused")
+        assert "RSS" in tree(8,"26.2")
+        send("click 26.2 Activity")
+        assert "Resume" in tree(7,"25.3")
+        send("click 25.3 Processes")
+        assert "RSS" in tree(8,"26.2")
+        print("Activity pause, hidden suspension, Tasks search, sorting and both link paths OK")
         send("return")
         assert proc.wait(timeout=3)==0
         print("PTY commands, unknown command refusal, palette, line limit and quiet output OK")

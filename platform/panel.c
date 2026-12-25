@@ -25,13 +25,15 @@
 
 #include "documents.h"
 #include "display_time.h"
+#include "counters.h"
+static struct counters counters;
 #include <sys/sysinfo.h>
 static RbdClientWin win;
 #include <sys/eventfd.h>
 int media_start(int,int);
 int media_read(unsigned char *);
 static int tick=-1;
-static unsigned preference;
+static unsigned preference,paused;
 enum { TRACKER=1, EDIT=2, TERM=3, CALC=4 };
 
 static int attach_service(void);
@@ -55,7 +57,7 @@ static int restrict_panel(int broker) {
         STD(read),STD(write),STD(close),STD(sendto),STD(recvfrom),STD(recvmsg),STD(ppoll),
         STD(exit_group),STD(exit),STD(mmap),STD(munmap),STD(mremap),STD(madvise),STD(brk),
         STD(clock_gettime),STD(futex),STD(rt_sigreturn),STD(getpid),STD(gettid),STD(getrandom),
-        RULE(sysinfo,broker && (id==7 || id==10)),
+        RULE(sysinfo,broker && (id==7 || id==10)),RULE(pread64,broker && id==7),
         RULE(getdents64,broker && (id==TRACKER || id==8 || id==9)),
         RULE(newfstatat,read_files),RULE(fstat,read_files),RULE(geteuid,read_files),
         RULE(fcntl,read_files),RULE(lseek,read_files),RULE(flock,write_files),
@@ -139,9 +141,9 @@ int rbd_wait(uint8_t *data,size_t cap) {
             return 4;
         }
     }
-    if (!hidden && win.win_id==5) {
+    if (!hidden && (win.win_id==5 || (win.win_id==7 && !paused))) {
         struct pollfd f={3,POLLIN,0};
-        if (!poll(&f,1,1000)) { memcpy(data,"refresh",7); return 7; }
+        if (!poll(&f,1,win.win_id==5?1000:2000)) { memcpy(data,"refresh",7); return 7; }
     }
     ssize_t n=recv(3,&msg,sizeof msg,MSG_TRUNC);
     if (n==sizeof msg.h && msg.h.magic==RBD_PROTO_MAGIC && msg.h.op==RBD_OP_RESIZE &&
@@ -173,7 +175,7 @@ int rbd_wait(uint8_t *data,size_t cap) {
         msg.h.len!=(size_t)n-sizeof msg.h) return -1;
     if (msg.h.len==4 && (!memcmp(msg.data,"hide",4) || !memcmp(msg.data,"show",4))) {
         hidden=msg.data[0]=='h';
-        if (hidden) return 0;
+        if (hidden || paused) return 0;
         memcpy(data,"refresh",7); return 7;
     }
     memcpy(data,msg.data,msg.h.len);
@@ -295,27 +297,54 @@ static int diagnostic(const char *cmd,size_t len,char *dst,size_t cap) {
     return n;
 }
 
+// Fixed, read-only /proc snapshot. Never read command arguments or environments.
+struct task { uint32_t pid,rss,anon,threads; char name[16]; };
+_Static_assert(sizeof(struct task)==32,"Tasks record");
 static int tasks(char *dst) {
     DIR *root=opendir("/proc");
     if (!root) return -1;
-    int used=0;
+    struct task rows[127];
+    uint64_t meta[4]={0,0,display_time(),0}; // readable, unavailable, time, threads
+    size_t count=0;
     struct dirent *e;
     while ((e=readdir(root))) {
         const char *s=e->d_name;
         if (!*s || strlen(s)>10 || strspn(s,"0123456789")!=strlen(s)) continue;
-        char path[48],cmd[32]={0};
-        snprintf(path,sizeof path,"/proc/%.10s/comm",s);
-        int fd=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
-        if (fd<0) continue;
-        ssize_t n=read(fd,cmd,sizeof cmd-1);
+        char path[32],buf[4096];
+        snprintf(path,sizeof path,"%.10s/status",s);
+        int fd=openat(dirfd(root),path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+        if (fd<0) { meta[1]++; continue; }
+        ssize_t n=read(fd,buf,sizeof buf-1);
         close(fd);
-        if (n<=0) continue;
-        for (int i=0;i<n-1;i++) if (cmd[i]<32 || cmd[i]>126) cmd[i]='?';
-        if (used>LIMIT-64) { strcpy(dst+used,"... truncated"); used+=13; break; }
-        used+=snprintf(dst+used,LIMIT-used,"%s    %s",s,cmd);
+        if (n<=0) { meta[1]++; continue; }
+        buf[n]=0;
+        struct task row={0};
+        char *rest=buf,*line;
+        while ((line=strsep(&rest,"\n"))) {
+            if (!strncmp(line,"Name:\t",6)) {
+                for (int j=0;j<15 && line[6+j];j++) {
+                    unsigned char ch=line[6+j];
+                    row.name[j]=ch>=32 && ch<127?ch:'?';
+                }
+            } else if (!strncmp(line,"Pid:",4)) row.pid=strtoul(line+4,NULL,10);
+            else if (!strncmp(line,"VmRSS:",6)) row.rss=strtoul(line+6,NULL,10);
+            else if (!strncmp(line,"RssAnon:",8)) row.anon=strtoul(line+8,NULL,10);
+            else if (!strncmp(line,"Threads:",8)) row.threads=strtoul(line+8,NULL,10);
+        }
+        if (!row.pid || !row.threads) { meta[1]++; continue; }
+        meta[0]++;
+        meta[3]+=row.threads;
+        if (count<127) rows[count++]=row;
+        else {
+            size_t least=0;
+            for (size_t i=1;i<count;i++) if (rows[i].rss<rows[least].rss) least=i;
+            if (row.rss>rows[least].rss) rows[least]=row;
+        }
     }
     closedir(root);
-    return used;
+    memcpy(dst,meta,sizeof meta);
+    memcpy(dst+sizeof meta,rows,count*sizeof *rows);
+    return sizeof meta+count*sizeof *rows;
 }
 
 static int nnp;
@@ -339,10 +368,13 @@ static int fetch(unsigned id,const char *cmd,unsigned char *out) {
         struct sysinfo s;
         if (sysinfo(&s)) return -1;
         if (id==7) {
-            uint64_t stats[8]={0,0,0,(s.totalram*s.mem_unit)>>20,(s.freeram*s.mem_unit)>>20,
-                               (s.bufferram*s.mem_unit)>>20,s.procs,s.uptime};
-            for (int i=0;i<3;i++) stats[i]=(s.loads[i]*100+32768)>>16;
-            memcpy(out,stats,sizeof stats);
+            struct {
+                struct metrics live;
+                uint64_t ram[FIELDS],loads[3],threads,uptime,utc;
+            } stats={.threads=s.procs,.uptime=s.uptime,.utc=display_time()};
+            measure(&stats.live,&counters,stats.ram);
+            for (int i=0;i<3;i++) stats.loads[i]=(s.loads[i]*100+32768)>>16;
+            memcpy(out,&stats,sizeof stats);
             return sizeof stats;
         }
         int d=notes_dir();
@@ -451,6 +483,7 @@ static int attach_service(void) {
     if (syscall(SYS_close_range,tick<0?4u:5u,~0u,0u)) _exit(1);
     prctl(PR_SET_NAME,"rbd-service");
     nnp=prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0);
+    if (win.win_id==7) counters_open(&counters,1);
     if (win.win_id==10) {
         gid_t groups[8];
         int n=getgroups(8,groups);
@@ -535,6 +568,10 @@ int rbd_frame(void *bytes,size_t n) {
 
 int rbd_fetch(const char *cmd,size_t n,void *out,size_t cap) {
     int r=request(FETCH,cmd,n,out,cap);
+    if (win.win_id==7 && r>0) {
+        if (n==5 && !memcmp(cmd,"pause",5)) paused=1;
+        if (n==6 && !memcmp(cmd,"resume",6)) paused=0;
+    }
     if ((win.win_id==11 || win.win_id==12) && r==1) preference=*(unsigned char *)out==1;
     return r;
 }

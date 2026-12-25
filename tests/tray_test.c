@@ -6,7 +6,11 @@ int main(void) {
     uint8_t data[LINE];
     headless=1;
     assert(!socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,queue));
-    assert(number("/sys/no-such-tray-sensor")==UINT64_MAX);
+    assert(number(-1)==UINT64_MAX);
+    char input[]="MemFree: 31 kB\nMemTotal: 400 kB\nCached: 44 MB\nMemAvailable: 251 kB\n";
+    uint64_t ram[FIELDS];
+    ram_fields(input,ram);
+    assert(ram[TOTAL]==400 && ram[EMPTY]==31 && ram[AVAILABLE]==251 && ram[CACHED]==UINT64_MAX);
     assert(rbd_minute(2)>=0);
     assert(rbd_next(data,sizeof data)==205);
     struct metrics m;

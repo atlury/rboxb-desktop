@@ -278,18 +278,26 @@ fn paint_sky(mut fb: Framebuffer,night: bool,c: Rect) {
         let rim: [i32;3]=[0i32;3]
         for j: i32 in 0..3 {
             let k=(9*j+8*x/w).to_u64()
-            rim[j.to_u64()]=c.y1+(profile[k]*(256-smooth)+profile[k+1]*smooth)*h/256000
+            rim[j.to_u64()]=c.y1*256+(profile[k]*(256-smooth)+profile[k+1]*smooth)*h/1000
         }
-        let y=rim[0]
+        let y=rim[0]/256
         aa_fill_grad_v(mut fb,rect_new(c.x1+x,c.y1,c.x1+x+1,y),c,if night { c_hex(0x0c1635) } else { top },if night { c_hex(0x706192) } else { edge })
-        let gold=(50-u)*h/1350
-        if gold>0 { aa_fill_grad_v(mut fb,rect_new(c.x1+x,y-gold,c.x1+x+1,y),c,c_hex(0xffe8ae),c_hex(0xffac10)) }
+        let gold=(w-2*x)*h/(27*w)
+        let prev=if night { c_hex(0x706192) } else { edge }
+        if gold>0 {
+            let glow=c_mix(prev,c_hex(0xffe8ae),54)
+            prev=c_mix(prev,c_hex(0xffac10),if gold<12 { (gold*8).to_u32() } else { 96u32 })
+            aa_fill_grad_v(mut fb,rect_new(c.x1+x,y-gold,c.x1+x+1,y),c,if gold<12 { prev } else { glow },prev)
+        }
         let colors: [u32;6]=[0xb8dbffu32,0x478aef,0x82c8ff,0x1357d5,0x317ff7,0x041b6c]
         for j: u64 in 0..3 {
-            let l=rim[j]
-            let b=if j<2 { rim[j+1] } else { c.y2 }
+            let l=rim[j]/256
+            let b=if j<2 { rim[j+1]/256 } else { c.y2 }
             let shade=if night { 58u32 } else { 0u32 }
-            aa_fill_grad_v(mut fb,rect_new(c.x1+x,l,c.x1+x+1,b),c,c_mix(c_hex(colors[2*j]),c_hex(0x221744),shade),c_mix(c_hex(colors[2*j+1]),c_hex(0x0b1031),shade))
+            let bottom=c_mix(c_hex(colors[2*j+1]),c_hex(0x0b1031),shade)
+            aa_fill_grad_v(mut fb,rect_new(c.x1+x,l,c.x1+x+1,b),c,c_mix(c_hex(colors[2*j]),c_hex(0x221744),shade),bottom)
+            fb_blend_cov(mut fb,c.x1+x,l,prev,(rim[j]%256).to_u8(),c)
+            prev=bottom
         }
     }
 }

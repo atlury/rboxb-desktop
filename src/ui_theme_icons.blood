@@ -1,7 +1,7 @@
 namespace rbd
 
 // Full 15-theme catalog, 5 ChromeStyles, smooth layered wallpaper renderer,
-// and 14 multi-layer outlined/shaded BeOS R5 vector icons (Gate #39 — UIIC_OK).
+// and 17 multi-layer outlined/shaded BeOS R5 vector icons (Gate #39 — UIIC_OK).
 
 const CHROME_BEOS_TAB: u8 = 0
 const CHROME_PLATINUM_BAR: u8 = 1
@@ -259,7 +259,7 @@ fn paint_wallpaper(mut fb: Framebuffer, t: UiTheme) {
     }
 }
 
-// ---------- 14 Rich Multi-Layer Shaded Outlined Vector Icons (16x16 & 24x24) ----------
+// ---------- 17 Rich Multi-Layer Shaded Outlined Vector Icons (16x16 & 24x24) ----------
 const IC_FOLDER: u8 = 0
 const IC_DOC: u8 = 1
 const IC_TERM: u8 = 2
@@ -274,10 +274,32 @@ const IC_MAIL: u8 = 10
 const IC_NET: u8 = 11
 const IC_CPU: u8 = 12
 const IC_AUDIO: u8 = 13
+const IC_CALC: u8 = 14
+const IC_CALENDAR: u8 = 15
+const IC_ACTIVITY: u8 = 16
 
 fn draw_icon16(mut fb: Framebuffer, ox: i32, oy: i32, kind: u8, clip: Rect) {
     let outline = c_hex(0x283244)
-    if kind == IC_FOLDER {
+    if kind == IC_CALC || kind == IC_CALENDAR {
+        let calc=kind==IC_CALC
+        let r=rect_new(ox+2,oy+1,ox+14,oy+15)
+        aa_fill_rrect(mut fb,r,2,if calc { c_hex(0xc5cfdb) } else { c_hex(0xf8fafc) },clip)
+        aa_stroke_rrect(mut fb,r,2,outline,clip)
+        fb_fill_rect(mut fb,rect_new(ox+3,oy+2,ox+13,oy+5),clip,if calc { c_hex(0xa0c68c) } else { c_hex(0xef5234) })
+        for i:i32 in 0..9 {
+            let x=ox+4+i%3*3
+            let y=oy+6+i/3*3
+            fb_fill_rect(mut fb,rect_new(x,y,x+2,y+2),clip,if i==8 { c_hex(0xe47317) } else if calc { outline } else { c_hex(0x4578b8) })
+        }
+    } else if kind == IC_ACTIVITY {
+        aa_fill_rrect(mut fb,rect_new(ox+1,oy+1,ox+15,oy+15),2,outline,clip)
+        aa_stroke_rrect(mut fb,rect_new(ox+1,oy+1,ox+15,oy+15),2,c_hex(0x98acbf),clip)
+        let h:[i32;4]=[4,7,5,9]
+        for i:i32 in 0..4 {
+            let x=ox+3+i*3
+            fb_fill_rect(mut fb,rect_new(x,oy+12-h[i.to_u64()],x+2,oy+12),clip,if i<2 { c_hex(0x68eda9) } else { c_hex(0x66caff) })
+        }
+    } else if kind == IC_FOLDER {
         // BeOS golden outlined folder with rear tab, paper peek & glossy front flap.
         aa_fill_rrect(mut fb, rect_new(ox + 1, oy + 2, ox + 8, oy + 7), 1, c_hex(0xd99b1e), clip)
         aa_fill_rrect(mut fb, rect_new(ox + 1, oy + 4, ox + 15, oy + 14), 2, c_hex(0xf4c44e), clip)
@@ -338,9 +360,13 @@ fn draw_icon16(mut fb: Framebuffer, ox: i32, oy: i32, kind: u8, clip: Rect) {
         fb_fill_rect(mut fb, rect_new(ox + 6, oy + 7, ox + 8, oy + 13), clip, c_hex(0x2d7ef7))
         fb_fill_rect(mut fb, rect_new(ox + 10, oy + 4, ox + 12, oy + 13), clip, c_hex(0x2d7ef7))
     } else if kind == IC_CPU {
-        aa_fill_rrect(mut fb, rect_new(ox + 4, oy + 4, ox + 12, oy + 12), 1, c_hex(0x324156), clip)
-        aa_stroke_rrect(mut fb, rect_new(ox + 4, oy + 4, ox + 12, oy + 12), 1, c_hex(0x8aa4c4), clip)
-        fb_fill_rect(mut fb, rect_new(ox + 6, oy + 6, ox + 10, oy + 10), clip, c_hex(0x4f9bf7))
+        for j:i32 in 0..4 {
+            let off=5+j*2
+            fb_fill_rect(mut fb,rect_new(ox+1,oy+off,ox+15,oy+off+1),clip,outline)
+            fb_fill_rect(mut fb,rect_new(ox+off,oy+1,ox+off+1,oy+15),clip,outline)
+        }
+        aa_fill_rrect(mut fb,rect_new(ox+3,oy+3,ox+13,oy+13),1,outline,clip)
+        aa_fill_grad_v(mut fb,rect_new(ox+5,oy+5,ox+11,oy+11),clip,c_hex(0x97dfff),c_hex(0x488ace))
     } else if kind == IC_AUDIO {
         aa_fill_rrect(mut fb, rect_new(ox + 2, oy + 6, ox + 6, oy + 10), 0, c_hex(0x2f7cf6), clip)
         aa_fb_line_q8(mut fb, ((ox + 6) << 8).to_i64(), ((oy + 6) << 8).to_i64(), ((ox + 10) << 8).to_i64(), ((oy + 3) << 8).to_i64(), 200, c_hex(0x2f7cf6), clip)

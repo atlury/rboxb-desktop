@@ -1,0 +1,207 @@
+namespace rbd
+
+// Activity owns fixed counters. Tasks owns the process snapshot.
+fn monitor_right(mut fb: Framebuffer,r: i32,y: i32,label: [u8],bold: bool,t: UiTheme,c: Rect) {
+    aa_draw_text(mut fb,r-aa_text_width(label,12),y,label,12,bold,t.ink,c)
+}
+
+fn ram_size(kib: u64) -> std.bytes.Bytes {
+    let text=std.bytes.Bytes.new()
+    if kib==18446744073709551615u64 { text.push_str("--") }
+    else if kib<1024 { text.push_u64(kib); text.push_str(" KiB") }
+    else {
+        text.push_u64(kib/1024); text.push_byte(46)
+        text.push_u64((kib%1024)*10/1024); text.push_str(" MiB")
+    }
+    text
+}
+
+fn memory_panel(mut fb: Framebuffer,app: PanelState,t: UiTheme,r: Rect) {
+    let total=sample(app,8)
+    let avail=sample(app,9)
+    let headline=std.bytes.Bytes.new()
+    if total>0 && total<18446744073709551615u64 && avail<=total {
+        headline.push_bytes(ram_size(total-avail).view_of()); headline.push_str(" in use    /    ")
+        headline.push_bytes(ram_size(total).view_of()); headline.push_str(" total")
+        ui_progress_bar(mut fb,rect_new(r.x1+14,76,r.x2-14,88),sample(app,7).to_i32(),t.accent,t,r)
+    } else { headline.push_str("Memory reading unavailable") }
+    aa_draw_text(mut fb,r.x1+14,49,headline.view_of(),14,true,t.ink,r)
+    let step=if r.y2>340 { 26 } else { (r.y2-107)/9 }
+    for i: u64 in 0..9 {
+        let key: [u8]=if i==0 { b"Available to apps"[..] } else if i==1 { b"Completely free"[..] }
+            else if i==2 { b"Page cache"[..] } else if i==3 { b"Buffers"[..] }
+            else if i==4 { b"Reclaimable kernel cache"[..] } else if i==5 { b"Anonymous pages"[..] }
+            else if i==6 { b"Shared memory"[..] } else if i==7 { b"Unreclaimable kernel slab"[..] } else { b"Swap capacity"[..] }
+        let y=99+i.to_i32()*step
+        if i%2==0 { fb_fill_rect(mut fb,rect_new(r.x1+2,y,r.x2-2,y+step),r,c_mix(t.surface,t.panel_alt,32)) }
+        let baseline=y+(step-12)/2
+        aa_draw_text(mut fb,r.x1+14,baseline,key,12,i==0,t.ink,r)
+        monitor_right(mut fb,r.x2-14,baseline,ram_size(sample(app,9+i)).view_of(),i==0,t,r)
+    }
+}
+
+fn activity_panel(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs { PanelIO } {
+    let side=rect_new(8,36,154,c.y2-32)
+    ui_field(mut fb,side,t.panel_alt,t,c)
+    aa_draw_text(mut fb,20,49,b"ACTIVITY",12,true,t.muted,c)
+    for i: u32 in 0..3 {
+        let label: [u8]=if i==0 { b"Overview"[..] } else if i==1 { b"Memory"[..] } else { b"Processes"[..] }
+        let cmd: [u8]=if i==0 { b"overview"[..] } else if i==1 { b"memory"[..] } else { b"switch"[..] }
+        let y=74+i.to_i32()*29
+        ui_sidebar_row(mut fb,8,y,146,if i==0 { IC_ACTIVITY } else if i==1 { IC_CPU } else { IC_DOC },label,b"",app.page==i,t,c)
+        bind_action(label,cmd,rect_new(12,y,150,y+24))
+    }
+    aa_draw_text(mut fb,20,176,b"SENSORS",12,true,t.muted,c)
+    let temp=std.bytes.Bytes.new()
+    if app.meter.temp<0 { temp.push_str("--") }
+    else { temp.push_u64(app.meter.temp.to_u64()); temp.push_str(" C") }
+    ui_sidebar_row(mut fb,8,197,146,IC_CPU,b"CPU",temp.view_of(),false,t,c)
+    ui_sidebar_row(mut fb,8,222,146,IC_NET,b"USB",if app.meter.link==1 { b"Up"[..] } else if app.meter.link==0 { b"Down"[..] } else { b"--"[..] },false,t,c)
+    let r=rect_new(166,36,c.x2-8,c.y2-32)
+    ui_field(mut fb,r,t.surface,t,c)
+    if app.page==1 { memory_panel(mut fb,app,t,r); return }
+    let title=std.bytes.Bytes.new()
+    title.push_bytes(ram_size(sample(app,9)).view_of()); title.push_str(" available    /    ")
+    title.push_bytes(ram_size(sample(app,8)).view_of()); title.push_str(" total")
+    aa_draw_text(mut fb,180,48,title.view_of(),14,true,t.ink,r)
+    let info=std.bytes.Bytes.new()
+    let time=sample(app,23)
+    info.push_str("Up "); info.push_u64(time/3600); info.push_str(" h "); info.push_u64(time/60%60)
+    info.push_str(" min     /     "); info.push_u64(sample(app,22)); info.push_str(" threads")
+    aa_draw_text(mut fb,180,73,info.view_of(),12,false,t.muted,r)
+    let step=(r.y2-128)/3
+    for i: u64 in 0..3 {
+        let y=99+i.to_i32()*step
+        let key: [u8]=if i==0 { b"CPU"[..] } else if i==1 { b"USB traffic"[..] } else { b"RAM in use"[..] }
+        aa_draw_text(mut fb,180,y,key,12,true,t.ink,r)
+        monitor_right(mut fb,r.x2-14,y,meter_value(app.meter,i).view_of(),false,t,r)
+        meter_chart(mut fb,app.meter,i,rect_new(180,y+18,r.x2-14,y+step-9),t,r)
+    }
+    let load=std.bytes.Bytes.new()
+    load.push_str("Load   1 / 5 / 15 min     ")
+    for i: u64 in 19..22 {
+        let v=sample(app,i)
+        load.push_u64(v/100); load.push_byte(46); two_digits(mut load,(v%100).to_u8()); load.push_str("   ")
+    }
+    aa_draw_text(mut fb,180,r.y2-23,load.view_of(),12,false,t.muted,r)
+}
+
+fn task_value(data: [u8],i: u64,col: u32) -> u64 {
+    let p=i*32+col.to_u64()*4
+    data[p].to_u64() | (data[p+1].to_u64()<<8) | (data[p+2].to_u64()<<16) | (data[p+3].to_u64()<<24)
+}
+
+fn task_name(data: [u8],i: u64) -> [u8] {
+    let p=i*32+16
+    let n=0u64
+    while n<15 && data[p+n]!=0 { n+=1 }
+    data[p..p+n]
+}
+
+fn tasks_action(mut app: PanelState,line: [u8]) -> bool {
+    if std.bytes.eq(line,b"key up") || std.bytes.eq(line,b"key down") {
+        if line[4]==117 { if app.scroll==0 { return false }; app.scroll-=1 }
+        else { if app.scroll+1>=app.count/32 { return false }; app.scroll+=1 }
+        return true
+    }
+    if line.len==6 && std.bytes.eq(line[..5],b"sort ") && line[5]>=48 && line[5]<=51 {
+        let col=(line[5]-48).to_u32()
+        if app.page==col { app.reverse= !app.reverse } else { app.reverse=col==0 }
+        app.page=col
+    } else if std.bytes.eq(line,b"key esc") { app.input=GapBuffer {} }
+    else if std.bytes.eq(line,b"key backspace") { if !gb_backspace(mut app.input) { return false } }
+    else {
+        let q: [u8]=if line.len==5 && std.bytes.eq(line[..4],b"key ") { line[4..] }
+            else if line.len>5 && std.bytes.eq(line[..5],b"text ") { line[5..] } else { line[..0] }
+        if q.len==0 || q.len+app.input.gap_start>15 || !gb_insert_bytes(mut app.input,q) { return false }
+    }
+    app.scroll=0
+    true
+}
+
+fn task_table(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect,mut status: std.bytes.Bytes) needs { PanelIO } {
+    let data=app.data[..app.count]
+    let query=app.input.buf[..app.input.gap_start]
+    let rows: [u64;127]=[0u64;127]
+    let n=0u64
+    for i:u64 in 1..app.count/32 {
+        if search_rank(task_name(data,i),query)==2 { continue }
+        let v=task_value(data,i,app.page)
+        let j=n
+        while j>0 {
+            let a=task_value(data,rows[j-1],app.page)
+            if a==v || (a>v)!=app.reverse { break }
+            rows[j]=rows[j-1]
+            j-=1
+        }
+        rows[j]=i
+        n+=1
+    }
+    let search=rect_new(8,36,c.x2-8,64)
+    ui_search_box(mut fb,search,if query.len==0 { b"Type to filter by name..."[..] } else { query },t,c)
+    let r=rect_new(8,72,c.x2-8,c.y2-32)
+    ui_field(mut fb,r,t.surface,t,c)
+    aa_draw_text(mut fb,20,79,b"Process",12,true,t.muted,r)
+    let right=r.x2-14
+    let step=(right-155)/4
+    let limit=((r.y2-100)/23).to_u64()
+    let first=if limit>=n { 0u64 } else if app.scroll>n-limit { n-limit } else { app.scroll }
+    for col:u32 in 0..4 {
+        let label: [u8]=if col==0 { b"PID"[..] } else if col==1 { b"RSS"[..] } else if col==2 { b"Anon"[..] } else { b"Threads"[..] }
+        let x=right-(3-col.to_i32())*step
+        let cmd:[u8;6]=[115,111,114,116,32,48+col.to_u8()]
+        bind_action(label,cmd[..],rect_new(x-step,73,x,97))
+        let title=std.bytes.Bytes.new()
+        title.push_bytes(label)
+        if col==app.page { title.push_str(if app.reverse { "  ^" } else { "  v" }) }
+        monitor_right(mut fb,x,79,title.view_of(),true,t,r)
+    }
+    fb_fill_rect(mut fb,rect_new(9,97,r.x2-1,98),r,t.border)
+    for i:u64 in first..n {
+        if i-first>=limit { break }
+        let y=99+23*(i-first).to_i32()
+        if (i-first)%2==1 { fb_fill_rect(mut fb,rect_new(10,y,r.x2-2,y+23),r,c_mix(t.surface,t.panel_alt,32)) }
+        let row=rows[i]
+        aa_draw_text(mut fb,20,y+5,task_name(data,row),12,false,t.ink,rect_new(18,y,right-step*4,y+23))
+        for col:u32 in 0..4 {
+            let value=task_value(data,row,col)
+            let s=std.bytes.Bytes.new()
+            if col==1 || col==2 { s=ram_size(value) } else { s.push_u64(value) }
+            monitor_right(mut fb,right-(3-col.to_i32())*step,y+5,s.view_of(),app.page==col,t,r)
+        }
+    }
+    if n==0 { aa_draw_text(mut fb,20,112,b"No matching processes",13,false,t.muted,r) }
+    status.push_u64(n); status.push_str(" of "); status.push_u64(sample(app,0)); status.push_str(" processes")
+    if sample(app,0)>127 { status.push_str("   Top 127 by RSS") }
+    if sample(app,1)>0 { status.push_str("   Skipped "); status.push_u64(sample(app,1)) }
+    if sample(app,0)<=127 && sample(app,1)==0 { status.push_str("   RSS includes shared pages") }
+}
+
+fn paint_monitor(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs { PanelIO } {
+    let tasks=app.id==8
+    let third: [u8]=if tasks { b"Activity"[..] } else if app.paused { b"Resume"[..] } else { b"Pause"[..] }
+    let prev: [u8]=if tasks { b"Previous"[..] } else { b"x"[..0] }
+    let next: [u8]=if tasks { b"Next"[..] } else { b"x"[..0] }
+    ui_menubar_items(mut fb,rect_new(0,0,c.x2,28),b"Refresh",b"Close",third,prev,next,t,c)
+    let x=14i32
+    bind_menu(mut x,b"Refresh",b"refresh")
+    bind_menu(mut x,b"Close",b"close")
+    bind_menu(mut x,third,if tasks { b"switch"[..] } else if app.paused { b"resume"[..] } else { b"pause"[..] })
+    if tasks { bind_menu(mut x,prev,b"key up"); bind_menu(mut x,next,b"key down") }
+    if app.status<0 { aa_draw_text(mut fb,20,52,b"Reading unavailable. Try Refresh.",14,true,t.ink,c); return }
+    let status=std.bytes.Bytes.new()
+    if tasks { task_table(mut fb,app,t,c,mut status) }
+    else {
+        activity_panel(mut fb,app,t,c)
+        status.push_str(if app.page==1 { "Memory categories overlap" } else { "CPU and RAM in percent    USB in both directions" })
+    }
+    let stamp=std.bytes.Bytes.new()
+    stamp.push_str(if tasks { "Snapshot   " } else if app.paused { "Paused   " } else { "Live   2 s    " })
+    let value=sample(app,if tasks { 2u64 } else { 24u64 })
+    if value>=1577836800 && value<253402300800 {
+        let time=clock_from_unix(value)
+        two_digits(mut stamp,time.hour); stamp.push_byte(58); two_digits(mut stamp,time.min); stamp.push_byte(58); two_digits(mut stamp,time.sec)
+        stamp.push_str(" UTC")
+    } else { stamp.push_str("Clock unset") }
+    ui_statusbar(mut fb,rect_new(0,c.y2-24,c.x2,c.y2),status.view_of(),stamp.view_of(),t,c)
+}

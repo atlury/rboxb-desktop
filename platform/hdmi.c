@@ -461,6 +461,15 @@ int rbd_tree(unsigned id) {
     return 0;
 }
 
+// Only a current, user-activated button can switch between these two views.
+static int activate(RbdPanel *p,const char *name) {
+    int sent=rbd_dispatch(p,p->grant,p->win.epoch,name);
+    if (sent!=1) return sent;
+    if (p->win.win_id==7 && !strcmp(name,"Processes")) return 8;
+    if (p->win.win_id==8 && !strcmp(name,"Activity")) return 7;
+    return 1;
+}
+
 int rbd_hit(unsigned id,int x,int y) {
     if (!id || id>CLIENTS || !clients[id].front || clients[id].next.size) return 0;
     struct client *c=clients+id;
@@ -473,7 +482,7 @@ int rbd_hit(unsigned id,int x,int y) {
         if (name) return 0;
         name=n->name;
     }
-    return name?rbd_dispatch(p,p->grant,p->win.epoch,name):0;
+    return name?activate(p,name):0;
 }
 
 int rbd_input(unsigned id,const uint8_t *data,size_t n) {
@@ -485,7 +494,8 @@ int rbd_input(unsigned id,const uint8_t *data,size_t n) {
         size_t k=snprintf(prefix,sizeof prefix,"click %llu.%u ",(unsigned long long)p->grant,w->epoch);
         if (!clients[id].next.size && k<n && n-k<sizeof name && !memcmp(data,prefix,k)) {
             memcpy(name,data+k,n-k); name[n-k]=0;
-            if (rbd_dispatch(p,p->grant,w->epoch,name)==1) { puts("sent"); return 0; }
+            int rc=activate(p,name);
+            if (rc>0) { puts("sent"); return rc==1?0:rc; }
         }
         puts("refused");
         return -1;

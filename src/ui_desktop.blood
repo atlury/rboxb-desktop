@@ -93,9 +93,13 @@ fn ui_button(mut fb: Framebuffer, r: Rect, label: [u8], primary: bool, t: UiThem
     aa_draw_text(mut fb, lx, ly, label, 12, primary, fg, clip)
 }
 
-fn ui_search_box(mut fb: Framebuffer, r: Rect, placeholder: [u8], t: UiTheme, clip: Rect) {
-    aa_fill_rrect(mut fb, r, 4, t.surface, clip)
+fn ui_field(mut fb: Framebuffer, r: Rect, fill: Rgba, t: UiTheme, clip: Rect) {
+    aa_fill_rrect(mut fb, r, 4, fill, clip)
     aa_stroke_rrect(mut fb, r, 4, t.border, clip)
+}
+
+fn ui_search_box(mut fb: Framebuffer, r: Rect, placeholder: [u8], t: UiTheme, clip: Rect) {
+    ui_field(mut fb, r, t.surface, t, clip)
     draw_icon16(mut fb, r.x1 + 6, r.y1 + (r.y2 - r.y1 - 16) / 2, IC_SEARCH, clip)
     aa_draw_text(mut fb, r.x1 + 26, r.y1 + (r.y2 - r.y1 - 12) / 2 - 1, placeholder, 12, false, t.muted, clip)
 }
