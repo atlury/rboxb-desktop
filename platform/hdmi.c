@@ -138,13 +138,18 @@ static void flipped(int fd,unsigned seq,unsigned sec,unsigned usec,void *unused)
 
 struct area { unsigned x,y,r,b; };
 static unsigned px,py;
-static int pointer_on;
+static int pointer_on,dimmed;
+static int64_t dim_due;
+enum { DIM_DELAY=600000 };
 
 // Keep the cursor out of committed client buffers and screen captures.
 int rbd_cursor(int x,int y) {
     if (x<0 || x>=(int)W || y<0 || y>=(int)H) return -1;
     px=x; py=y; pointer_on=1;
     return 0;
+}
+static uint32_t output_rgb(uint32_t rgb) {
+    return dimmed?(rgb&0xfcfcfc)>>2:rgb;
 }
 static void present(const uint8_t *rgba, struct area d) {
     // Each back buffer is two commits old. Restore both generations of damage.
@@ -160,10 +165,11 @@ static void present(const uint8_t *rgba, struct area d) {
     struct page *p=&pages[flips&1];
     for (unsigned y=a.y;y<a.b;y++) {
         uint8_t *row=p->data+(size_t)y*p->pitch;
-        if (format==DRM_FORMAT_XBGR8888) memcpy(row+4*a.x,rgba+4*(W*y+a.x),4*(a.r-a.x));
+        if (!dimmed && format==DRM_FORMAT_XBGR8888) memcpy(row+4*a.x,rgba+4*(W*y+a.x),4*(a.r-a.x));
         else for (unsigned x=4*a.x;x<4*a.r;x+=4) {
             const uint8_t *b=rgba+4*W*y+x;
-            ((uint32_t *)row)[x/4]=(b[0]<<16)|(b[1]<<8)|b[2];
+            uint32_t rgb=format==DRM_FORMAT_XBGR8888?(b[2]<<16)|(b[1]<<8)|b[0]:(b[0]<<16)|(b[1]<<8)|b[2];
+            ((uint32_t *)row)[x/4]=output_rgb(rgb);
         }
     }
     if (pointer_on) for (unsigned j=0;j<16 && py+j<H;j++) {
@@ -495,8 +501,34 @@ int rbd_input(unsigned id,const uint8_t *data,size_t n) {
     return 0;
 }
 
+#include "metrics.h"
+
+int rbd_alerts(void) {
+    int mask=0;
+    for (unsigned i=1;i<=22;i++) {
+        const RbdPanel *p=&clients[i].panel;
+        if (clients[i].front && p->count && (p->nodes[0].flags&RBD_FLAG_NOTICE)) mask|=1U<<(i-1);
+    }
+    return mask;
+}
+
+int rbd_describe(const char *text,size_t n) {
+    if (!n || n>512 || memchr(text,0,n)) return -1;
+    printf("%.*s\n",(int)n,text);
+    return 0;
+}
+
 static int64_t minute_due;
-int rbd_minute(int visible) {
+int rbd_minute(int mode) {
+    static int previous;
+    if (!(mode&4)) dim_due=0;
+    else if (!dim_due && !dimmed) dim_due=millis()+DIM_DELAY;
+    int visible=dimmed?0:mode&3;
+    if (visible!=previous) {
+        previous=visible;
+        generation=((generation+2)&~1ULL)|(visible==2);
+        sample_due=visible?millis():0;
+    }
     time_t t=display_time();
     minute_due=0;
     if (!visible || t<0 || t>=4102444800L) return -1;
@@ -510,7 +542,7 @@ int rbd_next(uint8_t *data,size_t cap) {
     static int after_client;
     if (cap<LINE) return -1;
     for (;;) {
-        struct pollfd f[CLIENTS+4]={{queue[0],POLLIN,0},{linkfd,POLLIN,0}};
+        struct pollfd f[CLIENTS+5]={{queue[0],POLLIN,0},{linkfd,POLLIN,0}};
         f[CLIENTS+2]=(struct pollfd){until?card:-1,POLLIN,0};
         f[CLIENTS+3]=(struct pollfd){writing?result[0]:-1,POLLIN,0};
         int timeout=-1;
@@ -533,7 +565,21 @@ int rbd_next(uint8_t *data,size_t cap) {
             if (left<=0) return 204;
             if (timeout<0 || left<timeout) timeout=left;
         }
-        int rc=poll(f,CLIENTS+4,timeout);
+        if (dim_due) {
+            int64_t left=dim_due-now;
+            if (left<=0) {
+                dim_due=0;
+                dimmed=1;
+                return 206;
+            }
+            if (timeout<0 || left<timeout) timeout=left;
+        }
+        if (!busy && sample_due) {
+            if (now>=sample_due) request_metrics(now);
+            if (sample_due && (timeout<0 || sample_due-now<timeout)) timeout=sample_due-now;
+        }
+        f[CLIENTS+4]=(struct pollfd){busy?sensor[0]:-1,POLLIN,0};
+        int rc=poll(f,CLIENTS+5,timeout);
         if (rc>0 && f[CLIENTS+3].revents) {
             int status;
             writing=0;
@@ -550,6 +596,14 @@ int rbd_next(uint8_t *data,size_t cap) {
             drmEventContext ctx={.version=2,.page_flip_handler=flipped};
             if (!(f[CLIENTS+2].revents&POLLIN) || drmHandleEvent(card,&ctx) || until) return -1;
             if (queued) return 200; // reborrow the newest frame, never retain a Blood pointer
+        }
+        if (f[CLIENTS+4].revents) {
+            struct sample s;
+            busy=0;
+            if (recv(sensor[0],&s,sizeof s,MSG_DONTWAIT)==sizeof s && s.generation==generation) {
+                memcpy(data,&s.data,sizeof s.data);
+                return 205;
+            }
         }
         if (after_client && f[0].revents) goto input;
         for (unsigned k=0;k<CLIENTS;k++) {
@@ -576,6 +630,8 @@ int rbd_next(uint8_t *data,size_t cap) {
 input:
         after_client=0;
         if (f[0].revents) {
+            if (dim_due || dimmed) dim_due=millis()+DIM_DELAY;
+            if (dimmed) { dimmed=0; return 206; }
             ssize_t n=recv(queue[0],data,cap,MSG_TRUNC);
             return n>0 && n<=LINE?(int)n:-1;
         }

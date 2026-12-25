@@ -26,12 +26,13 @@ int main(void) {
     EVENT(EV_KEY,KEY_LEFTSHIFT,0);
     EVENT(EV_KEY,KEY_RIGHTALT,0);
     EVENT(EV_KEY,KEY_F2,1);
+    EVENT(EV_KEY,KEY_F3,1);
     EVENT(EV_KEY,KEY_PAGEDOWN,1);
     EVENT(EV_KEY,KEY_HOME,1);
     EVENT(EV_KEY,KEY_LEFTCTRL,1);
     EVENT(EV_KEY,KEY_Y,1);
     const char *want[]={"key A","pointer 0 350","down","cancel","key x","key z","snap l",
-                        "workspace 2","send 4","deskbar","next","key home","undo"};
+                        "workspace 2","send 4","deskbar","tray","next","key home","undo"};
     for (unsigned i=0;i<sizeof want/sizeof *want;i++) {
         char buf[LINE]={0};
         assert(recv(f[1],buf,sizeof buf,MSG_DONTWAIT)==(ssize_t)strlen(want[i]));

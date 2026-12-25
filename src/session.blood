@@ -3,6 +3,8 @@ namespace rbd
 // The only Linux entrypoints exposed to the desktop. Clients receive one private socket.
 extern service SessionIO {
     fn capture(rgb: [u8]) -> i32 = "rbd_capture"
+    fn alerts() -> i32 = "rbd_alerts"
+    fn describe(text: [u8]) -> i32 = "rbd_describe"
     fn minute(visible: u32) -> i32 = "rbd_minute"
     fn setting(id: u32) -> i32 = "rbd_setting"
     fn resize(id: u32,w: u32,h: u32) -> i32 = "rbd_resize"
@@ -107,7 +109,7 @@ fn panel_copy(mut fb: Framebuffer,win: WmWindow,t: UiTheme) -> bool needs { Sess
     rc>=0
 }
 
-fn session_paint(mut fb: Framebuffer,bg: [u8],m: WmManager,shelf: Shelf,changed: u8) -> bool needs { SessionIO } {
+fn session_paint(mut fb: Framebuffer,bg: [u8],m: WmManager,shelf: Shelf,tray: Tray,changed: u8) -> bool needs { SessionIO } {
     let t=desk_theme(shelf.night)
     let clip=fb_bounds(fb)
     let focused=panel_focus(m)
@@ -127,7 +129,7 @@ fn session_paint(mut fb: Framebuffer,bg: [u8],m: WmManager,shelf: Shelf,changed:
             ui_window(mut fb,r,panel_name(win.id),panel_icon(win.id),t,win.id==focused,bounds)
             if !win.rolled && !panel_copy(mut fb,win,t) { return false }
         }
-        panel_bar(mut fb,m,t,shelf)
+        panel_bar(mut fb,m,t,shelf,tray)
     }
     SessionIO.show(fb.pixels.view_of(),area.x1,area.y1,area.x2-area.x1,area.y2-area.y1)==0
 }
@@ -216,10 +218,11 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
     let fb=fb_new(w.to_u32(),h.to_u32(),rgba_black())
     for i: u64 in 0..4 { spawn_panel(mut m.wins[i]) }
     let shelf=Shelf { night:wallpaper==1, minute:SessionIO.minute(1) }
+    let tray=Tray { watch:1 }
     shelf_rows(mut shelf,m)
     let mouse=Seat { x:w/2,y:h/2 }
     let packet: [u8; 96]=[0u8;96]
-    if !session_paint(mut fb,bg.pixels.view_of(),m,shelf,0) { return 1 }
+    if !session_paint(mut fb,bg.pixels.view_of(),m,shelf,tray,0) { return 1 }
     loop {
         let n=SessionIO.next(mut packet)
         if n<0 { return 1 }
@@ -234,17 +237,25 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
             else { let _=SessionIO.input(20,b"failed") }
             continue
         }
-        if n==204 {
-            shelf.minute=SessionIO.minute(1)
-            shelf_clock(mut fb,desk_theme(shelf.night),shelf.minute)
-            if SessionIO.show(fb.pixels.view_of(),w-183,41,182,29)!=0 { return 1 }
+        if n==204 || n==205 {
+            if shelf.folded || shelf.search { continue }
+            if n==204 { shelf.minute=SessionIO.minute(tray.watch) }
+            else {
+                let temp=tray.meter.temp
+                let link=tray.meter.link
+                meter_feed(mut tray.meter,packet[..64])
+                if !tray.graphs && tray.meter.temp==temp && tray.meter.link==link { continue }
+            }
+            if !show_tray(mut fb,tray,shelf) { return 1 }
             continue
         }
         if n==200 {
             if SessionIO.show(fb.pixels.view_of(),0,0,w,h)!=0 { return 1 }
             continue
         }
-        if n>=101 && n<=100+m.count.to_i32() {
+        if n==206 {
+            tray.meter=Meter {}
+        } else if n>=101 && n<=100+m.count.to_i32() {
             changed=(n-100).to_u8()
             if changed==12 { let _=SessionIO.setting(12) }
             if changed==11 && wallpaper!=SessionIO.setting(11) {
@@ -257,6 +268,11 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 }
                 changed=0
             }
+            let flags=SessionIO.alerts().to_u32()
+            if flags!=tray.alerts {
+                tray.alerts=flags
+                if !shelf.search && !shelf.folded && !show_tray(mut fb,tray,shelf) { return 1 }
+            }
             let win=m.wins[(n-101).to_u64()]
             if changed!=0 && (win.rolled || !on_desk(m,win)) { continue }
         } else if n>=151 && n<=150+m.count.to_i32() {
@@ -267,6 +283,25 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
             let line=packet[..n.to_u64()]
             if std.bytes.eq(line,b"return") { return 0 }
             let pick=choose_panel(line)
+            let mark=0u8
+            let tray_key=tray.focus!=0 && line.len>=4 && std.bytes.eq(line[..4],b"key ")
+            if std.bytes.eq(line,b"tray tree") {
+                if !shelf.folded && !shelf.search { tray_tree(tray,w) }
+                else { let _=SessionIO.describe(b"tray hidden") }
+                continue
+            }
+            if line.len>5 && std.bytes.eq(line[..5],b"tray ") {
+                if shelf.folded || shelf.search { continue }
+                for k: u8 in 1..7 { if std.bytes.eq(line[5..],tray_name(k)) { mark=k } }
+                if mark==0 { continue }
+            }
+            if tray_key {
+                if std.bytes.eq(line,b"key esc") { tray.focus=0 }
+                else if std.bytes.eq(line,b"key right") || std.bytes.eq(line,b"key down") { tray.focus=tray.focus%6+1 }
+                else if std.bytes.eq(line,b"key left") || std.bytes.eq(line,b"key up") { tray.focus=(tray.focus+4)%6+1 }
+                else if std.bytes.eq(line,b"key enter") || std.bytes.eq(line,b"key space") { mark=tray.focus }
+                else { continue }
+            }
             let desk=0u8
             let transfer=line.len==6 && std.bytes.eq(line[..5],b"send ")
             if transfer || (line.len==11 && std.bytes.eq(line[..10],b"workspace ")) {
@@ -284,18 +319,30 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 let b=y+mouse.y-top+18
                 mouse.x=x
                 mouse.y=y
+                let hover=if shelf.folded || shelf.search { 0u8 } else { tray_at(w,x,y) }
+                if hover!=tray.hover {
+                    tray.hover=hover
+                    tray_paint(mut fb,tray,desk_theme(shelf.night),shelf.minute)
+                    if l>w-183 { l=w-183 }
+                    if top>41 { top=41 }
+                    r=w
+                    if b<TRAY_TOP+tray_drop(tray) { b=TRAY_TOP+tray_drop(tray) }
+                }
                 if SessionIO.show(fb.pixels.view_of(),l,top,(if r>w { w } else { r })-l,(if b>h { h } else { b })-top)!=0 { return 1 }
                 continue
             }
             if std.bytes.eq(line,b"down") {
                 mouse.target=0
+                tray.focus=0
                 if mouse.x>=w-184 && mouse.x<w && mouse.y>=0 {
-                    let first=if shelf.search { 96 } else { APP_TOP }
+                    let first=if shelf.search { 96 } else { APP_TOP+tray_drop(tray) }
                     if mouse.y<41 && mouse.x>=w-40 { shelf=Shelf { folded:shelf.search || !shelf.folded } }
                     else if mouse.y<41 { shelf=Shelf { folded:shelf.folded, search: !shelf.search } }
                     else if shelf.folded && !shelf.search { continue }
                     else if !shelf.search && mouse.y<70 { pick=if mouse.x<w-92 { 6u8 } else { 5u8 } }
-                    else if !shelf.search && mouse.y<first { desk=desk_at(w,mouse.x,mouse.y) }
+                    else if !shelf.search && mouse.y<TRAY_TOP { mark=tray_at(w,mouse.x,mouse.y) }
+                    else if !shelf.search && mouse.y<TRAY_TOP+tray_drop(tray) { pick=7 }
+                    else if !shelf.search && mouse.y<first { desk=desk_at(w,mouse.x,mouse.y-tray_drop(tray)) }
                     else if mouse.y>=first && mouse.y<first+(h-first-12)/shelf_step(h)*shelf_step(h) {
                         let step=shelf_step(h)
                         let row=((mouse.y-first)/step).to_u64()+shelf_start(shelf,h)
@@ -319,6 +366,7 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                     shelf=Shelf { folded:shelf.folded }
                 }
             }
+            if mark>0 { pick=tray_activate(mut tray,mark) }
             let typing=shelf.search && line.len>=4 && std.bytes.eq(line[..4],b"key ")
             if typing { pick=shelf_key(mut shelf,line) }
             if desk>0 {
@@ -328,6 +376,7 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 mouse.target=0
                 shelf=Shelf { folded:shelf.folded }
             } else if pick>0 {
+                tray.focus=0
                 let i=pick.to_u64()-1
                 if m.wins[i].state==WIN_CLOSED {
                     m.wins[i].desk=m.desk
@@ -342,7 +391,11 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 m.wins[i].rolled=false
                 let _=wm_mgr_raise(mut m,pick)
                 shelf=Shelf { folded:shelf.folded }
-            } else if typing || std.bytes.eq(line,b"down") {}
+            } else if std.bytes.eq(line,b"tray") {
+                shelf=Shelf {}
+                tray.focus=if tray.focus==0 { 1u8 } else { 0u8 }
+                tray.hover=0
+            } else if tray_key || mark>0 || typing || std.bytes.eq(line,b"down") {}
             else if std.bytes.eq(line,b"up") {
                 let target=mouse.target
                 mouse.target=0
@@ -353,7 +406,7 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 let dy=mouse.y-mouse.anchor_y
                 if mouse.zone>=10 { wm_resize_by(mut m.wins[i],mouse.zone-10,dx,dy,work) }
                 else if mouse.zone==HIT_TITLEBAR {
-                    let dest=desk_at(w,mouse.x,mouse.y)
+                    let dest=desk_at(w,mouse.x,mouse.y-tray_drop(tray))
                     if dest!=0 && !shelf.folded { m.wins[i].desk=dest-1 }
                     else if dx==0 && dy==0 { wm_toggle_rollup(mut m.wins[i]) }
                     else if !old.rolled { wm_drag_by(mut m.wins[i],dx,dy,work) }
@@ -422,10 +475,15 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
         }
         shelf.night=wallpaper==1
         if changed==0 {
-            shelf.minute=SessionIO.minute(if shelf.folded || shelf.search { 0u32 } else { 1u32 })
+            if shelf.folded || shelf.search { tray.focus=0; tray.hover=0 }
+            let mode=if shelf.folded || shelf.search { 0u32 } else if tray.graphs { 2u32 } else { 1u32 }
+            if tray.watch%4!=mode { tray.meter=Meter {} }
+            tray.watch=mode+(if tray.dim { 4u32 } else { 0u32 })
+            shelf.minute=SessionIO.minute(tray.watch)
+            tray.alerts=SessionIO.alerts().to_u32()
             shelf_rows(mut shelf,m)
         }
-        if !session_paint(mut fb,bg.pixels.view_of(),m,shelf,changed) { return 1 }
+        if !session_paint(mut fb,bg.pixels.view_of(),m,shelf,tray,changed) { return 1 }
     }
     1
 }
@@ -465,6 +523,23 @@ fn session_counterexample() -> u64 {
         if desk_at(1280,x,y)!=i.to_u8()+1 || desk_at(1280,x+85,y+46)!=i.to_u8()+1 { return 1350+i.to_u64() }
     }
     if desk_at(1280,1275,TRAY_TOP)!=0 || desk_at(1280,1103,TRAY_TOP+94)!=0 { return 1360 }
+    for j: u8 in 1..7 {
+        let r=tray_box(1280,j)
+        if tray_at(1280,r.x1,r.y1)!=j || tray_at(1280,r.x2-1,r.y2-1)!=j ||
+            tray_at(1280,r.x2,r.y1)==j || tray_at(1280,r.x1,r.y2)!=0 { return 1370+j.to_u64() }
+    }
+    // Two samples one second apart. Counter resets and missing sensors
+    // cannot turn into large unsigned deltas or a spurious zero reading.
+    let m=Meter { stamp:1, total:100, idle:50 }
+    let pkt: [u8;64]=[0u8;64]
+    pkt[0]=233; pkt[1]=3; pkt[8]=16; pkt[9]=164; pkt[16]=1
+    pkt[24]=200; pkt[32]=125; pkt[41]=4; pkt[49]=8; pkt[56]=76
+    meter_feed(mut m,pkt[..])
+    if m.temp!=42 || m.link!=1 || m.values[93]!=25 || m.values[94]!=3 || m.values[95]!=76 { return 1380 }
+    pkt[0]=234; pkt[8]=0; pkt[11]=1; pkt[16]=2; pkt[24]=1; pkt[41]=0; pkt[56]=101
+    meter_feed(mut m,pkt[..])
+    if m.temp!= -1 || m.link!= -1 || m.values[93]!=UNKNOWN_SAMPLE ||
+        m.values[94]!=UNKNOWN_SAMPLE || m.values[95]!=UNKNOWN_SAMPLE { return 1381 }
     for mask: u64 in 0..16 {
         let m=panel_layout(1280,800)
         let expected=0u8

@@ -118,6 +118,7 @@ int rbd_post(const uint8_t *data,size_t len,int dirty) {
                   .x2=win.width,.y2=win.height};
     strcpy(node.name,win.win_id<=CALC?names[win.win_id]:"Content");
     if (preference) node.flags|=RBD_FLAG_OPTION;
+    if (dirty) node.flags|=RBD_FLAG_NOTICE;
     if (dirty) strcat(node.name,dirty<0?" (attention)":" (modified)");
     memcpy(rbd_win_back_pixels(&win),data,len);
     nodes[0]=node;
@@ -318,6 +319,7 @@ static int tasks(char *dst) {
 }
 
 static int nnp;
+static char identity[144];
 static int fetch(unsigned id,const char *cmd,unsigned char *out) {
     char *dst=(char *)out;
     if (id==21 && !strcmp(cmd,"play")) {
@@ -345,9 +347,10 @@ static int fetch(unsigned id,const char *cmd,unsigned char *out) {
         }
         int d=notes_dir();
         if (d>=0) close(d);
-        return snprintf(dst,LIMIT,"Private document directory    %s\nNo new privileges    %s\n"
+        return snprintf(dst,LIMIT,"Session access    %s\nNo new privileges    %s\n"
+            "Doctor service    Syscall filter active\nPrivate document directory    %s\n"
             "Service process    %ld\nAvailable swap    %lu MiB\nSystem clock    %s",
-            d>=0?"ready":"unavailable",nnp==1?"yes":"no",
+            identity,nnp==1?"yes":"no",d>=0?"ready":"unavailable",
             (long)getpid(),(s.freeswap*s.mem_unit)>>20,time(NULL)<1577836800?"check date":"set");
     }
     if (id==8) return tasks(dst);
@@ -448,6 +451,13 @@ static int attach_service(void) {
     if (syscall(SYS_close_range,tick<0?4u:5u,~0u,0u)) _exit(1);
     prctl(PR_SET_NAME,"rbd-service");
     nnp=prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0);
+    if (win.win_id==10) {
+        gid_t groups[8];
+        int n=getgroups(8,groups);
+        int len=snprintf(identity,sizeof identity,"UID %u    GID %u    Groups",geteuid(),getegid());
+        for (int i=0;i<n;i++) len+=snprintf(identity+len,sizeof identity-len," %u",groups[i]);
+        if (n<=0) snprintf(identity+len,sizeof identity-len,"%s",n<0?" unavailable":" none");
+    }
     if (win.win_id!=TERM && win.win_id!=21 && restrict_panel(1)) _exit(1);
     for (;;) {
         struct message m={0};

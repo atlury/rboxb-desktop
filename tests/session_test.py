@@ -32,6 +32,17 @@ def expect(prefix):
 def send(cmd):
     print(cmd, file=proc.stdin, flush=True)
 
+def tray():
+    send("tray tree")
+    assert expect("tray")=="tray"
+    nodes={}
+    for name in ("temperature","graphs","usb","notifications","awake","access"):
+        tag,x,y,w,h,key,hint=read().split(None,6)
+        assert tag=="button" and key==name and int(w)>=26 and int(h)>=26
+        nodes[name]=(int(x),int(y),hint)
+    assert read()=="end"
+    return nodes
+
 def tree(app, version):
     send("tree")
     assert expect("window ") == f"window {app} {version}"
@@ -69,6 +80,38 @@ with TemporaryDirectory() as tmp:
             assert f"PPid:\t{proc.pid}" in status
         service(children[1])
         service(children[2])
+        buttons=tray()
+        assert buttons["notifications"][2]=="No alerts"
+        send("tray")
+        send("key right")
+        send("key enter")
+        assert tray()["graphs"][2]=="Hide live graphs"
+        send("key esc")
+        send("deskbar")
+        send("tray tree")
+        expect("tray hidden")
+        send("tray usb")
+        send("deskbar")
+        assert tray()["graphs"][2]=="Hide live graphs"
+        for name in ("graphs","awake"):
+            x,y,_=buttons[name]
+            send(f"pointer {x} {y}")
+            send("down")
+            send("up")
+        assert tray()["graphs"][2]=="Show live graphs"
+        assert tray()["awake"][2]=="Dim after 10 min"
+        send("tray awake")
+        assert tray()["awake"][2]=="Keep display awake"
+        send("tray graphs")
+        expect("damage 1097 41 182 165")
+        send("deskbar")
+        send("tray tree")
+        expect("tray hidden")
+        time.sleep(2.2)
+        assert lines.empty(),list(lines.queue)
+        send("deskbar")
+        send("tray graphs")
+        print("Tray names, keyboard, hit boundaries, display idle mode and folded graph suspension OK")
         assert "/etc" in tree(1,"1.2")
         send("click 1.2 /etc")
         expect("frame 1 3")
@@ -100,8 +143,13 @@ with TemporaryDirectory() as tmp:
         send("close")
         expect("frame 2 4")
         assert "Note (attention)" in tree(2,"2.4")
+        assert tray()["notifications"][2]=="Go to next alert"
+        send("workspace 3")
+        send("tray notifications")
+        assert "Note (attention)" in tree(2,"2.4")
         send("click 2.4 Save")
         expect("frame 2 5")
+        assert tray()["notifications"][2]=="No alerts"
         assert (notes/"Note.txt").read_bytes() == b"Preserve me"
         assert (notes/"Note.txt").stat().st_mode & 0o777 == 0o600
         send("close")
@@ -204,7 +252,7 @@ with TemporaryDirectory() as tmp:
         assert "Expression" in tree(4,"4.12")
         # At 1280x800 DeskCalc starts at (694,16), then moves 48 left.
         # The far corner folds the bar. Hidden thumbnails cannot take focus.
-        for point in ("1279 0","1210 91"):
+        for point in ("1279 0","1210 125"):
             send("pointer "+point)
             send("down")
             send("up")
@@ -212,7 +260,7 @@ with TemporaryDirectory() as tmp:
         send("deskbar")
         send("pointer 680 29")
         send("down")
-        send("pointer 1210 91")
+        send("pointer 1210 125")
         send("up")
         assert "Note" in tree(2,"6.2")
         send("workspace 2")
@@ -221,7 +269,7 @@ with TemporaryDirectory() as tmp:
         send("text unsaved")
         expect("frame 2 3")
         send("workspace 2")
-        send("pointer 1115 92")
+        send("pointer 1115 126")
         send("down")
         send("up")
         assert "Note (modified)" in tree(2,"6.3")
@@ -251,7 +299,7 @@ with TemporaryDirectory() as tmp:
         print("External save conflict and no-clobber recovery OK")
         names="Clock Calendar Activity Tasks Power Doctor Preferences Keymap FontBook Notes People Diff HexView".split()
         for i,name in enumerate(names,5):
-            send("open "+name)
+            send({7:"tray temperature",9:"tray usb",10:"tray access"}.get(i,"open "+name))
             pid=int(expect(f"launch {i} pid ").split()[-1])
             expect(f"frame {i} 2")
             if i!=13: service(pid)

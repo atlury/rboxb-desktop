@@ -61,8 +61,7 @@ fn shelf_start(s: Shelf,height: i32) -> u64 {
 }
 
 // Keep the hit regions and thumbnails in the same coordinate system.
-const TRAY_TOP: i32=76
-const APP_TOP: i32=199
+const APP_TOP: i32=TRAY_TOP+123
 
 fn desk_at(w: i32,x: i32,y: i32) -> u8 {
     if x<w-177 || x>=w-5 || y<TRAY_TOP || y>=TRAY_TOP+94 { return 0 }
@@ -89,12 +88,12 @@ fn shelf_clock(mut fb: Framebuffer,t: UiTheme,minute: i32) {
     aa_draw_text(mut fb,x+170-aa_text_width(clock.view_of(),12),49,clock.view_of(),12,false,t.ink,clip)
 }
 
-fn panel_bar(mut fb: Framebuffer,m: WmManager,t: UiTheme,s: Shelf) {
+fn panel_bar(mut fb: Framebuffer,m: WmManager,t: UiTheme,s: Shelf,a: Tray) {
     let clip=fb_bounds(fb)
     let x=clip.x2-184
     let step=shelf_step(clip.y2)
     let short=s.folded && !s.search
-    let first=if s.search { 96 } else { APP_TOP }
+    let first=if s.search { 96 } else { APP_TOP+tray_drop(a) }
     let available=(clip.y2-first-12)/step
     let start=shelf_start(s,clip.y2)
     let rows=if s.count==0 { 1 } else if s.count.to_i32()>available { available } else { s.count.to_i32() }
@@ -113,7 +112,7 @@ fn panel_bar(mut fb: Framebuffer,m: WmManager,t: UiTheme,s: Shelf) {
         info.push_str(if s.count==1 { " app" } else { " apps" })
         aa_draw_text(mut fb,x+39,14,info.view_of(),11,true,t.ink,clip)
     } else {
-        aa_draw_text(mut fb,x+41,12,b"rboxb",15,true,t.ink,clip)
+        aa_draw_text(mut fb,x+41,12,b"Apps",15,true,t.ink,clip)
         aa_draw_text(mut fb,x+99,14,b"F1",12,false,t.muted,clip)
         draw_icon16(mut fb,x+118,12,IC_SEARCH,clip)
     }
@@ -132,10 +131,10 @@ fn panel_bar(mut fb: Framebuffer,m: WmManager,t: UiTheme,s: Shelf) {
         let query: [u8]=if s.used==0 { b"Find an app"[..] } else { s.query[..s.used] }
         ui_search_box(mut fb,box,query,t,box)
     } else {
-        shelf_clock(mut fb,t,s.minute)
+        tray_paint(mut fb,a,t,s.minute)
         for i: i32 in 0..4 {
             let l=x+7+86*(i%2)
-            let y=TRAY_TOP+(i/2)*47
+            let y=TRAY_TOP+tray_drop(a)+(i/2)*47
             let active=i.to_u8()==m.desk
             let box=rect_new(l,y,l+83,y+44)
             fb_fill_rect(mut fb,box,clip,if active { t.sel_bg } else { t.surface })
@@ -155,8 +154,8 @@ fn panel_bar(mut fb: Framebuffer,m: WmManager,t: UiTheme,s: Shelf) {
         }
         let caption=b"Workspace "
         let number: [u8;1]=[49+m.desk]
-        aa_draw_text(mut fb,x+11,APP_TOP-21,caption,12,true,t.ink,clip)
-        aa_draw_text(mut fb,x+11+aa_text_width(caption,12),APP_TOP-21,number[..],12,true,t.ink,clip)
+        aa_draw_text(mut fb,x+11,first-21,caption,12,true,t.ink,clip)
+        aa_draw_text(mut fb,x+11+aa_text_width(caption,12),first-21,number[..],12,true,t.ink,clip)
     }
     if s.count==0 { aa_draw_text(mut fb,x+14,first+4,if s.search { b"No matches"[..] } else { b"Open apps with F1"[..] },12,false,t.muted,clip) }
     let focused=panel_focus(m)

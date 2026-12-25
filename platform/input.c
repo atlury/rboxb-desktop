@@ -54,6 +54,7 @@ static int key(struct device *d,int code,int value) {
         return code==(atomic_load(&swap_yz)?KEY_Y:KEY_Z)?emit("undo"):0;
     }
     switch (code) {
+    case KEY_F3: return value==1?emit("tray"):0;
     case KEY_F2: return value==1?emit("deskbar"):0;
     case KEY_HOME: return emit("key home");
     case KEY_END: return emit("key end");
