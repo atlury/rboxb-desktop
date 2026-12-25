@@ -28,7 +28,8 @@ static int client(void) {
         assert(!rbd_button(&w,"Toggle",0,0,PANEL_W,PANEL_H));
         assert(!rbd_win_commit(&w) && !rbd_win_wait_release(&w,3000));
         state=!state;
-    } while ((action=rbd_action(&w,"Toggle"))==1);
+        do { action=rbd_action(&w,"Toggle"); } while (action==RBD_STALE);
+    } while (action==1);
     rbd_win_destroy(&w);
     return action!=0;
 }
@@ -39,6 +40,9 @@ static void boundary(void) {
     RbdPanel p={0};
     assert(!socketpair(AF_UNIX,SOCK_SEQPACKET,0,f));
     p.grant=1;
+    RbdNode nodes[PANEL_NODES+1]={0};
+    RbdClientWin sender={.sock=f[1],.win_id=1,.epoch=1};
+    assert(rbd_win_publish_tree(&sender,nodes,PANEL_NODES+1)<0);
     p.win=(RbdClientWin){.sock=f[0],.win_id=1,.epoch=1,.width=PANEL_W,.height=PANEL_H,.size=ROW*PANEL_H};
     RbdWireHdr h={RBD_PROTO_MAGIC,RBD_OP_TREE,1,1,sizeof(RbdNode)};
     assert(!rbd_send_all(f[1],&h,sizeof h));

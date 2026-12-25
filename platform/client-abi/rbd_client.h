@@ -27,6 +27,8 @@ extern "C" {
 #define RBD_FLAG_ENABLED 2U
 #define RBD_FLAG_OPTION 4U
 #define RBD_FLAG_NOTICE 8U
+#define RBD_FLAG_SWITCH 16U
+enum { PANEL_NODES=48 };
 
 typedef struct {
     uint32_t magic;
@@ -71,7 +73,7 @@ void rbd_win_destroy(RbdClientWin *w);
 // Server-side receive helper for SCM_RIGHTS sealed memfd pair + release eventfd.
 int rbd_recv_attach_dbl(int sock, RbdWireHdr *hdr, int out_fds[3]);
 int rbd_server_release(int release_evfd, uint32_t epoch);
-int rbd_send_click(int sock, uint32_t win_id, const char *widget_name);
+int rbd_send_click(int sock, uint32_t win_id, uint32_t epoch, const char *widget_name);
 int rbd_recv_hdr(int sock, RbdWireHdr *hdr);
 int rbd_send_all(int fd, const void *buf, size_t len);
 int rbd_recv_all(int fd, void *buf, size_t len);

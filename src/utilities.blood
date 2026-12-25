@@ -1,31 +1,32 @@
 namespace rbd
 
-fn is_document(id: u8) -> bool { id==2 || id==14 || id==15 }
+fn is_document(id: u8) -> bool { id==PANEL_EDIT || id==PANEL_NOTES || id==PANEL_PEOPLE }
 fn document_name(id: u8) -> [u8] {
-    if id==14 { b"Notes.txt" } else if id==15 { b"People.txt" } else { b"Note.txt" }
+    if id==PANEL_NOTES { b"Notes.txt" } else if id==PANEL_PEOPLE { b"People.txt" } else { b"Note.txt" }
 }
 
 fn utility_refresh(mut app: PanelState,cmd: [u8]) needs { PanelIO } {
     app.status=0
-    if app.id<=6 { app.scroll=2048 }
-    if app.id==13 { return }
+    if app.id<=PANEL_CALENDAR { app.scroll=2048 }
+    if app.id==PANEL_FONTBOOK { return }
     let n=PanelIO.fetch(cmd,mut app.data)
     if n<0 || n>4096 { app.status=-1; return }
+    if (app.id==PANEL_PREFS || app.id==PANEL_KEYMAP) && n==2 { app.status=2 }
     app.count=n.to_u64()
-    if app.id==7 {
+    if app.id==PANEL_ACTIVITY {
         if n!=200 { app.status= -1; return }
         meter_feed(mut app.meter,app.data[..64])
     }
-    if app.id==8 && (n<32 || n%32!=0) { app.status= -1; return }
-    if app.id==16 {
+    if app.id==PANEL_TASKS && (n<32 || n%32!=0) { app.status= -1; return }
+    if app.id==PANEL_DIFF {
         let len=PanelIO.fetch(b"other",mut app.last.buf)
         if len<0 || len>4096 { app.status=-1; return }
         app.last.gap_start=len.to_u64()
     }
 }
 
-fn utility_action(mut app: PanelState,line: [u8]) -> bool needs { PanelIO } {
-    if app.id==7 {
+fn utility_action(mut app: PanelState,line: [u8],height:i32) -> bool needs { PanelIO } {
+    if app.id==PANEL_ACTIVITY {
         if std.bytes.eq(line,b"overview") { app.page=0; return true }
         if std.bytes.eq(line,b"memory") { app.page=1; return true }
         if std.bytes.eq(line,b"pause") || std.bytes.eq(line,b"resume") || std.bytes.eq(line,b"refresh") {
@@ -35,8 +36,8 @@ fn utility_action(mut app: PanelState,line: [u8]) -> bool needs { PanelIO } {
         }
         return false
     }
-    if app.id==8 && !std.bytes.eq(line,b"refresh") { return tasks_action(mut app,line) }
-    if app.id==6 {
+    if app.id==PANEL_TASKS && !std.bytes.eq(line,b"refresh") { return tasks_action(mut app,line,height) }
+    if app.id==PANEL_CALENDAR {
         if std.bytes.eq(line,b"week") { app.pan_x=0; return true }
         if std.bytes.eq(line,b"month") { app.pan_x=1; return true }
         if std.bytes.eq(line,b"dayview") { app.pan_x=2; return true }
@@ -45,19 +46,19 @@ fn utility_action(mut app: PanelState,line: [u8]) -> bool needs { PanelIO } {
             return true
         }
     }
-    if app.id==6 && line.len>4 && std.bytes.eq(line[..4],b"day ") {
+    if app.id==PANEL_CALENDAR && line.len>4 && std.bytes.eq(line[..4],b"day ") {
         let day=coord(line[4..])
         if day<1 || day>31 { return false }
         app.page=day.to_u32()
         return true
     }
     if std.bytes.eq(line,b"refresh") || std.bytes.eq(line,b"toggle") {
-        if app.id!=8 { app.page=0 }
+        if app.id!=PANEL_TASKS { app.page=0 }
         utility_refresh(mut app,line)
-        app.scroll=if app.id<=6 { 2048 } else { 0 }
+        app.scroll=if app.id<=PANEL_CALENDAR { 2048 } else { 0 }
         return true
     }
-    if app.id==5 { return false }
+    if app.id==PANEL_CLOCK { return false }
     if std.bytes.eq(line,b"key down") || std.bytes.eq(line,b"key right") {
         if app.scroll>=4096 { return false }
         app.scroll+=1
@@ -97,7 +98,7 @@ fn date_panel(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs { Pa
     text.push_bytes(month_name(month))
     text.push_byte(32)
     text.push_u64((index/12).to_u64())
-    if app.id==5 {
+    if app.id==PANEL_CLOCK {
         let clock=clock_from_unix(now)
         let time=std.bytes.Bytes.new()
         two_digits(mut time,clock.hour); time.push_byte(58)
@@ -239,7 +240,7 @@ fn date_panel(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs { Pa
 
 fn compare_rows(app: PanelState) -> std.bytes.Bytes {
     let out=std.bytes.Bytes.new()
-    if app.id==17 {
+    if app.id==PANEL_HEX {
         for row: u64 in app.scroll..app.scroll+10 {
             if row*16>=app.count { break }
             out.push_u64(row*16)
@@ -294,8 +295,8 @@ fn listing(mut fb: Framebuffer,text: [u8],skip: u64,t: UiTheme,c: Rect) {
 
 fn paint_utility(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs { PanelIO } {
     let x=14i32
-    if app.id==7 || app.id==8 { paint_monitor(mut fb,app,t,c); return }
-    if app.id==6 && app.status==0 {
+    if app.id==PANEL_ACTIVITY || app.id==PANEL_TASKS { paint_monitor(mut fb,app,t,c); return }
+    if app.id==PANEL_CALENDAR && app.status==0 {
         strip(mut fb,t,c)
         menu_item(mut fb,mut x,b"Calendar",b"",t,c)
         menu_item(mut fb,mut x,b"Previous",b"key up",t,c)
@@ -304,11 +305,11 @@ fn paint_utility(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs {
         date_panel(mut fb,app,t,c)
         return
     }
-    let toggle=app.id==11 || app.id==12
-    let nav=app.id==6 || app.id>=13
+    let toggle=app.id==PANEL_PREFS || app.id==PANEL_KEYMAP
+    let nav=app.id==PANEL_CALENDAR || app.id>=PANEL_FONTBOOK
     let prev: [u8]=if nav { b"Previous"[..] } else { b"x"[..0] }
     let next: [u8]=if nav { b"Next"[..] } else { b"x"[..0] }
-    let first: [u8]=if toggle { b"Toggle"[..] } else if app.id==6 { b"Today"[..] } else { b"Refresh"[..] }
+    let first: [u8]=if toggle { b"Toggle"[..] } else if app.id==PANEL_CALENDAR { b"Today"[..] } else { b"Refresh"[..] }
     ui_menubar_items(mut fb,rect_new(0,0,c.x2,28),first,b"Close",prev,next,b"",t,c)
     bind_menu(mut x,first,if toggle { b"toggle"[..] } else { b"refresh"[..] })
     bind_menu(mut x,b"Close",b"close")
@@ -316,11 +317,11 @@ fn paint_utility(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs {
         bind_menu(mut x,prev,b"key up")
         bind_menu(mut x,next,b"key down")
     }
-    let label: [u8]=if app.id==16 { b"Note.txt  ->  Notes.txt"[..] } else if app.id==17 { b"Note.txt"[..] } else { panel_name(app.id) }
+    let label: [u8]=if app.id==PANEL_DIFF { b"Note.txt  ->  Notes.txt"[..] } else if app.id==PANEL_HEX { b"Note.txt"[..] } else { panel_name(app.id) }
     if app.status<0 { aa_draw_text(mut fb,20,52,b"Source unavailable",16,true,t.ink,c) }
-    else if app.id<=6 { date_panel(mut fb,app,t,c) }
+    else if app.id<=PANEL_CALENDAR { date_panel(mut fb,app,t,c) }
     else if toggle {
-        let look=app.id==11
+        let look=app.id==PANEL_PREFS
         let title: [u8]=if look { b"Desktop appearance"[..] } else { b"Physical keyboard"[..] }
         aa_draw_text(mut fb,22,45,title,17,true,t.ink,c)
         let w=(c.x2-54)/2
@@ -356,7 +357,7 @@ fn paint_utility(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs {
             else { bind_action(name,b"toggle",box) }
         }
         aa_draw_text(mut fb,22,135+h,b"Select a preview to apply and save.",13,false,t.muted,c)
-    } else if app.id==13 {
+    } else if app.id==PANEL_FONTBOOK {
         let size=12+(app.scroll%9).to_i32()*3
         let info=std.bytes.Bytes.new()
         info.push_str("Desktop vector font     ")
@@ -366,14 +367,15 @@ fn paint_utility(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs {
         aa_draw_text(mut fb,22,92,b"Across the quiet sky",size,false,t.ink,c)
         aa_draw_text(mut fb,22,148,b"Bold  Aa Bb Cc",size,true,t.ink,c)
         aa_draw_text(mut fb,22,206,b"0123456789   ! ? #",size,false,t.ink,c)
-    } else if app.id==16 || app.id==17 {
+    } else if app.id==PANEL_DIFF || app.id==PANEL_HEX {
         let out=compare_rows(app)
         listing(mut fb,out.view_of(),0,t,c)
     } else { listing(mut fb,app.data[..app.count],app.scroll,t,c) }
-    let detail: [u8]=if app.status<0 { b"Check source"[..] }
-        else if app.id<=6 && app.data[8]==1 { b"UTC    USB time estimate"[..] }
-        else if app.id<=6 && sample(app,0)<1577836800 { b"Check system time"[..] }
-        else if app.id<=6 { b"UTC"[..] }
+    let detail: [u8]=if app.status==2 { b"Applied. Directory sync failed."[..] }
+        else if app.status<0 { b"Check source"[..] }
+        else if app.id<=PANEL_CALENDAR && app.data[8]==1 { b"UTC    USB time estimate"[..] }
+        else if app.id<=PANEL_CALENDAR && sample(app,0)<1577836800 { b"Check system time"[..] }
+        else if app.id<=PANEL_CALENDAR { b"UTC"[..] }
         else { b"x"[..0] }
     ui_statusbar(mut fb,rect_new(0,c.y2-24,c.x2,c.y2),label,detail,t,c)
 }

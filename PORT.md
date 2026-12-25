@@ -12,7 +12,7 @@ The important link is `spawn_and_register_managed_applet` in `applets/display/sr
 
 ### Application inventory
 
-The session hosts Deskbar and the switch palette. Each of the other 22 families launches a private process. Four start by default. [Window management](src/session.blood), [system and document views](src/utilities.blood) and [accessories](src/accessories.blood) share the same event protocol. Five [additional views](src/extra.blood) bring the total to 27. All 27 ran together on the Pi at the headless test geometry. Large surfaces still share the 24 MiB scene limit. This table distinguishes tested slices from remaining product work.
+The session hosts Deskbar and the switch palette. Each of the other 22 families launches a private process. Four start by default. [Window management](src/session.blood), [panel events](src/panels.blood), [documents and Tracker](src/documents.blood), [system views](src/utilities.blood) and [accessories](src/accessories.blood) share the same event protocol. Five [additional views](src/extra.blood) bring the total to 27. All 27 ran together on the Pi at the headless test geometry. Large surfaces still share the 24 MiB scene limit. This table distinguishes tested slices from remaining product work.
 
 | Rust entry | Available now | Remaining work |
 |---|---|---|
@@ -21,7 +21,7 @@ The session hosts Deskbar and the switch palette. Each of the other 22 families 
 | deskcalc | Theme-aware keypad, exact decimal and rational arithmetic, Up recall, named keys and division errors | Longer history, clipboard and richer error reporting |
 | preferences | Live Day and Night themes, clickable previews and persisted choice | More contrast settings, scaling and per-client density |
 | activity | CPU, RAM and USB history, live and paused readings, thermal status, memory breakdown, load averages and a link to Tasks | Per-core CPU, pressure data where available and GPU counters |
-| tracker | Six read-only places, selectable rows, type labels, page controls and case-insensitive filtering before batching | General directory grants, stable snapshots, long names and file actions |
+| tracker | Six read-only places, selectable rows, type labels, page controls and case-insensitive filtering and global sorting before paging | General directory grants, stable snapshots, long names and file actions |
 | terminal | One PTY per diagnostic, five pinned ARM64 rboxb tools, bounded transcript and Up recall | More tools by grant, interactive PTY, resize and scrollback |
 | palette | F1, type to filter, prefix ranking, arrows, Enter and number selection | Command actions and configurable shortcuts |
 | styled-edit | Private Note.txt, cursor navigation, line and column, one-step Undo and Redo, save, recovery copy and dirty-close refusal | User-selected files, Unicode editing, deeper undo and crash recovery |
@@ -30,9 +30,9 @@ The session hosts Deskbar and the switch palette. Each of the other 22 families 
 | doctor | Inspect private directory, session user and groups, service filter, privileges, clock and swap | End-to-end service probes and recovery actions |
 | media | ALSA playback worker, audio-position-driven RGB preview, skip stale frames after a pause | General containers, seeking, device changes and measured lip sync |
 | calendar | UTC day, week and month grids, select a date to see its distance from today, month navigation and time source label | Local time zones, appointments and notifications |
-| mail / notes | Notes stores a private editable Notes.txt document | Structured messages, mail transport and search |
+| mail / notes | Notes stores a private editable Notes.txt with conflict recovery | Structured messages, mail transport and search |
 | power | USB link and available battery capacity on refresh | Hardware change subscription, remaining-time estimates |
-| people | A private free-text People.txt address book | Field validation, search and duplicate handling |
+| people | A private free-text People.txt address book with conflict recovery | Field validation, search and duplicate handling |
 | diff | Compare Note.txt against Notes.txt by byte offset, scroll through differences | Line edits and file selection |
 | hexview | Inspect Note.txt in 16-byte rows with offsets | File chooser, paging and large-file seek |
 | fontbook | Scale and preview the bundled desktop typeface | Installed font discovery, glyph coverage and fallback |
@@ -43,7 +43,7 @@ The session hosts Deskbar and the switch palette. Each of the other 22 families 
 
 ### Connecting rboxb
 
-The [rboxb inventory](https://github.com/atlury/rboxb/tree/b5d6656/bin-linux-x86_64) contains 300 Linux x86-64 tools. Only uname, date, uptime, id and whoami have been adapted for the ARM64 [Terminal](platform/diagnostics.py). The other clients use Blood state and narrow platform services. A command name alone does not establish a desktop feature.
+The [rboxb inventory](https://github.com/atlury/rboxb/tree/b5d6656/bin-linux-x86_64) contains 300 Linux x86-64 tools. Only uname, date, uptime, id and whoami have been adapted for the ARM64 [Terminal](platform/diagnostics.py), currently built from [f1a7361f](https://github.com/atlury/rboxb/tree/f1a7361feab41e619c140c25a78857d32b36c346). The other clients use Blood state and narrow platform services. A command name alone does not establish a desktop feature.
 
 | Desktop operation | Reuse or extend | Missing work |
 |---|---|---|

@@ -2,8 +2,8 @@ namespace rbd
 
 // Logs accepts only the server's compact lifecycle records. Storage is read-only.
 fn extra_start(mut app:PanelState) needs { PanelIO } {
-    if app.id==23 { app.scroll=2 }
-    if app.id<26 { return }
+    if app.id==PANEL_TODO { app.scroll=2 }
+    if app.id<PANEL_DRIVE { return }
     utility_refresh(mut app,b"refresh")
     if app.count==0 || app.count%96!=0 || app.count>768 { app.status= -1; return }
     for i:u64 in 0..app.count/96 {
@@ -14,7 +14,7 @@ fn extra_start(mut app:PanelState) needs { PanelIO } {
 }
 
 fn extra_action(mut app:PanelState,line:[u8]) -> bool needs { PanelIO } {
-    if app.id==25 {
+    if app.id==PANEL_LOGS {
         if line.len>=10 && std.bytes.eq(line[..4],b"evt ") && (line.len-4)%6==0 {
             for i:u64 in 0..(line.len-4)/6 {
                 if line[8+i*6]<1 || line[8+i*6]>APPS || line[9+i*6]<1 || line[9+i*6]>3 { return false }
@@ -28,15 +28,16 @@ fn extra_action(mut app:PanelState,line:[u8]) -> bool needs { PanelIO } {
         if !app.paused { app.count=app.last.gap_start; app.data=app.last.buf }
         return true
     }
-    if app.id>=26 && std.bytes.eq(line,b"refresh") { extra_start(mut app); return true }
-    let n=if app.id==23 { 4u64 } else if app.id==24 { 10u64 } else { app.count/96 }
-    if line.len==5 && std.bytes.eq(line[..4],b"row ") && line[4]>=48 && (line[4]-48).to_u64()<n {
+    if app.id>=PANEL_DRIVE && std.bytes.eq(line,b"refresh") { extra_start(mut app); return true }
+    let n=if app.id==PANEL_TODO { 4u64 } else if app.id==PANEL_UPDATES { 10u64 } else { app.count/96 }
+    let row=line.len==5 && std.bytes.eq(line[..4],b"row ")
+    if row && line[4]>=48 && (line[4]-48).to_u64()<n {
         app.scroll=(line[4]-48).to_u64()
     } else if n>0 && std.bytes.eq(line,b"key down") { app.scroll=(app.scroll+1)%n }
     else if n>0 && std.bytes.eq(line,b"key up") { app.scroll=(app.scroll+n-1)%n }
-    else if app.id==24 { return filter_text(mut app,line) }
-    else { return false }
-    if app.id==24 { app.data[app.scroll]=1-app.data[app.scroll] }
+    else if app.id!=PANEL_UPDATES { return false }
+    else if !std.bytes.eq(line,b"key space") { return filter_text(mut app,line) }
+    if app.id==PANEL_UPDATES && (row || std.bytes.eq(line,b"key space")) { app.data[app.scroll]=1-app.data[app.scroll] }
     true
 }
 
@@ -53,6 +54,10 @@ fn query_box(mut fb:Framebuffer,r:Rect,app:PanelState,hint:[u8],t:UiTheme,c:Rect
 
 fn event_type(i:u8) -> [u8] {
     if i==1 { b"Launched" } else if i==2 { b"First frame" } else if i==3 { b"Closed" } else { b"All events" }
+}
+
+fn event_time(d:[u8]) -> u64 {
+    d[0].to_u64() | (d[1].to_u64()<<8) | (d[2].to_u64()<<16) | (d[3].to_u64()<<24)
 }
 
 fn paint_logs(mut fb:Framebuffer,app:PanelState,t:UiTheme,c:Rect) needs { PanelIO } {
@@ -77,7 +82,7 @@ fn paint_logs(mut fb:Framebuffer,app:PanelState,t:UiTheme,c:Rect) needs { PanelI
         let q=app.input.buf[..app.input.gap_start]
         if search_rank(panel_name(id),q)==2 && search_rank(event_type(kind),q)==2 { continue }
         if y+18>bottom { break }
-        let clock=clock_from_unix(word64(app.data[k..],0)&4294967295u64)
+        let clock=clock_from_unix(event_time(app.data[k..k+4]))
         let s=std.bytes.Bytes.new()
         two_digits(mut s,clock.hour); s.push_byte(58); two_digits(mut s,clock.min); s.push_byte(58); two_digits(mut s,clock.sec)
         caption(mut fb,25,y,s.view_of(),false,t,c)
@@ -132,7 +137,7 @@ fn volume_ring(mut fb:Framebuffer,app:PanelState,r:Rect,t:UiTheme,c:Rect) {
 }
 
 fn paint_volumes(mut fb:Framebuffer,app:PanelState,t:UiTheme,c:Rect) needs { PanelIO } {
-    let disk=app.id==27
+    let disk=app.id==PANEL_DISK
     let wide=c.x2>=740
     let r=c.x2-17
     let i=app.scroll
@@ -152,8 +157,8 @@ fn paint_volumes(mut fb:Framebuffer,app:PanelState,t:UiTheme,c:Rect) needs { Pan
         let x=18i32
         for j:u64 in 0..3 {
             let span=(r-19).to_u64()
-            let right=if j==0 { r-1-(span*sample(app,a+1)/sample(app,a)).to_i32() }
-                else if j==1 { r-1-(span*sample(app,a+2)/sample(app,a)).to_i32() } else { r-1 }
+            let right=if j==0 { r-1-mul_div_u64_safe(span,sample(app,a+1),sample(app,a)).to_i32() }
+                else if j==1 { r-1-mul_div_u64_safe(span,sample(app,a+2),sample(app,a)).to_i32() } else { r-1 }
             let cell=rect_new(x,66,right,115)
             if right>x {
                 let col=if j==0 { c_hex(0x5488e3) } else if j==1 { c_hex(0xffcb63) } else { c_hex(0x61c197) }
@@ -204,13 +209,13 @@ fn paint_extra(mut fb:Framebuffer,app:PanelState,t:UiTheme,c:Rect) needs { Panel
     strip(mut fb,t,c)
     let x=16i32
     menu_item(mut fb,mut x,panel_name(app.id),b"",t,c)
-    if app.id>=26 { menu_item(mut fb,mut x,b"Refresh",b"refresh",t,c) }
+    if app.id>=PANEL_DRIVE { menu_item(mut fb,mut x,b"Refresh",b"refresh",t,c) }
     menu_item(mut fb,mut x,b"Close",b"close",t,c)
-    monitor_right(mut fb,c.x2-17,7,if app.id<=24 { b"Design preview   /   Sample data"[..] } else { b"Read only"[..] },false,t,c)
-    if app.status<0 { caption(mut fb,17,44,b"Volume information unavailable",false,t,c) }
-    else if app.id>=26 { paint_volumes(mut fb,app,t,c) }
-    else if app.id==25 { paint_logs(mut fb,app,t,c) }
-    else if app.id==23 { paint_todo(mut fb,app,t,c) }
+    monitor_right(mut fb,c.x2-17,7,if app.id<=PANEL_UPDATES { b"Design preview   /   Sample data"[..] } else { b"Read only"[..] },false,t,c)
+    if app.status<0 { caption(mut fb,17,44,if app.id==PANEL_LOGS { b"Log unavailable"[..] } else { b"Volume information unavailable"[..] },false,t,c) }
+    else if app.id>=PANEL_DRIVE { paint_volumes(mut fb,app,t,c) }
+    else if app.id==PANEL_LOGS { paint_logs(mut fb,app,t,c) }
+    else if app.id==PANEL_TODO { paint_todo(mut fb,app,t,c) }
     else { paint_updates(mut fb,app,t,c) }
 }
 

@@ -1,5 +1,6 @@
 // Single HDMI output. Render and present at the preferred progressive mode.
 #define _GNU_SOURCE
+#include "session.h"
 #include "client-abi/rbd_scene.h"
 #include <signal.h>
 #include <sys/prctl.h>
@@ -217,14 +218,14 @@ static int connected(void) {
     char c;
     int f=open("/sys/class/net/usb0/carrier",O_RDONLY|O_CLOEXEC);
     if (f<0) return 0;
-    int up=read(f,&c,1)==1 && c=='1';
+    int up=TEMP_FAILURE_RETRY(read(f,&c,1))==1 && c=='1';
     close(f);
     return up;
 }
 
 // Each slot has a new private socket, surface pair and pidfd on every launch.
 // The renderer never sees the display, control FIFO, or another client's buffers.
-enum { NATIVE_CLIENTS=27, CLIENTS=NATIVE_CLIENTS+2, COMMIT=100, LOST=150, LINE=96 };
+enum { NATIVE_CLIENTS=APP_END-1, CLIENTS=NATIVE_CLIENTS+2, COMMIT=100, LOST=150, LINE=96 };
 struct client {
     RbdPanel panel;
     RbdClientWin next;
@@ -241,7 +242,7 @@ static int64_t millis(void) {
 }
 
 // A blocked client or flip cannot stop input collection. Commands are discrete
-// packets. A full mailbox cancels the input stream instead of dropping a keystroke.
+// packets. A full mailbox applies backpressure only to the input producer.
 static int queue[2];
 static int result[2]={-1,-1};
 static int writing;
@@ -249,11 +250,11 @@ static int writing;
 // Only the controller can submit a redacted image. No client has a capture
 // request channel. Only one write can be pending, and no name is replaced.
 static void *save_capture(void *capture) {
-    int d=notes_dir();
+    int d=locked_notes();
     int rc=d<0?-1:publish(d,"Capture.ppm",capture,HEADER+RGB_BYTES,1);
     free(capture);
     if (d>=0) close(d);
-    if (send(result[1],&rc,sizeof rc,MSG_NOSIGNAL)!=sizeof rc) shutdown(result[1],SHUT_RDWR);
+    if (TEMP_FAILURE_RETRY(send(result[1],&rc,sizeof rc,MSG_NOSIGNAL))!=sizeof rc) shutdown(result[1],SHUT_RDWR);
     return NULL;
 }
 
@@ -271,8 +272,6 @@ int rbd_capture(const unsigned char *rgb,size_t n) {
     return 0;
 }
 
-void rbd_seat(int,int,int,int);
-void *rbd_read_input(void *);
 
 int rbd_start(int action) {
     if (prctl(PR_SET_DUMPABLE,0) || prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)) return -1;
@@ -316,7 +315,6 @@ int rbd_show(const uint8_t *rgba,size_t len,int x,int y,int width,int height) {
 }
 
 // A small lifecycle history for Logs. No input, document names or arguments.
-int rbd_input(unsigned,const uint8_t *,size_t);
 static void event_notice(unsigned id,unsigned kind) {
     static uint8_t history[4+15*6]={'e','v','t',' '};
     static unsigned count;
@@ -326,11 +324,11 @@ static void event_notice(unsigned id,unsigned kind) {
     uint32_t seconds=(uint32_t)display_time();
     memcpy(row,&seconds,4);
     row[4]=id; row[5]=kind;
-    if (clients[25].front && clients[25].panel.win.epoch>=2) rbd_input(25,history,4+6*count);
+    if (clients[APP_LOGS].front && clients[APP_LOGS].panel.win.epoch>=2) rbd_input(APP_LOGS,history,4+6*count);
 }
 
 int rbd_stop(unsigned id) {
-    if (id<1 || id>CLIENTS || !clients[id].front) return -1;
+    if (id<APP_TRACKER || id>CLIENTS || !clients[id].front) return -1;
     struct client *c=clients+id;
     syscall(SYS_pidfd_send_signal,c->pidfd,SIGKILL,NULL,0);
     close(c->pidfd);
@@ -355,12 +353,11 @@ static int fits(unsigned w,unsigned h) {
 }
 
 static unsigned night;
-void rbd_keymap(int);
 int rbd_setting(unsigned id) {
-    if (id!=11 && id!=12) return 0;
+    if (id!=APP_PREFS && id!=APP_KEYMAP) return 0;
     const RbdPanel *p=&clients[id].panel;
     int value=p->count?!!(p->nodes[0].flags&RBD_FLAG_OPTION):saved_setting(id);
-    if (id==12) rbd_keymap(value);
+    if (id==APP_KEYMAP) rbd_keymap(value);
     else night=value;
     return value;
 }
@@ -373,7 +370,7 @@ int rbd_resize(unsigned id,unsigned w,unsigned h) {
     if (win->width==w && win->height==h) return 0;
     if (id>NATIVE_CLIENTS || !fits(w,h)) return -1;
     RbdWireHdr req={RBD_PROTO_MAGIC,RBD_OP_RESIZE,id,win->epoch,w+h*65536};
-    if (send(win->sock,&req,sizeof req,MSG_NOSIGNAL|MSG_DONTWAIT)!=sizeof req) return -1;
+    if (TEMP_FAILURE_RETRY(send(win->sock,&req,sizeof req,MSG_NOSIGNAL|MSG_DONTWAIT))!=sizeof req) return -1;
     if (rbd_offer(&c->next,win->sock,id,w,h)) {
         shutdown(win->sock,SHUT_RDWR);
         memset(&c->next,0,sizeof c->next);
@@ -389,7 +386,7 @@ static int configure(struct client *c) {
     RbdClientWin *old=&c->panel.win;
     RbdWireHdr a;
     if (!c->next.size || c->panel.awaiting || c->panel.staged ||
-        recv(old->sock,&a,sizeof a,MSG_TRUNC|MSG_DONTWAIT)!=sizeof a ||
+        TEMP_FAILURE_RETRY(recv(old->sock,&a,sizeof a,MSG_TRUNC|MSG_DONTWAIT))!=sizeof a ||
         a.magic!=RBD_PROTO_MAGIC || a.op!=RBD_OP_ACK || a.win_id!=old->win_id ||
         a.epoch!=old->epoch || a.len!=c->next.size) return -1;
     uint8_t *data=calloc(1,c->next.size);
@@ -403,8 +400,12 @@ static int configure(struct client *c) {
     return 0;
 }
 
+static int inherit_fd(int from,int to) {
+    return from==to?fcntl(to,F_SETFD,0):dup2(from,to)<0?-1:0;
+}
+
 int rbd_launch(unsigned id,unsigned w,unsigned h) {
-    if (id<1 || id>CLIENTS || clients[id].front || !fits(w,h)) return -1;
+    if (id<APP_TRACKER || id>CLIENTS || clients[id].front || !fits(w,h)) return -1;
     int f[2];
     // Optional trusted toolkit clients are limited to the headless integration run.
     if (id>NATIVE_CLIENTS && (!getenv("RBD_TEST_TOOLKITS") || !headless || w!=PANEL_W || h!=PANEL_H)) return -1;
@@ -412,11 +413,11 @@ int rbd_launch(unsigned id,unsigned w,unsigned h) {
     pid_t owner=getpid(), pid=fork();
     if (!pid) {
         if (prctl(PR_SET_PDEATHSIG,SIGKILL) || getppid()!=owner ||
-            prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0) || dup2(f[1],3)!=3 ||
+            prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0) || inherit_fd(f[1],3) ||
             syscall(SYS_close_range,4u,~0u,0u)) _exit(126);
         signal(SIGCHLD,SIG_DFL);
         int nil=open("/dev/null",O_RDWR|O_CLOEXEC);
-        if (nil<0 || dup2(nil,0) || dup2(nil,1)!=1 || dup2(nil,2)!=2) _exit(126);
+        if (nil<0 || inherit_fd(nil,0) || inherit_fd(nil,1) || inherit_fd(nil,2)) _exit(126);
         if (id>NATIVE_CLIENTS) {
             const char *path=id==NATIVE_CLIENTS+1?"./qt-panel":"./gtk-panel";
             execle(path,path,NULL,(char *const[]){"QT_QPA_PLATFORM=rbd","GDK_BACKEND=rbd","HOME=/nonexistent","LC_ALL=C.UTF-8",NULL});
@@ -431,9 +432,13 @@ int rbd_launch(unsigned id,unsigned w,unsigned h) {
     c->pidfd=syscall(SYS_pidfd_open,pid,0);
     uint32_t size[2]={w+h*65536,night};
     if (c->pidfd<0 || !(c->front=calloc(w*h,4)) ||
-        (id<=NATIVE_CLIENTS && send(f[0],&size,sizeof size,MSG_DONTWAIT|MSG_NOSIGNAL)!=sizeof size) ||
+        (id<=NATIVE_CLIENTS && TEMP_FAILURE_RETRY(send(f[0],&size,sizeof size,MSG_DONTWAIT|MSG_NOSIGNAL))!=sizeof size) ||
         rbd_offer(&c->panel.win,f[0],id,w,h)) {
-        if (c->pidfd>=0) close(c->pidfd);
+        if (c->pidfd>=0) {
+            syscall(SYS_pidfd_send_signal,c->pidfd,SIGKILL,NULL,0);
+            close(c->pidfd);
+            c->pidfd=-1;
+        }
         close(f[0]); free(c->front); c->front=NULL;
         return -1;
     }
@@ -446,7 +451,7 @@ int rbd_launch(unsigned id,unsigned w,unsigned h) {
 }
 
 int rbd_copy(unsigned id,uint8_t *dst,size_t len,int x,int y) {
-    if (id<1 || id>CLIENTS || !clients[id].front || len!=4*W*H) return -1;
+    if (id<APP_TRACKER || id>CLIENTS || !clients[id].front || len!=4*W*H) return -1;
     struct client *c=clients+id;
     RbdClientWin *w=&c->panel.win;
     if (c->next.size) return 0;
@@ -460,7 +465,7 @@ int rbd_copy(unsigned id,uint8_t *dst,size_t len,int x,int y) {
 
 // Only the local controller can request this listing. Never log field values.
 int rbd_tree(unsigned id) {
-    if (id<1 || id>CLIENTS || !clients[id].front) return -1;
+    if (id<APP_TRACKER || id>CLIENTS || !clients[id].front) return -1;
     struct client *c=clients+id;
     RbdPanel *p=&c->panel;
     if (c->next.size || !p->count) { puts("refused"); return -1; }
@@ -481,8 +486,11 @@ int rbd_tree(unsigned id) {
 static int activate(RbdPanel *p,const char *name) {
     int sent=rbd_dispatch(p,p->grant,p->win.epoch,name);
     if (sent!=1) return sent;
-    if (p->win.win_id==7 && !strcmp(name,"Processes")) return 8;
-    if (p->win.win_id==8 && (!strcmp(name,"Activity") || !strcmp(name,"Overview"))) return 7;
+    for (unsigned i=0;i<p->count;i++)
+        if ((p->nodes[i].flags&RBD_FLAG_SWITCH) && !strcmp(name,p->nodes[i].name)) {
+            if (p->win.win_id==APP_ACTIVITY) return APP_TASKS;
+            if (p->win.win_id==APP_TASKS) return APP_ACTIVITY;
+        }
     return 1;
 }
 
@@ -502,13 +510,13 @@ int rbd_hit(unsigned id,int x,int y) {
 }
 
 int rbd_input(unsigned id,const uint8_t *data,size_t n) {
-    if (id<1 || id>CLIENTS || !clients[id].front || !n || n>LINE) return -1;
+    if (id<APP_TRACKER || id>CLIENTS || !clients[id].front || !n || n>LINE) return -1;
     RbdClientWin *w=&clients[id].panel.win;
     if (n>=6 && !memcmp(data,"click ",6)) {
         RbdPanel *p=&clients[id].panel;
         char prefix[48],name[32];
         size_t k=snprintf(prefix,sizeof prefix,"click %llu.%u ",(unsigned long long)p->grant,w->epoch);
-        if (!clients[id].next.size && k<n && n-k<sizeof name && !memcmp(data,prefix,k)) {
+        if (!clients[id].next.size && k<n && n-k<sizeof name && !memchr(data,0,n) && !memcmp(data,prefix,k)) {
             memcpy(name,data+k,n-k); name[n-k]=0;
             int rc=activate(p,name);
             if (rc>0) { puts("sent"); return rc==1?0:rc; }
@@ -555,9 +563,9 @@ int rbd_minute(int mode) {
         generation=((generation+2)&~1ULL)|(visible==2);
         sample_due=visible?millis():0;
     }
-    time_t t=display_time();
+    int64_t t=display_time();
     minute_due=0;
-    if (!visible || t<0 || t>=4102444800L) return -1;
+    if (!visible || t<0 || t>=4102444800LL) return -1;
     if (!headless) minute_due=millis()+1000*(60-t%60);
     return (int)(t/60);
 }
@@ -604,19 +612,21 @@ int rbd_next(uint8_t *data,size_t cap) {
             if (now>=sample_due) request_metrics(now);
             if (sample_due && (timeout<0 || sample_due-now<timeout)) timeout=sample_due-now;
         }
-        f[CLIENTS+4]=(struct pollfd){busy?sensor[0]:-1,POLLIN,0};
+        f[CLIENTS+4]=(struct pollfd){busy?sensor:-1,POLLIN,0};
         int rc=poll(f,CLIENTS+5,timeout);
         if (rc>0 && f[CLIENTS+3].revents) {
             int status;
             writing=0;
-            if (recv(result[0],&status,sizeof status,0)!=sizeof status) return -1;
+            if (TEMP_FAILURE_RETRY(recv(result[0],&status,sizeof status,0))!=sizeof status) return -1;
             return status==0?201:status==-2?202:203;
         }
         if (rc<0 && errno==EINTR) continue;
         if (rc<0) return -1;
         if (f[1].revents) {
             char buf[4096];
-            if (recv(linkfd,buf,sizeof buf,MSG_DONTWAIT)<=0 || !connected()) return -1;
+            ssize_t n=TEMP_FAILURE_RETRY(recv(linkfd,buf,sizeof buf,MSG_DONTWAIT));
+            if (n<0 && errno==EAGAIN) continue;
+            if (!n || (n<0 && errno!=ENOBUFS) || !connected()) return -1;
         }
         if (f[CLIENTS+2].revents) {
             drmEventContext ctx={.version=2,.page_flip_handler=flipped};
@@ -625,8 +635,12 @@ int rbd_next(uint8_t *data,size_t cap) {
         }
         if (f[CLIENTS+4].revents) {
             struct sample s;
+            ssize_t n=TEMP_FAILURE_RETRY(recv(sensor,&s,sizeof s,MSG_DONTWAIT));
+            if (n<0 && errno==EAGAIN) continue;
             busy=0;
-            if (recv(sensor[0],&s,sizeof s,MSG_DONTWAIT)==sizeof s && s.generation==generation) {
+            if (n!=sizeof s) {
+                close(sensor); sensor=-1;
+            } else if (s.generation==generation) {
                 memcpy(data,&s.data,sizeof s.data);
                 return 205;
             }
@@ -639,7 +653,7 @@ int rbd_next(uint8_t *data,size_t cap) {
             RbdClientWin *w=&c->panel.win;
             if (c->next.size && !c->panel.awaiting && !c->panel.staged) {
                 RbdWireHdr a;
-                if (recv(w->sock,&a,sizeof a,MSG_PEEK|MSG_DONTWAIT)==sizeof a && a.op==RBD_OP_ACK) {
+                if (TEMP_FAILURE_RETRY(recv(w->sock,&a,sizeof a,MSG_PEEK|MSG_DONTWAIT))==sizeof a && a.op==RBD_OP_ACK) {
                     if (configure(c)) return LOST+i;
                     continue;
                 }
@@ -659,7 +673,7 @@ input:
         if (f[0].revents) {
             if (dim_due || dimmed) dim_due=millis()+DIM_DELAY;
             if (dimmed) { dimmed=0; return 206; }
-            ssize_t n=recv(queue[0],data,cap,MSG_TRUNC);
+            ssize_t n=TEMP_FAILURE_RETRY(recv(queue[0],data,cap,MSG_TRUNC));
             return n>0 && n<=LINE?(int)n:-1;
         }
     }

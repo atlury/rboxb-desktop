@@ -36,6 +36,7 @@ public:
             auto *b=button();
             if (!b) return QCoreApplication::exit(1);
             int action=rbd_action(&panel,b->accessibleName().toUtf8().constData());
+            if (action==RBD_STALE) return;
             if (action==1 && b->isEnabled() && b->isVisible()) b->click();
             else QCoreApplication::exit(action!=0);
         });

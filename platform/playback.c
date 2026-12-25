@@ -1,8 +1,8 @@
 // The device owns time. A late renderer reads the newest index, never a queue of stale frames.
 #define _GNU_SOURCE
+#include "session.h"
 #include <alsa/asoundlib.h>
 #include <fcntl.h>
-#include <pthread.h>
 #include <stdatomic.h>
 #include <unistd.h>
 #include "documents.h"
@@ -15,11 +15,10 @@ static unsigned total;
 static void notify_frame(int value) {
     atomic_store(&position,value);
     uint64_t one=1;
-    if (write(tick,&one,sizeof one)<0 && errno!=EAGAIN) atomic_store(&position,-1);
+    if (TEMP_FAILURE_RETRY(write(tick,&one,sizeof one))<0 && errno!=EAGAIN) atomic_store(&position,-1);
 }
 
-static void *play(void *unused) {
-    (void)unused;
+static void play(void) {
     snd_pcm_t *pcm=NULL;
     static const char sink[]="hdmi:CARD=vc4hdmi,DEV=0";
     int result=-1;
@@ -32,12 +31,15 @@ static void *play(void *unused) {
         if (!atomic_load(&running) || snd_pcm_wait(pcm,250)!=1) goto end;
         if (submitted<total) {
             size_t n=total-submitted<960?total-submitted:960;
-            if (pread(audio,buf,n*4,44+submitted*4)!=(ssize_t)n*4) goto end;
+            if (TEMP_FAILURE_RETRY(pread(audio,buf,n*4,44+submitted*4))!=(ssize_t)n*4) goto end;
         }
         long sent=snd_pcm_writei(pcm,buf,960);
         if (sent<=0) goto end;
         submitted+=sent;
-        if (snd_pcm_state(pcm)==SND_PCM_STATE_PREPARED) continue;
+        if (snd_pcm_state(pcm)==SND_PCM_STATE_PREPARED) {
+            if (submitted<RATE/25) continue;
+            if (snd_pcm_start(pcm)<0) goto end;
+        }
         snd_pcm_sframes_t queued;
         if (snd_pcm_delay(pcm,&queued)<0 || queued<0 || queued>submitted) goto end;
         long heard=submitted-queued;
@@ -51,7 +53,16 @@ end:
     if (pcm) { snd_pcm_drop(pcm); snd_pcm_close(pcm); }
     notify_frame(result);
     atomic_store(&running,0);
-    return NULL;
+}
+
+// Only this thread talks to ALSA. It sleeps until a complete pair is ready.
+void media_loop(int work,int event) {
+    tick=event;
+    uint64_t one;
+    while (TEMP_FAILURE_RETRY(read(work,&one,sizeof one))==sizeof one) {
+        if (!atomic_load(&running)) break;
+        play();
+    }
 }
 
 static int regular(int d,const char *name,off_t *bytes) {
@@ -69,7 +80,7 @@ static unsigned le32(const unsigned char *p) {
 }
 
 // Canonical 44-byte PCM header. Reject unsupported chunks and mismatched pairs.
-int media_start(int d,int event) {
+int media_start(int d,int work) {
     if (atomic_load(&running)) return -1;
     if (audio>=0) close(audio);
     if (video>=0) close(video);
@@ -78,23 +89,28 @@ int media_start(int d,int event) {
     video=regular(d,"Clip.rgb",&v);
     unsigned char h[44];
     if (audio<0 || video<0 || a<44+4*STEP || a>44+4*RATE*MAX_SECONDS ||
-        read(audio,h,sizeof h)!=sizeof h || memcmp(h,"RIFF",4) || le32(h+4)!=a-8 ||
+        read_full(audio,h,sizeof h) || memcmp(h,"RIFF",4) || le32(h+4)!=a-8 ||
         memcmp(h+8,"WAVEfmt ",8) || le32(h+16)!=16 || le32(h+20)!=0x00020001 ||
         le32(h+24)!=RATE || le32(h+28)!=RATE*4 || le32(h+32)!=0x00100004 ||
         memcmp(h+36,"data",4) || le32(h+40)!=a-44 || (a-44)%(4*STEP) ||
-        v!=(a-44)/(4*STEP)*RGB_BYTES) return -1;
+        v!=(a-44)/(4*STEP)*RGB_BYTES) goto reject;
     total=(a-44)/4;
-    tick=event;
     atomic_store(&position,0);
     atomic_store(&running,1);
-    pthread_t worker;
-    if (pthread_create(&worker,NULL,play,NULL)) { atomic_store(&running,0); return -1; }
-    pthread_detach(worker);
-    return 0;
+    uint64_t one=1;
+    if (TEMP_FAILURE_RETRY(write(work,&one,sizeof one))==sizeof one) return 0;
+    atomic_store(&running,0);
+reject:
+    if (audio>=0) close(audio);
+    if (video>=0) close(video);
+    audio=video=-1;
+    total=0;
+    atomic_store(&position,-1);
+    return -1;
 }
 
 int media_read(unsigned char *dst) {
     int pos=atomic_load(&position);
-    if (pos<0 || video<0 || pread(video,dst,RGB_BYTES,(pos%FINISHED)*RGB_BYTES)!=RGB_BYTES) return -1;
+    if (pos<0 || video<0 || TEMP_FAILURE_RETRY(pread(video,dst,RGB_BYTES,(pos%FINISHED)*RGB_BYTES))!=RGB_BYTES) return -1;
     return pos;
 }

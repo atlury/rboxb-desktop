@@ -1,3 +1,40 @@
+Desktop review follow-up, 2026-12-25
+Source SHA-256 bd0dcdbee7bd4f5556eccb3165757ddf025852db252b5d5dcc5bdc46f9415ae2
+Blood dev 3118b9b4, ARM64 diagnostics from rboxb f1a7361f
+Cross-builder SHA-256 5dc4459b533639bcb5f97cba2645870d6dfb7a92c2ab5bf192d0e4c07e65ad49
+rbd-session 510320 bytes c5410a25b01482416184703abe45a8cb5618ef4b5a58a5a361b645fe7c65b71f
+The five Cortex-A53 diagnostics ran under QEMU. All six ARM64 executables
+passed the ELF checks. Together they occupy 1299160 bytes before filesystem
+overhead. The previous hardware run below used a different binary.
+
+Linux x86-64, unprivileged headless session with local x86-64 rboxb tools
+* tests/session_test.py exercised all 27 native apps. All 20 service roles
+  had no-new-privileges and an additional seccomp filter. All tracked service
+  pidfds signalled exit. The session exited successfully with empty stderr.
+* A stopped DeskCalc received overlapping resize requests. Interaction was
+  refused during handoff and the next generation kept the calculation error.
+  Tracker rejected an unlisted place. All three editors recovered conflicting
+  edits without replacing their originals. The session rejected invalid
+  archive names, links, a short image and an invalid clip pair. A separate
+  session verified two-step discard, close on a rolled window and recovery
+  after an overlong Tracker filter.
+* All six CTest fixtures passed, including direct GTK/Qt, input, documents,
+  tray and playback with an ALSA null sink. The document fixture exercised
+  4096/4097 bytes, EINTR, short transfers, failure before rename, failure
+  after rename, settings consistency, lock contention and cross-page order.
+  The ABI fixture passed. A separate local attachment check accepted distinct
+  sealed buffers and refused an undersized, unsealed or aliased pair.
+* The launcher recovery check used simulated unmount and restart failures.
+  The board, boot configuration, real mount and HDMI devices were untouched.
+
+No ghost cursor was established. Blood already damages both pointer positions
+and the presenter merges two generations. Terminal already has a 528-pixel
+minimum width. Both the transcript and DeskCalc now check their own bounds.
+The tests cover these implementations under the conditions above. They do
+not establish hostile-client isolation, universal liveness or hardware timing.
+
+Earlier Pi hardware results
+---------------------------
 Native app layouts and launchers on the Zero 2 W
 Source SHA-256 08598ea12a1b4b5f961b4d22950b58dffed28c58ac093d3068c61e49c624925a
 USB trial, unprivileged Linux ARM64, HDMI 1920 x 1080 at 60 Hz

@@ -28,6 +28,24 @@ with tempfile.TemporaryDirectory() as d:
     def arm(job):
         assert run(job, 80, create_due=100) == ('waiting',None)
 
+    from unittest.mock import patch
+    def rejected(call, exc):
+        try:
+            call()
+        except exc:
+            return
+        raise AssertionError("expected failed job write")
+    with patch.object(worker.sp,"check_output",side_effect=sp.TimeoutExpired("decision",3)):
+        rejected(lambda:arm(30), sp.TimeoutExpired)
+    record=Path(d)/"30.rbs"
+    assert not record.exists()
+    arm(30)
+    saved=record.read_bytes()
+    with patch.object(worker.os,"fsync",side_effect=OSError("temporary file sync")):
+        rejected(lambda:run(30), OSError)
+    assert record.read_bytes()==saved
+    os.link(record,Path(d)/".30.pending")
+    assert run(30,90)[0]=="waiting" and record.stat().st_nlink==1
     arm(1)
     assert run(1,99)[0]=='waiting'
     result,reply = run(1)

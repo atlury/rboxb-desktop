@@ -2,31 +2,134 @@
 #define _GNU_SOURCE
 #include <assert.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include <sys/syscall.h>
 #include <stdio.h>
 static int fail;
 static int replace(int d,const char *src,int dir,const char *dst,unsigned flags) {
-    if (fail) { errno=EIO; return -1; }
+    if (fail==1) { errno=EIO; return -1; }
     return syscall(SYS_renameat2,d,src,dir,dst,flags);
 }
+static int directory_fd;
+static int sync_file(int fd) {
+    if ((fail==2 && fd==directory_fd) || (fail==3 && (fcntl(fd,F_GETFL)&O_DIRECTORY))) { errno=EIO; return -1; }
+    return fsync(fd);
+}
+static int interrupt_write,interrupt_read;
+static ssize_t partial_write(int fd,const void *data,size_t n) {
+    if (interrupt_write) { interrupt_write=0; errno=EINTR; return -1; }
+    return write(fd,data,n>127?127:n);
+}
+static ssize_t partial_read(int fd,void *data,size_t n) {
+    if (interrupt_read) { interrupt_read=0; errno=EINTR; return -1; }
+    return read(fd,data,n>507?507:n);
+}
+#define read(...) partial_read(__VA_ARGS__)
+#define write(...) partial_write(__VA_ARGS__)
+#define fsync sync_file
 #define renameat2 replace
 #include "../platform/panel.c"
 int main(void) {
     char root[]="/tmp/rbd-doc-XXXXXX";
     assert(mkdtemp(root) && !chdir(root) && !mkdir("notes",0700));
     // Exercise each role with well-formed requests for another service.
-    for (unsigned id=1;id<=22;id++) {
+    for (unsigned id=1;id<APP_END;id++) {
         win.win_id=id;
         struct message m={.op=LOAD};
-        if (id!=EDIT && id!=14 && id!=15) assert(serve(&m,0)==-1);
+        if (id!=APP_EDIT && id!=APP_NOTES && id!=APP_PEOPLE) {
+            assert(serve(&m,0)==-1);
+            m.op=SAVE;
+            assert(serve(&m,0)==-1);
+            m.op=RECOVER;
+            assert(serve(&m,0)==-1);
+        }
+        struct listing q={.path="/usr"};
+        m.op=LIST;
+        memcpy(m.data,&q,sizeof q);
+        if (id!=APP_TRACKER) assert(serve(&m,sizeof q)==-1);
+        m.op=IMAGE;
+        assert(serve(&m,0)==-1); // images have a dedicated framing path
         m.op=RUN;
         memcpy(m.data,"uname",5);
-        if (id!=TERM) assert(serve(&m,5)==-1);
+        if (id!=APP_TERM) assert(serve(&m,5)==-1);
         m.op=EXPAND;
-        if (id!=18) assert(serve(&m,1)==-1);
+        if (id!=APP_EXPANDER) assert(serve(&m,1)==-1);
     }
-    unsigned char data[LIMIT]={0};
+    unsigned char data[LIMIT+1]={0};
+    int d=notes_dir();
+    assert(d>=0);
+    directory_fd=d;
+    // The service may read a no-follow document but only use its designated file operations.
+    pid_t check=fork();
+    assert(check>=0);
+    if (!check) {
+        win.win_id=APP_EXPANDER;
+        assert(!restrict_panel(1));
+        int dir=notes_dir();
+        assert(dir>=0 && !close(dir));
+        assert(openat(d,".",O_DIRECTORY|O_RDONLY)<0 && errno==EPERM);
+        assert(unlinkat(d,"missing",AT_REMOVEDIR)<0 && errno==EPERM);
+        assert(renameat2(d,"missing",d,"missing2",RENAME_EXCHANGE)<0 && errno==EPERM);
+        assert(fcntl(d,F_DUPFD,0)<0 && errno==EPERM);
+        assert(mmap(NULL,4096,PROT_READ|PROT_EXEC,MAP_PRIVATE|MAP_ANONYMOUS,-1,0)==MAP_FAILED && errno==EPERM);
+        _exit(0);
+    }
+    int status;
+    assert(waitpid(check,&status,0)==check && WIFEXITED(status) && !WEXITSTATUS(status));
+    win.win_id=APP_TRACKER;
+    struct listing view={.path="/usr/bin"};
+    char previous[64]={0};
+    int batch;
+    do {
+        batch=places_list(&view,(char *)data);
+        assert(batch>=0);
+        for (int i=0;i<(batch&255);i++) {
+            char *name=(char *)data+64*i;
+            assert(strcmp(previous,name)<0);
+            strcpy(previous,name);
+        }
+        view.page++;
+    } while (batch&256);
+    char old[48];
+    snprintf(old,sizeof old,".save-%ld",(long)getpid());
+    assert(!publish(d,old,"x",1,1));
+    interrupt_write=interrupt_read=1;
+    assert(!publish(d,"edge",data,LIMIT,1) && private_read(d,"edge",data,LIMIT)==LIMIT);
+    assert(!publish(d,"edge",data,LIMIT+1,0) && private_read(d,"edge",data,LIMIT)<0);
+    fail=2;
+    assert(publish(d,"edge","Y",1,0)==-2 && private_read(d,"edge",data,LIMIT)==1 && data[0]=='Y');
+    fail=0;
+    assert(!unlinkat(d,"edge",0) && !unlinkat(d,old,0));
+    win.win_id=APP_PREFS;
+    struct message m={.op=FETCH};
+    memcpy(m.data,"toggle",6);
+    assert(serve(&m,6)==1 && m.data[0]==1 && saved_setting(APP_PREFS));
+    fail=3;
+    memcpy(m.data,"toggle",6);
+    assert(serve(&m,6)==2 && m.data[0]==0 && m.data[1]==1 && !saved_setting(APP_PREFS));
+    fail=0;
+    assert(!unlinkat(d,"Wallpaper",0));
+    win.win_id=APP_NOTES;
+    m.op=RECOVER;
+    m.data[0]=0;
+    assert(serve(&m,1)<0);
+    m.data[0]='A';
+    assert(!flock(d,LOCK_EX) && serve(&m,1)<0 && !flock(d,LOCK_UN));
+    assert(!serve(&m,1) && serve(&m,1)<0 && !unlinkat(d,"Recovered-Notes.txt",0));
+    win.win_id=APP_EXPANDER;
+    m.op=EXPAND;
+    assert(serve(&m,1)<0 && serve(&m,LIMIT+1)<0);
+    assert(!publish(d,"Clip.wav","x",1,1));
+    static unsigned char frame[RGB_BYTES];
+    assert(!publish(d,"Clip.rgb",frame,sizeof frame,1));
+    for (int i=0;i<40;i++) assert(media_start(d,-1)<0 && media_read(frame)<0);
+    assert(!unlinkat(d,"Clip.wav",0) && !unlinkat(d,"Clip.rgb",0));
+    assert(!publish(d,"Note.txt","x",1,1));
+    assert(document("Note.txt",0,data,0)==1);
+    assert(!publish(d,"Note.txt","y",1,0) && document("Note.txt",1,data,1)==-5);
+    assert(!unlinkat(d,"Note.txt",0));
+    close(d);
     assert(document("Note.txt",0,data,0)==0);
     data[0]='A';
     assert(!document("Note.txt",1,data,1));

@@ -1,0 +1,260 @@
+namespace rbd
+
+fn read_place(mut app: PanelState,place: [u8],page: u32) needs { PanelIO } {
+    let n=PanelIO.files(place,app.input.buf[..app.input.gap_start],page,mut app.data)
+    if n<0 || n>832 || n%256>64 { app.status=-1; app.count=0; app.more=false; app.scroll=0; return }
+    app.count=(n%256).to_u64()
+    app.more=n/256%2==1
+    app.omitted=n>=512
+    app.status=0
+    app.scroll=0
+    app.page=page
+    app.last=GapBuffer {}
+    let _=gb_insert_bytes(mut app.last,place)
+}
+
+fn tracker_rows(h: i32) -> u64 {
+    let rows=(h-136)/24
+    if rows>36 { 36u64 } else if rows<1 { 1u64 } else { rows.to_u64() }
+}
+
+fn tracker_move(mut app: PanelState,forward: bool,rows: u64) needs { PanelIO } {
+    let place=app.last
+    let target=app.scroll/rows*rows
+    if forward {
+        if target+rows<app.count { app.scroll=target+rows }
+        else if app.more { read_place(mut app,place.buf[..place.gap_start],app.page+1) }
+    } else if target>0 { app.scroll=target-1 }
+    else if app.page>0 {
+        read_place(mut app,place.buf[..place.gap_start],app.page-1)
+        if app.count>0 { app.scroll=app.count-1 }
+    }
+}
+
+fn transcript_room(n:u64) -> u64 { GB_CAP-11-n } // prompt and two line breaks
+
+// Keep whole recent exchanges in the fixed terminal buffer.
+fn run_tool(mut app: PanelState,cmd: [u8]) needs { PanelIO } {
+    if cmd.len>128 { app.status=-1; return }
+    let output: [u8;4096]=[0u8;4096]
+    let n=PanelIO.tool(cmd,mut output)
+    let row=std.bytes.Bytes.new()
+    row.push_str("rboxb  $ ")
+    row.push_bytes(cmd)
+    row.push_byte(10)
+    let room=transcript_room(cmd.len)
+    app.status=if n<0 || n>4096 { -1 } else { 0 }
+    if app.status<0 { row.push_str("Command unavailable\n") }
+    else if n.to_u64()>room {
+        let suffix=b"\n[truncated]"
+        row.push_bytes(output[..room-suffix.len])
+        row.push_bytes(suffix)
+        app.status=-4
+    }
+    else { row.push_bytes(output[..n.to_u64()]) }
+    row.push_byte(10)
+    if row.len()>GB_CAP { app.status=-1; return }
+    if app.count+row.len()>GB_CAP { app.count=0 }
+    let data=row.view_of()
+    for j: u64 in 0..data.len { app.data[app.count+j]=data[j] }
+    app.count+=data.len
+    app.last=GapBuffer {}
+    let _=gb_insert_bytes(mut app.last,cmd)
+    app.input=GapBuffer {}
+}
+
+fn document_changed(app: PanelState) -> bool {
+    let g=app.input
+    if gb_len(g)!=app.count { return true }
+    !std.bytes.eq(g.buf[..g.gap_start],app.data[..g.gap_start]) ||
+        !std.bytes.eq(g.buf[g.gap_end..],app.data[g.gap_start..app.count])
+}
+
+fn document_move(mut g: GapBuffer,line: [u8]) -> bool {
+    let up=std.bytes.eq(line,b"key up")
+    let down=std.bytes.eq(line,b"key down")
+    let start=g.gap_start
+    let col=0u64
+    while col<start && g.buf[start-1-col]!=10 { col+=1 }
+    if up || std.bytes.eq(line,b"key home") {
+        if up && col==start { return false }
+        for _: u64 in 0..col { let _=gb_move_left(mut g) }
+        if up {
+            let _=gb_move_left(mut g)
+            while g.gap_start>0 && g.buf[g.gap_start-1]!=10 { let _=gb_move_left(mut g) }
+        }
+    } else if down || std.bytes.eq(line,b"key end") {
+        let stop=g.gap_end
+        while stop<GB_CAP && g.buf[stop]!=10 { stop+=1 }
+        if down && stop==GB_CAP { return false }
+        while g.gap_end<stop { let _=gb_move_right(mut g) }
+        if down { let _=gb_move_right(mut g) }
+    } else { return false }
+    if up || down {
+        for _: u64 in 0..col {
+            if g.gap_end==GB_CAP || g.buf[g.gap_end]==10 { break }
+            let _=gb_move_right(mut g)
+        }
+    }
+    start!=g.gap_start
+}
+
+fn paint_tracker(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs { PanelIO } {
+    let place=app.last.buf[..app.last.gap_start]
+    let query=app.input.buf[..app.input.gap_start]
+    ui_menubar_items(mut fb,rect_new(0,0,c.x2,28),b"Previous",b"Next",b"Refresh",b"Clear filter",b"",t,c)
+    let menu=14i32
+    bind_menu(mut menu,b"Previous",b"previous")
+    bind_menu(mut menu,b"Next",b"next")
+    bind_menu(mut menu,b"Refresh",b"refresh")
+    bind_menu(mut menu,b"Clear filter",b"key esc")
+    let side=rect_new(8,36,154,c.y2-32)
+    ui_field(mut fb,side,t.panel_alt,t,c)
+    aa_draw_text(mut fb,20,49,b"PLACES",12,true,t.muted,c)
+    for i: i32 in 0..6 {
+        let s: [u8]=if i==0 { b"/"[..] } else if i==1 { b"/usr"[..] } else if i==2 { b"/usr/bin"[..] }
+            else if i==3 { b"/etc"[..] } else if i==4 { b"/home"[..] } else { b"/lib"[..] }
+        let cmd=std.bytes.Bytes.new()
+        cmd.push_str("go "); cmd.push_bytes(s)
+        bind_action(s,cmd.view_of(),rect_new(12,74+i*29,150,98+i*29))
+        ui_sidebar_row(mut fb,8,74+i*29,146,IC_FOLDER,s,b"",std.bytes.eq(s,place),t,c)
+    }
+    let search=rect_new(166,36,c.x2-8,64)
+    if query.len==0 { ui_search_box(mut fb,search,b"Find in this folder...",t,c) }
+    else { ui_search_box(mut fb,search,query,t,search) }
+    let list=rect_new(166,74,c.x2-8,c.y2-32)
+    ui_field(mut fb,list,t.surface,t,c)
+    let col=list.x2-108
+    aa_draw_text(mut fb,180,81,b"Name",12,true,t.muted,list)
+    aa_draw_text(mut fb,col,81,b"Kind",12,true,t.muted,list)
+    fb_fill_rect(mut fb,rect_new(167,99,list.x2-1,100),list,t.border)
+    let rows=tracker_rows(c.y2)
+    let first=app.scroll/rows*rows
+    for i: u64 in first..first+rows {
+        if i>=app.count { break }
+        let off=i*64
+        let name=app.data[off..off+app.data[off+62].to_u64()]
+        let kind=app.data[off+63]
+        let label: [u8]=if kind==1 { b"Folder"[..] } else if kind==2 { b"Link"[..] } else if kind==3 { b"File"[..] } else { b"Other"[..] }
+        let y=102+(i-first).to_i32()*24
+        let box=rect_new(169,y,list.x2-16,y+24)
+        let selected=i==app.scroll
+        let item=std.bytes.Bytes.new()
+        item.push_str("select "); item.push_u64(i+1)
+        bind_action(item.view_of(),item.view_of(),box)
+        if selected { fb_fill_rect(mut fb,box,list,t.sel_bg) }
+        else if i%2==1 { fb_fill_rect(mut fb,box,list,c_mix(t.surface,t.panel_alt,26)) }
+        draw_icon16(mut fb,178,y+4,if kind==1 { IC_FOLDER } else { IC_DOC },list)
+        aa_draw_text(mut fb,204,y+4,name,14,selected,if selected { t.sel_fg } else { t.ink },rect_new(204,y,col-12,y+24))
+        aa_draw_text(mut fb,col,y+5,label,12,false,if selected { t.sel_fg } else { t.muted },box)
+    }
+    if app.count==0 {
+        aa_draw_text(mut fb,182,124,if app.status== -4 { b"Filter limit reached"[..] } else if app.status<0 { b"Cannot read this place"[..] } else if query.len>0 { b"No matches. Esc clears the filter."[..] } else { b"No visible items"[..] },13,false,t.muted,list)
+    }
+    if app.count>rows {
+        let mid=(101+list.y2)/2
+        bind_action(b"Page up",b"previous",rect_new(list.x2-15,101,list.x2-1,mid))
+        bind_action(b"Page down",b"next",rect_new(list.x2-15,mid,list.x2-1,list.y2-1))
+        ui_scrollbar(mut fb,list.x2-15,101,list.y2-1,100*rows/app.count,100*(first/rows)/((app.count-1)/rows),t,list)
+    }
+    let total=std.bytes.Bytes.new()
+    if app.count>0 {
+        total.push_u64(app.page.to_u64()*64+app.scroll+1)
+        total.push_str(" of ")
+    }
+    total.push_u64(app.page.to_u64()*64+app.count)
+    if app.more { total.push_byte(43) }
+    if app.omitted { total.push_str("   Some names omitted") }
+    let path=std.bytes.Bytes.new()
+    path.push_bytes(place)
+    if app.scroll<app.count {
+        if place.len>1 { path.push_byte(47) }
+        let off=app.scroll*64
+        path.push_bytes(app.data[off..off+app.data[off+62].to_u64()])
+    }
+    ui_statusbar(mut fb,rect_new(0,c.y2-24,c.x2,c.y2),path.view_of(),
+        if app.status== -4 { b"Filter limit reached (128 bytes)"[..] } else if app.status<0 { b"Cannot open location"[..] } else { total.view_of() },t,c)
+}
+
+// Keep results exact and readable on the next key press.
+fn document_wrap(ch:u8,size:i32,room:i32) -> bool {
+    ch==10 || (ch!=13 && aa_char_adv(ch,size)>room)
+}
+
+fn paint_document(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs { PanelIO } {
+    let term=app.id==PANEL_TERM
+    let bg=if term { t.term_bg } else { t.surface }
+    let ink=if term { t.term_fg } else { t.ink }
+    let menu=rect_new(0,0,c.x2,28)
+    let undo: [u8]=if !app.undo || app.locked { b"x"[..0] } else if app.redo { b"Redo"[..] } else { b"Undo"[..] }
+    let mx=14i32
+    if term { terminal_tabs(mut fb,app,t,c) }
+    else {
+        ui_menubar_items(mut fb,menu,document_name(app.id),b"Save",b"Close",b"Recover",undo,t,c)
+        mx+=aa_text_width(document_name(app.id),12)+20
+        if !app.locked { bind_menu(mut mx,b"Save",b"save") }
+        else { mx+=aa_text_width(b"Save",12)+20 }
+        bind_menu(mut mx,b"Close",b"close")
+        if !app.locked { bind_menu(mut mx,b"Recover",b"recover") }
+        if undo.len>0 { bind_menu(mut mx,undo,b"undo") }
+        if app.dirty && app.status<0 {
+            let label:[u8]=if app.status== -6 { b"Confirm discard"[..] } else { b"Discard"[..] }
+            caption(mut fb,mx,7,label,false,t,c)
+            bind_menu(mut mx,label,b"discard")
+        }
+    }
+    let area=if term { rect_new(0,61,c.x2,c.y2) } else { rect_new(8,36,c.x2-8,c.y2-32) }
+    if term { fb_fill_rect(mut fb,area,c,bg) } else { inset(mut fb,area,bg,t,c) }
+    let buf: [u8;4096]=[0u8;4096]
+    let n=gb_snapshot(app.input,mut buf)
+    let body=std.bytes.Bytes.new()
+    if term {
+        body.push_bytes(app.data[..app.count])
+        body.push_str("rboxb  $ ")
+    }
+    let cursor=body.len()+app.input.gap_start
+    body.push_bytes(buf[..n])
+    let text=body.view_of()
+    let line=1u64
+    let col=1u64
+    let left:i32=if term { 32 } else { 22 }
+    let step:i32=if term { 16 } else { 19 }
+    let size:i32=if term { 0 } else { 14 }
+    let top:i32=if term { 85 } else { 52 }
+    let x=left
+    let y=top
+    for i: u64 in 0..cursor {
+        let ch=text[i]
+        if document_wrap(ch,size,area.x2-16-x) { x=left; y+=step }
+        if ch==10 { line+=1; col=1 }
+        if ch>=32 && ch<=126 { x+=aa_char_adv(ch,size); col+=1 }
+    }
+    x=left
+    y=if y+step>area.y2 { top+area.y2-y-step } else { top }
+    for i: u64 in 0..text.len+1 {
+        if i==cursor { fb_fill_rect(mut fb,rect_new(x,y-2,x+(if term { 7 } else { 2 }),y+14),area,t.accent) }
+        if i==text.len { break }
+        let ch=text[i]
+        if document_wrap(ch,size,area.x2-16-x) { x=left; y+=step }
+        if ch>=32 && ch<=126 {
+            aa_draw_text(mut fb,x,y,text[i..i+1],size,false,ink,area)
+            x+=aa_char_adv(ch,size)
+        }
+    }
+    if term { return }
+    let right=std.bytes.Bytes.new()
+    right.push_str("Ln "); right.push_u64(line)
+    right.push_str("    Col "); right.push_u64(col)
+    right.push_str("    "); right.push_u64(n); right.push_str(" / 4096 B")
+    let msg: [u8]=if app.status==2 { if app.id==PANEL_NOTES { b"Saved Recovered-Notes.txt"[..] } else if app.id==PANEL_PEOPLE { b"Saved Recovered-People.txt"[..] } else { b"Saved to Recovered.txt. Reopen to edit."[..] } }
+        else if app.status== -6 { b"Confirm discard to close without saving"[..] }
+        else if app.status== -2 { b"Published. Sync failed."[..] }
+        else if app.locked { b"Cannot load note. Editing disabled."[..] }
+        else if app.status==-4 { b"Input limit reached"[..] }
+        else if app.status==-5 { b"Changed on disk. Save refused."[..] }
+        else if app.status==-3 { b"Save changes before closing"[..] }
+        else if app.status==-1 { b"Save failed"[..] }
+        else if app.status==1 { b"Saved privately"[..] }
+        else if app.dirty { b"Modified    Ctrl+S to save"[..] } else { document_name(app.id) }
+    ui_statusbar(mut fb,rect_new(0,c.y2-24,c.x2,c.y2),msg,right.view_of(),t,c)
+}

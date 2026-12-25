@@ -1,25 +1,44 @@
 """Build the native Linux desktop using the same Blood sources and pinned A53 profile."""
 from pathlib import Path
-import os, re, sys, tarfile, tempfile, subprocess as sp
+import re, sys, tarfile, tempfile
 from concurrent.futures import ThreadPoolExecutor
-from arm64 import build, TARGET, compile_shard
+from arm64 import build, TARGET, compile_shard, link_app
 
-# Expected parameter lists for the Linux C ABI. Blood slices lower to pointer AND length.
-ABI = {
-    "capture":"s", "frame":"s", "extract":"s", "alerts":"", "describe":"s", "minute":"i", "setting":"i", "fetch":"ss", "resize":"iii", "hit":"iii", "cursor":"ii", "start":"i", "launch":"iii", "stop":"i", "next":"s", "input":"is", "copy":"isii",
-    "show":"siiii", "connect":"", "look":"", "size":"", "wait":"s", "post":"si", "files":"ssis",
-    "note":"isl", "tool":"ss", "button_action":"ssiiii", "tree":"i",
-}
+def signature(args):
+    if args=="void":
+        return ""
+    def llvm(p):
+        if "*" in p:
+            return "ptr"
+        return {"int":"i32","unsigned":"i32","size_t":"i64","uint64_t":"i64"}[p.split()[0]]
+    return ", ".join(llvm(p) for p in args.split(","))
+
+header=Path(__file__).with_suffix(".h").read_text()
+ABI={name:signature(args) for name,args in re.findall(r"^int rbd_(\w+)\(([^)]*)\);$",header,re.M)}
 
 def package(folder):
-    build.TARGETS["rbd-session"] = (build.CORE_MODULES + ["desktop","tray","accessories","utilities","activity","native","extra","session"], [".Env", ".Fs"])
+    build.TARGETS["rbd-session"] = (build.CORE_MODULES + ["desktop","tray","accessories","utilities","activity","native","extra","documents","panels","session"], [".Env", ".Fs"])
+    apps=re.findall(r'^\s*X\(([A-Z]+),"([^"]+)"\)',(build.ROOT/"platform/apps.h").read_text(),re.M)
+    if len(apps)!=27 or len({k for k,_ in apps})!=len(apps) or len({n for _,n in apps})!=len(apps):
+        raise ValueError("Check application IDs")
+    code=["namespace rbd",f"const APPS: u8={len(apps)}"]
+    code.extend(f"const PANEL_{k}: u8={i}" for i,(k,_) in enumerate(apps,1))
+    code.append("fn panel_name(id:u8) -> [u8] {")
+    code.extend(f'    if id==PANEL_{k} {{ return b"{n}" }}' for k,n in apps)
+    (folder/"apps.blood").write_text("\n".join(code)+'\n    b""\n}\n')
     build.package(folder, "rbd-session", '", "'.join("rbd_"+name for name in ABI))
 
 def check_abi(shards):
-    params = {"s":"ptr, i64", "i":"i32", "l":"i64"}
-    wanted = {(name,", ".join(params[t] for t in types)) for name,types in ABI.items()}
-    actual = {item for path in shards for item in
-              re.findall(r"^declare i32 @rbd_(\w+)\(([^)]*)\)",path.read_text(),re.M)}
+    actual=set()
+    for path in shards:
+        for line in path.read_text().splitlines():
+            if not re.match(r'^\s*declare\b.*@"?rbd_',line):
+                continue
+            decl=re.fullmatch(r"declare i32 @rbd_(\w+)\(([^)]*)\)(?: nounwind)?",line)
+            if not decl:
+                raise ValueError(f"Unexpected session declaration {line}")
+            actual.add(decl.groups())
+    wanted=set(ABI.items())
     if actual != wanted:
         raise ValueError(f"Check the Blood and C calling conventions. Difference {wanted ^ actual}")
 
@@ -38,24 +57,20 @@ d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
 cd "$d"
 tar xf -
-aarch64-linux-gnu-gcc -Os -mcpu=cortex-a53 -Wall -Werror -Wextra -D_FORTIFY_SOURCE=2 \
+aarch64-linux-gnu-gcc -Os -mcpu=cortex-a53 -Wall -Werror -Wextra -Wmissing-prototypes -D_FORTIFY_SOURCE=2 \
     -fstack-protector-strong -fPIE -pie -s -ffunction-sections -fdata-sections \
-    -Wl,--gc-sections,-z,max-page-size=4096,-z,separate-code,-z,now,-z,relro,-z,noexecstack \
-    -I/tmp/pi -I/usr/include/libdrm platform/hdmi.c platform/input.c platform/panel.c platform/playback.c platform/client-abi/*.c \
-    *.o -Wl,-rpath-link,/tmp -L/tmp -ldrm -lasound -lutil -lm -ldl -lpthread -o app
+    -Wl,--gc-sections,-z,max-page-size=4096,-z,separate-code,--build-id=none,-z,now,-z,relro,-z,noexecstack \
+    -I/usr/include/libdrm platform/hdmi.c platform/input.c platform/panel.c platform/playback.c platform/client-abi/rbd_client.c platform/client-abi/rbd_scene.c \
+    *.o -L/usr/lib/aarch64-linux-gnu -ldrm -lasound -lutil -lm -ldl -lpthread -o app
 cat app"""
         with tempfile.TemporaryFile() as buf:
             with tarfile.open(fileobj=buf,mode="w") as tar:
                 for obj in objs:
                     tar.add(obj,obj.name)
-                for src in ["hdmi.c","display_time.h","metrics.h","counters.h","documents.h","input.c","panel.c","playback.c","client-abi/rbd_scene.c","client-abi/rbd_client.c",
+                for src in ["hdmi.c","apps.h","session.h","policy.h","display_time.h","metrics.h","counters.h","documents.h","input.c","panel.c","playback.c","client-abi/rbd_scene.c","client-abi/rbd_client.c",
                             "client-abi/rbd_scene.h","client-abi/rbd_client.h"]:
                     tar.add(build.ROOT/"platform"/src,"platform/"+src)
-            buf.seek(0)
-            data=sp.check_output(["docker","exec","-i",os.environ["RBD_BUILD_CONTAINER"],
-                                  "sh","-c",link],stdin=buf,timeout=120)
-        if data[:6]!=b"\x7fELF\x02\x01" or data[18:20]!=b"\xb7\x00":
-            raise ValueError("expected little-endian ARM64 ELF")
+            data=link_app(buf,link,session=True)
         out=Path(sys.argv[1])
         with tempfile.NamedTemporaryFile(dir=out.parent,delete=False) as f:
             f.write(data)

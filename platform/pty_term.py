@@ -1,33 +1,45 @@
 """Real PTY Terminal adapter running rboxb coreutils through rboxb-desktop's VT500 parser."""
 from pathlib import Path
-import os, pty, select, subprocess as sp, sys, time
+import errno, os, pty, select, signal, subprocess as sp, sys, time
 
 RBOXB_BIN = Path(__file__).resolve().parents[2] / "rboxb" / "bin"
 ALLOWED = {"date", "uname", "echo", "cal", "base64", "printf", "seq", "wc"}
 
 def run_in_pty(cmd: list[str], timeout: float = 5.0) -> tuple[int, bytes]:
     master_fd, slave_fd = pty.openpty()
-    proc = sp.Popen(cmd, stdin=slave_fd, stdout=slave_fd, stderr=slave_fd, close_fds=True)
-    os.close(slave_fd)
-    out = bytearray()
-    deadline = time.monotonic() + timeout
+    proc = None
     try:
-        while time.monotonic() < deadline:
-            r, _, _ = select.select([master_fd], [], [], 0.1)
-            if r:
-                try:
-                    chunk = os.read(master_fd, 4096)
-                except OSError:
-                    break
-                if not chunk:
-                    break
-                out.extend(chunk)
-            elif proc.poll() is not None:
+        try:
+            proc = sp.Popen(cmd, stdin=slave_fd, stdout=slave_fd, stderr=slave_fd,
+                            close_fds=True, start_new_session=True)
+        finally:
+            os.close(slave_fd)
+        out = bytearray()
+        deadline = time.monotonic() + timeout
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise sp.TimeoutExpired(cmd, timeout)
+            if not select.select([master_fd], [], [], left)[0]:
+                raise sp.TimeoutExpired(cmd, timeout)
+            try:
+                chunk = os.read(master_fd, 4096)
+            except OSError as exc:
+                if exc.errno != errno.EIO:
+                    raise
                 break
-        rc = proc.wait(timeout=1.0)
+            if not chunk:
+                break
+            out.extend(chunk)
+        return proc.wait(timeout=max(0,deadline-time.monotonic())), bytes(out)
     finally:
         os.close(master_fd)
-    return rc, bytes(out)
+        if proc is not None and proc.returncode is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
 
 def main():
     oracle = sys.argv[1] if len(sys.argv) > 1 else None

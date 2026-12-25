@@ -31,11 +31,27 @@ int main(void) {
     EVENT(EV_KEY,KEY_HOME,1);
     EVENT(EV_KEY,KEY_LEFTCTRL,1);
     EVENT(EV_KEY,KEY_Y,1);
+    EVENT(EV_KEY,KEY_LEFTCTRL,0);
+    EVENT(EV_KEY,KEY_LEFTSHIFT,1);
+    EVENT(EV_KEY,KEY_RIGHTSHIFT,1);
+    EVENT(EV_KEY,KEY_LEFTSHIFT,0);
+    EVENT(EV_KEY,KEY_A,1);
+    EVENT(EV_REL,REL_X,900);
+    EVENT(EV_REL,REL_WHEEL,-1);
+    EVENT(EV_SYN,SYN_REPORT,0);
     const char *want[]={"key A","pointer 0 350","down","cancel","key x","key z","snap l",
-                        "workspace 2","send 4","deskbar","tray","next","key home","undo"};
+                        "workspace 2","send 4","deskbar","tray","next","key home","undo","key A","pointer 799 350","key down"};
     for (unsigned i=0;i<sizeof want/sizeof *want;i++) {
         char buf[LINE]={0};
         assert(recv(f[1],buf,sizeof buf,MSG_DONTWAIT)==(ssize_t)strlen(want[i]));
         assert(!strcmp(buf,want[i]));
     }
+    int stream[2];
+    assert(!pipe(stream) && dup2(stream[0],0)==0);
+    assert(write(stream[1],"tree\n",5)==5);
+    close(stream[1]);
+    rbd_seat(f[0],0,800,600);
+    rbd_read_input(NULL);
+    char buf[LINE]={0};
+    assert(recv(f[1],buf,sizeof buf,MSG_DONTWAIT)==4 && !strcmp(buf,"tree"));
 }

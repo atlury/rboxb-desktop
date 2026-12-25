@@ -1,9 +1,13 @@
 """Build the five standalone Terminal tools from the adjacent rboxb checkout."""
 import importlib.util, os, subprocess as sp, sys, tempfile
 from pathlib import Path
-from arm64 import program
+from arm64 import program, builder
 
 ROOT=Path(__file__).resolve().parents[2]/"rboxb"
+REVISION="f1a7361feab41e619c140c25a78857d32b36c346"
+if (sp.check_output(["git","-C",ROOT,"rev-parse","HEAD"],text=True).strip()!=REVISION or
+    sp.check_output(["git","-C",ROOT,"status","--porcelain","--","build.py","linux","src"])):
+    raise SystemExit("Expected clean rboxb diagnostic sources at "+REVISION)
 sys.path.insert(0,str(ROOT))
 from linux import target
 spec=importlib.util.spec_from_file_location("cli",ROOT/"build.py")
@@ -17,7 +21,7 @@ d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
 aarch64-linux-gnu-gcc -Wall -Werror -x c -o "$d/probe" -
 qemu-aarch64 -cpu cortex-a53 -L /usr/aarch64-linux-gnu "$d/probe" """
-    return sp.check_output(["docker","exec","-i",os.environ["RBD_BUILD_CONTAINER"],"sh","-ec",cmd],
+    return sp.check_output(builder("sh","-ec",cmd),
                            input=data,timeout=30)
 
 def prepare(folder,name):
@@ -47,7 +51,7 @@ def build_tools(out):
     with tempfile.TemporaryDirectory() as temp:
         abi=Path(temp)/"target-abi"
         abi.write_text(target.constants(probe))
-        os.environ["RBOX_ABI"]=str(abi)
+        previous=os.environ.get("RBOX_ABI")
         # Reuse the account shims only. No x86-64 file wrappers.
         src=(ROOT/"linux/abi.c").read_text()
         bridge=Path(temp)/"bridge.c"
@@ -66,8 +70,15 @@ _Static_assert(sizeof(struct utmp)==400 && offsetof(struct utmp,ut_type)==0 &&
     offsetof(struct utmp,ut_host)==76 && offsetof(struct utmp,ut_tv)==344 &&
     sizeof(((struct utmp *)0)->ut_tv.tv_sec)==8,"ARM64 session log layout");
 """)
-        for name in TOOLS:
-            program(name,out,prepare,bridge)
+        try:
+            os.environ["RBOX_ABI"]=str(abi)
+            for name in TOOLS:
+                program(name,out,prepare,bridge)
+        finally:
+            if previous is None:
+                os.environ.pop("RBOX_ABI",None)
+            else:
+                os.environ["RBOX_ABI"]=previous
 
 if __name__=="__main__":
     build_tools(Path(sys.argv[1]))

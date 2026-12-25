@@ -19,7 +19,7 @@ int main(void) {
     assert(sample_due>millis());
     // Complete a sample, fold and reopen before the loop can consume it.
     request_metrics(millis());
-    struct pollfd f={sensor[0],POLLIN,0};
+    struct pollfd f={sensor,POLLIN,0};
     assert(poll(&f,1,2000)==1);
     assert(rbd_minute(0)<0 && !sample_due && !minute_due);
     assert(rbd_minute(1)>=0);

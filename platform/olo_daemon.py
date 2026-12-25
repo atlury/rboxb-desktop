@@ -1,24 +1,30 @@
 """Optional local adapter for one private Blood agent screen. Each connection sends one line."""
 from pathlib import Path
-import asyncio, os, signal, socket, sys
+import asyncio, os, signal, socket, stat, sys
 
-DEFAULT_SOCK = Path(os.environ.get("XDG_RUNTIME_DIR", Path.home() / ".cache")) / "rbd" / "agent.sock"
+runtime = Path(os.getenv("XDG_RUNTIME_DIR") or ".")
+DEFAULT_SOCK = (runtime if runtime.is_absolute() else Path.home() / ".cache") / "rbd" / "agent.sock"
 MAX_REPLY = 2 << 20
 
 async def exchange(proc, line):
     proc.stdin.write(line + b"\n")
     await proc.stdin.drain()
     out = bytearray()
-    while len(out) <= MAX_REPLY:
+    while True:
         row = await proc.stdout.readline()
         if not row:
             raise EOFError()
         if row == b"END\n":
             return out
         if not out and row.startswith(b"PNG "):
-            size = int(row[4:])
+            digits = row[4:-1]
+            if not row.endswith(b"\n") or not digits.isdigit() or len(digits)>len(str(MAX_REPLY)):
+                break
+            size = int(digits)
             if 0 < size <= MAX_REPLY:
                 return await proc.stdout.readexactly(size)
+            break
+        if len(row) > MAX_REPLY - len(out):
             break
         out.extend(row)
     raise ValueError("invalid response")
@@ -56,15 +62,21 @@ async def serve(binary, path):
             active -= 1
             writer.close()
 
+    if not path.is_absolute():
+        raise SystemExit("Choose an absolute socket path")
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    st = path.parent.stat()
-    if st.st_uid != os.getuid() or st.st_mode & 0o077:
+    st = path.parent.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
         raise SystemExit("Choose a private socket directory owned by this user")
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
     with socket.socket(socket.AF_UNIX) as sock:
-        sock.bind(str(path))
+        mask = os.umask(0o177)
+        try:
+            sock.bind(str(path))
+        finally:
+            os.umask(mask)
         inode = path.lstat().st_ino
         try:
             path.chmod(0o600)

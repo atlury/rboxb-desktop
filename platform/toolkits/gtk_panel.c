@@ -37,7 +37,8 @@ int main(void) {
     do {
         if (draw(&w,on)) return 1;
         on=!on;
-    } while ((action=rbd_action(&w,"Toggle"))==1);
+        do { action=rbd_action(&w,"Toggle"); } while (action==RBD_STALE);
+    } while (action==1);
     rbd_win_destroy(&w);
     return action!=0;
 }

@@ -1,0 +1,294 @@
+namespace rbd
+
+extern service PanelIO {
+    fn connect() -> i32 = "rbd_connect"
+    fn look() -> i32 = "rbd_look"
+    fn size() -> i32 = "rbd_size"
+    fn wait(mut data: [u8]) -> i32 = "rbd_wait"
+    fn button(name: [u8],command: [u8],x: i32,y: i32,r: i32,b: i32) -> i32 = "rbd_button_action"
+    fn post(data: [u8], dirty: i32) -> i32 = "rbd_post"
+    fn frame(mut rgb: [u8]) -> i32 = "rbd_frame"
+    fn extract(data: [u8]) -> i32 = "rbd_extract"
+    fn fetch(cmd: [u8], mut data: [u8]) -> i32 = "rbd_fetch"
+    fn files(cmd: [u8], filter: [u8], page: u32, mut data: [u8]) -> i32 = "rbd_files"
+    fn note(save: i32, mut data: [u8], used: u64) -> i32 = "rbd_note"
+    fn tool(cmd: [u8], mut data: [u8]) -> i32 = "rbd_tool"
+}
+
+@derive(Copy)
+struct PanelState {
+    paused: bool=false, reverse: bool=false, meter: Meter=Meter {}, agent: DisplayServer=DisplayServer {}, pan_x: i32=0,pan_y: i32=0,
+    id: u8=0, input: GapBuffer=GapBuffer {}, last: GapBuffer=GapBuffer {},
+    dirty: bool=false, locked: bool=false, status: i32=0, scroll: u64=0,
+    page: u32=0, omitted: bool=false, undo: bool=false, redo: bool=false,
+    data: [u8;4096]=[0u8;4096], count: u64=0, more: bool=false,
+}
+
+fn panel_action(mut app: PanelState,line: [u8],height: i32) -> bool needs { PanelIO } {
+    if app.id==PANEL_TRACKER {
+        if line.len>3 && std.bytes.eq(line[..3],b"go ") {
+            app.input=GapBuffer {}
+            read_place(mut app,line[3..],0)
+            return true
+        }
+        if line.len>7 && std.bytes.eq(line[..7],b"select ") {
+            let row=coord(line[7..])
+            if row<1 || row>app.count.to_i32() { return false }
+            app.scroll=row.to_u64()-1
+            return true
+        }
+        if std.bytes.eq(line,b"refresh") {
+            let old=app.last
+            read_place(mut app,old.buf[..old.gap_start],app.page)
+            return true
+        }
+        let down=std.bytes.eq(line,b"key down")
+        let up=std.bytes.eq(line,b"key up")
+        let next=std.bytes.eq(line,b"next")
+        if down || up || next || std.bytes.eq(line,b"previous") {
+            tracker_move(mut app,down || next,if down || up { 1u64 } else { tracker_rows(height) })
+            return true
+        }
+    } else if is_document(app.id) {
+        if app.locked { return false }
+        if std.bytes.eq(line,b"save") || std.bytes.eq(line,b"recover") {
+            let data: [u8;4096]=[0u8;4096]
+            let len=gb_snapshot(app.input,mut data)
+            let rescue=std.bytes.eq(line,b"recover")
+            app.status=PanelIO.note(if rescue { 2 } else { 1 },mut data,len)
+            app.dirty=app.status!=0 && app.status!= -2
+            if !app.dirty {
+                app.count=len; app.data=data; app.locked=rescue
+                if app.status==0 { app.status=if rescue { 2 } else { 1 } }
+            }
+            return true
+        }
+        if std.bytes.eq(line,b"close") { app.status=-3; return true }
+        if app.dirty && std.bytes.eq(line,b"discard") { app.status=-6; return true }
+        if std.bytes.eq(line,b"undo") && app.undo {
+            let old=app.input
+            app.input=app.last
+            app.last=old
+            app.redo= !app.redo
+            app.dirty=document_changed(app)
+            app.status=0
+            return true
+        }
+        if document_move(mut app.input,line) { return true }
+        if std.bytes.eq(line,b"key left") { return gb_move_left(mut app.input) }
+        if std.bytes.eq(line,b"key right") { return gb_move_right(mut app.input) }
+    }
+    if (app.id==PANEL_TERM || app.id==PANEL_CALC) && std.bytes.eq(line,b"key up") && app.last.gap_start>0 {
+        app.input=app.last
+        app.status=0
+        return true
+    }
+    if app.id==PANEL_TERM && std.bytes.eq(line,b"clear") { app.count=0; app.status=0; return true }
+    if app.id==PANEL_TERM && line.len>4 && std.bytes.eq(line[..4],b"run ") {
+        run_tool(mut app,line[4..])
+        return true
+    }
+    if (std.bytes.eq(line,b"key enter") && (app.id==PANEL_TERM || app.id==PANEL_CALC)) ||
+        app.id==PANEL_CALC && std.bytes.eq(line,b"key =") {
+        let g=app.input
+        if app.id==PANEL_TERM { run_tool(mut app,g.buf[..g.gap_start]) }
+        else {
+            let result=eval_expr(g.buf[..g.gap_start])
+            if result.err!=CALC_OK { app.status=-1; return true }
+            app.last=g
+            app.status=1
+            app.input=GapBuffer {}
+            let _=gb_insert_bytes(mut app.input,calc_number(result).view_of())
+        }
+        return true
+    }
+    let before=app.input
+    if std.bytes.eq(line,b"key backspace") {
+        if !gb_backspace(mut app.input) { return false }
+    } else if !is_document(app.id) && std.bytes.eq(line,b"key esc") {
+        app.input=GapBuffer {}
+    } else {
+        let text: [u8]=if line.len>5 && std.bytes.eq(line[..5],b"text ") { line[5..] }
+            else if line.len==5 && std.bytes.eq(line[..4],b"key ") { line[4..] }
+            else if std.bytes.eq(line,b"key space") { b" "[..] }
+            else if is_document(app.id) && std.bytes.eq(line,b"key enter") { b"\n"[..] }
+            else { line[..0] }
+        if text.len==0 { return false }
+        let fresh=app.id==PANEL_CALC && app.status==1 && ((text[0]>=48 && text[0]<=57) || text[0]==40 || text[0]==46)
+        if !is_document(app.id) && (if fresh { 0u64 } else { gb_len(app.input) })+text.len>128 { app.status=-4; return true }
+        if fresh { app.input=GapBuffer {} }
+        if !gb_insert_bytes(mut app.input,text) { app.status=-4; return true }
+    }
+    if app.id==PANEL_TRACKER {
+        let old=app.last
+        read_place(mut app,old.buf[..old.gap_start],0)
+        return true
+    }
+    if is_document(app.id) {
+        app.last=before
+        app.undo=true
+        app.redo=false
+        app.dirty=document_changed(app)
+    }
+    app.status=0
+    true
+}
+
+fn bind_action(name: [u8],command: [u8],box: Rect) needs { PanelIO } {
+    let _=PanelIO.button(name,command,box.x1,box.y1,box.x2,box.y2)
+}
+
+fn bind_menu(mut x: i32,label: [u8],cmd: [u8]) needs { PanelIO } {
+    let w=aa_text_width(label,12)
+    bind_action(label,cmd,rect_new(x,0,x+w,28))
+    x+=w+20
+}
+
+fn calc_number(r: Rational) -> std.bytes.Bytes {
+    if r.err!=0 || r.den<=1 { return rat_format(r) }
+    let scale=1i64
+    while scale%r.den!=0 {
+        if scale>922337203685477580 { return rat_format(r) }
+        scale*=10
+    }
+    let n=0i64
+    if !checked_mul_i64(r.num,scale/r.den,mut n) || n< -9223372036854775807 { return rat_format(r) }
+    let out=std.bytes.Bytes.new()
+    if n<0 { out.push_byte(45); n= -n }
+    out.push_u64((n/scale).to_u64())
+    out.push_byte(46)
+    while scale>1 { scale/=10; out.push_byte(48+(n/scale%10).to_u8()) }
+    out
+}
+
+fn calc_key(mut fb: Framebuffer,key: [u8],r: Rect,t: UiTheme,c: Rect) {
+    ui_button(mut fb,r,b"",false,t,c)
+    let x=(r.x1+r.x2)/2
+    let y=(r.y1+r.y2)/2
+    let k=key[0]
+    if k==42 || k==60 {
+        let u=(if k==60 { x+2 } else { x }).to_i64()*256
+        let v=y.to_i64()*256
+        let d=if k==60 { 700i64 } else { 1024i64 }
+        aa_fb_line_q8(mut fb,u-d,v-d,u+d,v+d,210,t.ink,c)
+        aa_fb_line_q8(mut fb,u-d,v+d,u+d,v-d,210,t.ink,c)
+        if k==60 {
+            aa_stroke_rrect(mut fb,rect_new(x-5,y-6,x+9,y+6),1,t.ink,c)
+            fb_fill_rect(mut fb,rect_new(x-5,y-5,x-4,y+5),c,t.panel)
+            aa_fb_line_q8(mut fb,u-1792,v-1408,u-3072,v,174,t.ink,c)
+            aa_fb_line_q8(mut fb,u-1792,v+1408,u-3072,v,174,t.ink,c)
+        }
+    } else if k==47 || k==45 || k==43 || k==61 {
+        let offset=if k==61 { 3 } else { 0 }
+        fb_fill_rect(mut fb,rect_new(x-6,y-1-offset,x+6,y+1-offset),c,t.ink)
+        if k==61 { fb_fill_rect(mut fb,rect_new(x-6,y+2,x+6,y+4),c,t.ink) }
+        if k==43 { fb_fill_rect(mut fb,rect_new(x-1,y-6,x+1,y+6),c,t.ink) }
+        if k==47 {
+            for i: i32 in 0..2 { aa_fill_circle_q8(mut fb,x.to_i64()*256,(y-5+i*10).to_i64()*256,335,t.ink,c) }
+        }
+    } else { aa_draw_text(mut fb,x-aa_text_width(key,17)/2,y-9,key,17,false,t.ink,c) }
+}
+
+fn paint_calc(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs { PanelIO } {
+    let expr=app.input.buf[..app.input.gap_start]
+    let display=rect_new(16,16,c.x2-16,64)
+    ui_field(mut fb,display,t.surface,t,c)
+    let error=if app.status<0 { eval_expr(expr).err } else { CALC_OK }
+    let value: [u8]=if app.status== -4 { b"Expression too long"[..] }
+        else if error==CALC_ERR_DIV_ZERO { b"Cannot divide by zero"[..] }
+        else if error==CALC_ERR_OVERFLOW { b"Number too large"[..] }
+        else if error!=CALC_OK { b"Check expression"[..] }
+        else if expr.len==0 { b"0"[..] } else { expr }
+    let size=if aa_text_width(value,21)>c.x2-56 { 14 } else { 21 }
+    let left=display.x2-12-aa_text_width(value,size)
+    let past=app.last.buf[..app.last.gap_start]
+    if app.status==1 && 52+aa_text_width(past,13)<left {
+        aa_draw_text(mut fb,28,33,past,13,false,t.muted,display)
+        aa_draw_text(mut fb,34+aa_text_width(past,13),33,b"=",13,false,t.muted,display)
+    }
+    aa_draw_text(mut fb,left,39-size/2,value,size,false,t.ink,rect_new(26,17,display.x2-1,63))
+    let keys=b"789()456*/123+-0.<=C"
+    let w=c.x2-24
+    let h=c.y2-88
+    for i: i32 in 0..20 {
+        let x=i%5
+        let y=i/5
+        let button=rect_new(16+x*w/5,80+y*h/4,8+(x+1)*w/5,72+(y+1)*h/4)
+        let key=keys[i.to_u64()..i.to_u64()+1]
+        let cmd=std.bytes.Bytes.new()
+        if key[0]==67 { cmd.push_str("key esc") } else if key[0]==60 { cmd.push_str("key backspace") }
+        else { cmd.push_str("key "); cmd.push_bytes(key) }
+        bind_action(key,cmd.view_of(),button)
+        calc_key(mut fb,key,button,t,c)
+    }
+}
+
+fn run_panel() -> u8 needs { PanelIO } {
+    let role=PanelIO.connect()
+    if role<1 || role>APPS.to_i32() { return 1 }
+    let id=role.to_u8()
+    let size=PanelIO.size()
+    let app=PanelState { id:id,page:if id==PANEL_TASKS { 1u32 } else { 0u32 } }
+    if id==PANEL_TRACKER { read_place(mut app,b"/usr",0) }
+    if is_document(app.id) {
+        let n=PanelIO.note(0,mut app.input.buf,GB_CAP)
+        if n<0 || n>4096 { app.locked=true } else { app.input.gap_start=n.to_u64(); app.count=n.to_u64(); app.data=app.input.buf }
+    }
+    if id>=PANEL_TODO { extra_start(mut app) }
+    else if id>=PANEL_EXPANDER { accessory_start(mut app) }
+    else if id>PANEL_CALC && !is_document(app.id) { utility_refresh(mut app,b"refresh") }
+    if id==PANEL_TERM { run_tool(mut app,b"uname") }
+    let t=desk_theme(PanelIO.look()==1)
+    let fb=fb_new((size%65536).to_u32(),(size/65536).to_u32(),t.panel)
+    let c=fb_bounds(fb)
+    let image=std.bytes.Bytes.new()
+    if id==PANEL_VIEWER || id==PANEL_MEDIA {
+        let row: [u8;960]=[0u8;960]
+        for _: u64 in 0..180 { image.push_bytes(row[..]) }
+    }
+    let data: [u8;96]=[0u8;96]
+    loop {
+        if id==PANEL_PREFS && app.status>=0 { t=desk_theme(app.data[0]==1) }
+        bind_action(b"",b"",Rect {})
+        fb_fill_rect(mut fb,c,c,t.panel)
+        if id>=PANEL_TODO { paint_extra(mut fb,app,t,c) }
+        else if id==PANEL_TRACKER { paint_tracker(mut fb,app,t,c) }
+        else if id==PANEL_CALC { paint_calc(mut fb,app,t,c) }
+        else if id==PANEL_TERM || is_document(app.id) { paint_document(mut fb,app,t,c) }
+        else if id>=PANEL_EXPANDER { paint_accessory(mut fb,mut app,t,c,mut image) }
+        else { paint_utility(mut fb,app,t,c) }
+        if PanelIO.post(fb.pixels.view_of(),if app.status<0 || app.locked { -1 } else if app.dirty { 1 } else { 0 })!=0 { return 1 }
+        loop {
+            let n=PanelIO.wait(mut data)
+            if n==0 { continue }
+            if n==97 {
+                let dims=PanelIO.size()
+                fb=fb_new((dims%65536).to_u32(),(dims/65536).to_u32(),t.panel)
+                c=fb_bounds(fb)
+                break
+            }
+            if n<0 || n>96 { return 1 }
+            let line=data[..n.to_u64()]
+            if std.bytes.eq(line,b"night") || std.bytes.eq(line,b"day") {
+                t=desk_theme(std.bytes.eq(line,b"night"))
+                break
+            }
+            if std.bytes.eq(line,b"close") && !app.dirty { return 0 }
+            if app.dirty && app.status== -6 && std.bytes.eq(line,b"discard") { return 0 }
+            if id>=PANEL_TODO {
+                if extra_action(mut app,line) { break }
+                continue
+            }
+            if id>=PANEL_EXPANDER {
+                if accessory_action(mut app,line) { break }
+                continue
+            }
+            if id>PANEL_CALC && !is_document(app.id) {
+                if utility_action(mut app,line,c.y2) { break }
+                continue
+            }
+            if panel_action(mut app,line,c.y2) { break }
+        }
+    }
+    1
+}

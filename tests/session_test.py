@@ -1,11 +1,16 @@
 """Run as a non-root user on the Pi. No display or USB device is opened."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import os, queue, signal, subprocess, sys, threading, time
+import os, queue, select, signal, subprocess, sys, threading, time
 
 binary = Path(sys.argv[1]).resolve()
 if os.getuid() == 0:
     raise SystemExit("Run as the desktop user")
+
+service_fds=[]
+def filters(rows):
+    return next((int(row.split()[1]) for row in rows if row.startswith("Seccomp_filters:")),None)
+inherited=filters(Path("/proc/self/status").read_text().splitlines())
 
 def service(pid):
     for f in Path("/proc").glob("[0-9]*/status"):
@@ -15,6 +20,8 @@ def service(pid):
             continue
         if f"PPid:\t{pid}" in rows and "Name:\trbd-service" in rows:
             assert "NoNewPrivs:\t1" in rows and "Seccomp:\t2" in rows
+            if inherited is not None: assert filters(rows)>inherited
+            service_fds.append(os.pidfd_open(int(f.parent.name)))
             return
     raise AssertionError(("No filtered service",pid))
 
@@ -61,7 +68,7 @@ with TemporaryDirectory() as tmp:
     notes = Path(tmp)/"notes"
     notes.mkdir(mode=0o700)
     proc = subprocess.Popen([binary,"--headless"], cwd=tmp, stdin=subprocess.PIPE,
-                            stdout=subprocess.PIPE, text=True)
+                            stdout=subprocess.PIPE, stderr=(errors:=open(Path(tmp)/"stderr","w+")), text=True)
     lines = queue.Queue()
     def pump():
         for row in proc.stdout:
@@ -77,9 +84,11 @@ with TemporaryDirectory() as tmp:
         for pid in children.values():
             status = Path(f"/proc/{pid}/status").read_text().splitlines()
             assert "NoNewPrivs:\t1" in status and "Seccomp:\t2" in status
+            if inherited is not None: assert filters(status)>inherited
             assert f"PPid:\t{proc.pid}" in status
         service(children[1])
         service(children[2])
+        service(children[3])
         buttons=tray()
         assert buttons["notifications"][2]=="No alerts"
         send("tray")
@@ -137,6 +146,11 @@ with TemporaryDirectory() as tmp:
         assert "select 2" in tree(1,"1.9")
         print("Four processes, kernel filters, named selection, paging, case-insensitive search and stale refusal OK")
 
+        send("go /tmp")
+        expect("frame 1 10")
+        assert "Location (attention)" in tree(1,"1.10")
+        send("go /usr")
+        expect("frame 1 11")
         send("open StyledEdit")
         send("text Preserve me")
         expect("frame 2 3")
@@ -268,6 +282,21 @@ with TemporaryDirectory() as tmp:
         assert "Note" in tree(2,"6.2")
         send("workspace 2")
         assert "Expression" in tree(4,"4.12")
+        for epoch,cmd in enumerate(("key esc","text 1/0","key enter"),13):
+            send(cmd)
+            expect(f"frame 4 {epoch}")
+        assert "Expression (attention)" in tree(4,"4.15")
+        # Hold the renderer across two requests. Only one replacement may be pending.
+        os.kill(children[4],signal.SIGSTOP)
+        try:
+            send("resize -16 -8")
+            send("resize 12 8")
+            send("tree")
+            expect("refused")
+        finally:
+            os.kill(children[4],signal.SIGCONT)
+        expect("frame 4 16")
+        assert "Expression (attention)" in tree(4,"4.16")
         send("workspace 1")
         send("text unsaved")
         expect("frame 2 3")
@@ -354,7 +383,18 @@ with TemporaryDirectory() as tmp:
                 expect(f"frame {i} 3")
                 send("save")
                 expect(f"frame {i} 4")
-                assert (notes/(name+".txt")).read_text()==name
+                file=notes/(name+".txt")
+                assert file.read_text()==name and file.stat().st_mode & 0o777==0o600
+                file.write_text("external")
+                send("text !")
+                expect(f"frame {i} 5")
+                send("save")
+                expect(f"frame {i} 6")
+                assert "Content (attention)" in tree(i,f"{grant}.6") and file.read_text()=="external"
+                send(f"click {grant}.6 Recover")
+                expect(f"frame {i} 7")
+                saved=notes/("Recovered-"+name+".txt")
+                assert saved.read_text()==name+"!" and saved.stat().st_mode & 0o777==0o600
             else:
                 action={11:"Night",12:"Swap Y and Z"}.get(i,"Next" if "Next" in a else "Refresh")
                 assert action in a
@@ -377,13 +417,23 @@ with TemporaryDirectory() as tmp:
         archive.write_bytes(buf.getvalue()[:2048])
         archive.chmod(0o600)
         send("open Expander")
+        expander=int(expect("launch 18 pid ").split()[-1])
         expect("frame 18 2")
+        service(expander)
         send("expand")
         expect("frame 18 3")
         assert (notes/"Expanded.txt").read_bytes()==content
         send("expand")
         expect("frame 18 4")
         assert "Content (attention)" in tree(18,"20.4")
+        for epoch,(name,kind) in enumerate((("../outside",tarfile.REGTYPE),("link",tarfile.SYMTYPE)),5):
+            item=tarfile.TarInfo(name)
+            item.type=kind
+            archive.write_bytes(item.tobuf(format=tarfile.USTAR_FORMAT)+bytes(1024))
+            send("refresh")
+            expect(f"frame 18 {epoch}")
+            assert "Content (attention)" in tree(18,f"20.{epoch}")
+        assert (notes/"Expanded.txt").read_bytes()==content
         send("open Screenshot")
         expect("frame 20 2")
         send("capture")
@@ -395,10 +445,20 @@ with TemporaryDirectory() as tmp:
         expect("frame 20 4")
         assert "Content (attention)" in tree(20,"21.4") and (notes/"Capture.ppm").read_bytes()==capture
         send("open Viewer")
+        viewer=int(expect("launch 19 pid ").split()[-1])
         expect("frame 19 2")
+        service(viewer)
         assert "Content" in tree(19,"22.2")
         send("zoom")
         expect("frame 19 3")
+        (notes/"Capture.ppm").write_bytes(capture[:-1])
+        send("refresh")
+        expect("frame 19 4")
+        assert "Content (attention)" in tree(19,"22.4")
+        (notes/"Capture.ppm").write_bytes(capture)
+        send("refresh")
+        expect("frame 19 5")
+        assert "Content" in tree(19,"22.5")
         send("open AgentScreens")
         expect("frame 22 2")
         for epoch,button in enumerate(["7","+","5","=","Switch","C"],2):
@@ -409,6 +469,10 @@ with TemporaryDirectory() as tmp:
         send("open Media")
         media=int(expect("launch 21 pid ").split()[-1])
         expect("frame 21 2")
+        service(media)
+        for path,body in ((notes/"Clip.wav",b"invalid"),(notes/"Clip.rgb",bytes(320*180*3))):
+            path.write_bytes(body)
+            path.chmod(0o600)
         send("play")
         expect("frame 21 3")
         assert "Content (attention)" in tree(21,"24.3")
@@ -477,10 +541,19 @@ with TemporaryDirectory() as tmp:
                 a=tree(24,f"{grant}.4")
                 assert "row 1" in a and "row 0" not in a
             print(name,"OK")
+        assert len(service_fds)==20,len(service_fds)
+        for path in notes.iterdir():
+            assert path.stat().st_mode & 0o777==0o600,path
         send("return")
         assert proc.wait(timeout=3)==0
+        for fd in service_fds:
+            assert select.select([fd],[],[],1)[0],"service survived desktop exit"
+        errors.seek(0)
+        assert not (err:=errors.read()),err
         print("PTY commands, unknown command refusal, palette, line limit and quiet output OK")
     finally:
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+        for fd in service_fds: os.close(fd)
+        errors.close()

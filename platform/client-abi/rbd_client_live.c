@@ -65,7 +65,7 @@ int main(void) {
         // Wait for explicit release fence + semantic CLICK by widget name ("Save")!
         if (rbd_win_wait_release(&w, 2000) != 0) _exit(16);
         RbdWireHdr hdr;
-        if (rbd_recv_hdr(sv[1], &hdr) != 0 || hdr.op != RBD_OP_CLICK || hdr.len != 32) _exit(13);
+        if (rbd_recv_hdr(sv[1], &hdr) != 0 || hdr.op != RBD_OP_CLICK || hdr.epoch!=w.epoch || hdr.len != 32) _exit(13);
         char cname[32] = {0};
         if (rbd_recv_all(sv[1], cname, 32) != 0 || strcmp(cname, "Save") != 0) _exit(14);
         memset(rbd_win_back_pixels(&w), 0xaa, w.size); // paints slot 1 (slot 0 untouched!)
@@ -97,7 +97,7 @@ int main(void) {
 
     // Release explicit fence + dispatch semantic click by name ("Save") — zero pointer guessing!
     if (rbd_server_release(fds[2], chdr.epoch) != 0) return 14;
-    if (rbd_send_click(sv[0], ahdr.win_id, nodes[1].name) != 0) return 10;
+    if (rbd_send_click(sv[0], ahdr.win_id, chdr.epoch, nodes[1].name) != 0) return 10;
     if (rbd_recv_hdr(sv[0], &chdr) != 0 || chdr.op != RBD_OP_COMMIT || chdr.epoch != 3 || chdr.len != 1) return 11;
     // Slot 1 updated AND slot 0 stayed completely untouched (tear-free double buffering!)
     if (smap[1][0] != 0xaa || smap[0][0] != 0x11) return 12;

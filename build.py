@@ -83,7 +83,7 @@ def blood(folder: Path, *args: str):
 def fingerprint() -> str:
     digest = hashlib.sha256()
     for pat in ("src/*.blood", "platform/fonts/*", "platform/icons/*", "proofs/*.lean", "proofs/*.tla", "tests/*.py", "tests/*.blood", "tests/*.c",
-                "tests/golden/*.png", "platform/*.sh", "platform/*.py", "platform/*.m", "platform/*.[ch]",
+                "tests/golden/*.png", "platform/*.sh", "platform/*.Dockerfile", "platform/*.py", "platform/*.m", "platform/*.[ch]",
                 "platform/client-abi/*.[ch]", "platform/toolkits/*", "build.py", "verify*.sh"):
         for f in sorted(ROOT.glob(pat)):
             digest.update(str(f.relative_to(ROOT)).encode())
@@ -160,6 +160,7 @@ def verify():
             ("rbd-desk suite checks", "desk_test.py", [str(stage / "rbd-desk")]),
             ("window state transitions", "wm_and_repl_fuzz.py", [str(stage / "rbd-desk")]),
             ("schedule recovery", "schedule_test.py", [str(stage)]),
+            ("platform checks", "platform_test.py", []),
             ("negative controls", "negative.py", []),
         ]:
             print(f"Running {label}...", flush=True)

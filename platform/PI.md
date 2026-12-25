@@ -4,13 +4,15 @@ Use the data USB port and an already authorized Bootstrapo management channel. T
 
 ## Build
 
-Start with the verified compiler and reference binaries from `sh verify.sh`. On the build host select the same pinned Blood and standard store. Provide Apple Clang with an AArch64 backend and a running Linux build container with `gcc-aarch64-linux-gnu`, `libc6-dev-arm64-cross` and `qemu-user`.
+Start with the verified compiler and reference binaries from `sh verify.sh`. On the build host select the same pinned Blood and standard store. Provide Apple Clang with an AArch64 backend and Docker with a Linux x86-64 builder. Review the [builder recipe](arm64.Dockerfile) and retain the approved image ID. Reuse that ID for repeat links. Rebuilding can change transitive packages.
 
 ```sh
 compiler="$HOME/Library/Caches/rboxb/blood-3118b9b4f3b4dc653c4e80c7a56d32129265ff2d"
 export PATH="$compiler:$PATH" BLOOD_STD_STORE="$compiler/std-store"
 export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
-export RBD_BUILD_CONTAINER=your_build_container
+mkdir -p bin
+docker build --iidfile bin/arm64-builder.id - < platform/arm64.Dockerfile
+export RBD_BUILD_IMAGE="$(cat bin/arm64-builder.id)"
 python3 -B platform/arm64.py bin/arm64
 ```
 
@@ -45,7 +47,7 @@ The [ALSA PCM](https://www.alsa-project.org/alsa-doc/alsa-lib/pcm.html) check wr
 
 The [Blood session](../src/session.blood) uses [Noto and Olo artwork](gallery/README.md) and shared [controls](../src/native.blood) with its own [landscape, shortcuts and Deskbar](../src/desktop.blood). The 27 launchable clients use [RBD2](client-abi/rbd_scene.c) over private packet sockets. The new ARM64 binary is separate from the nine portable targets. The Pi supplies libdrm, ALSA and libc. No X server, Wayland server or network listener is required.
 
-Use the build environment above. In the disposable cross-build container, install the libdrm headers, expose `xf86drm.h` and `xf86drmMode.h` in `/tmp/pi`, keep `drm.h` and companions in `/usr/include/libdrm` and provide the target's trusted ARM64 `libdrm.so.2` as `/tmp/libdrm.so`. Provide the ALSA headers under /tmp/pi/alsa and the target libasound.so.2 as /tmp/libasound.so. Supply the matching libm.so, libc.so.6 and dynamic loader in /tmp when the cross-compiler sysroot differs. The build checks the emitted LLVM parameter lists against the declared C ABI, then cross-links for the A53.
+Use the build environment above. Each link and ELF inspection runs as an unprivileged user with no network, a read-only image and private temporary files. The toolchain, target headers and libraries come from that image. The build checks Blood's LLVM declarations against [the C prototypes](session.h) and generates the Blood panel names and IDs from [the shared registry](apps.h). Both builders check for ARM64 PIE, RELRO, immediate binding, a non-executable stack and permitted libraries. They reject embedded library search paths and text relocations.
 
 ```sh
 mkdir -p bin/arm64
@@ -53,7 +55,7 @@ python3 -B platform/session.py bin/arm64/rbd-session
 python3 -B platform/diagnostics.py bin/arm64/rboxb
 ```
 
-The second command expects [rboxb at b5d6656d](https://github.com/atlury/rboxb/tree/b5d6656d86c23dec9ac5ae29384a5295c96a6a7b) in the adjacent directory and qemu-aarch64 in the cross-build container. It probes the target ABI, checks the 400-byte ARM64 utmp layout and reads running time from CLOCK_BOOTTIME for uptime. The port reuses rboxb sources with build-time adaptations in [diagnostics.py](diagnostics.py).
+The diagnostics build requires clean sources from [rboxb at f1a7361f](https://github.com/atlury/rboxb/tree/f1a7361feab41e619c140c25a78857d32b36c346) in the adjacent directory and qemu-aarch64 in the cross-build container. It probes the target ABI, checks the 400-byte ARM64 utmp layout and reads running time from CLOCK_BOOTTIME for uptime. The port reuses rboxb sources with build-time adaptations in [diagnostics.py](diagnostics.py).
 
 For the non-display test, copy the executable, its complete sibling rboxb/ directory and the [session test](../tests/session_test.py) to an empty, trusted directory on the board. Keep rboxb/ and the five executables root-owned and unwritable by group and others. The Tracker navigation test expects multiple pages in /usr/bin and a single visible match for WHOAMI. The test uses a private temporary note. From that directory run the following as the local operator.
 
@@ -74,15 +76,15 @@ setsid sh ./trial view </dev/null >session.log 2>&1 &
 
 A board with an unset clock can use an optional UTC estimate for display. Pass the **host's** current integer Unix time in the trial environment as `RBD_USB_UTC` just before launch. The launcher accepts it only when system time is earlier than 2020, then uses boot-relative elapsed time. Calendar and Clock label this estimate. It has transfer delay and clock drift. The Pi system clock, deadlines, file times and Terminal's `date` remain independent. The Deskbar clock wakes for minute changes only while visible.
 
-Use `short` instead of `view` for an 18-second trial. View mode stays active until explicit return, lost USB carrier, a session failure or reboot. The normal exit handler requests the previous service. If the launcher itself is killed, first stop the trial and use `/sbin/rust-init start mayonnaise-desktop` from the authorized recovery console. On reboot the original enabled service remains selected.
+Use `short` instead of `view` for an 18-second trial. View mode stays active until explicit return, lost USB carrier, a session failure or reboot. The launcher refuses a second mount at the document store. It forwards termination to the trial and retries unmounting and restarting the previous service. Check its exit status and the mount table if recovery fails. If the launcher itself is killed, first stop the trial and use `/sbin/rust-init start mayonnaise-desktop` from the authorized recovery console. On reboot the original enabled service remains selected.
 
 ### Document storage
 
 The trial uses a private notes directory below /var/lib/rboxb-desktop. On this Pi the root filesystem had 240 MiB free but zero blocks available to ordinary users. The trial uses an 8 MiB preallocated file named documents.img, owned by root with mode 0600. The launcher mounts it as ext2 at store with nosuid, nodev and noexec, then unmounts it on return. The image persists. There is no boot-time mount or change to root filesystem reservations. The launcher never creates or formats an image.
 
-Note.txt, Notes.txt and People.txt hold up to 4096 printable ASCII or LF bytes each. A service reads private, singly linked regular files, compares the saved baseline under a directory lock, writes a fresh 0600 file and syncs the file and directory. Changed content triggers a conflict. StyledEdit can publish one exclusive Recovered.txt. A failed directory sync is reported separately. The advisory lock coordinates cooperating writers only. Keep backups. USB loss can discard unsaved edits.
+Note.txt, Notes.txt and People.txt hold up to 4096 printable ASCII or LF bytes each. A service reads private, singly linked regular files, compares the saved baseline under a directory lock, writes a fresh 0600 file and syncs the file and directory. Changed content triggers a conflict. Each editor can save a separate recovery copy without overwriting an earlier one. The names are Recovered.txt, Recovered-Notes.txt and Recovered-People.txt. Use Discard and then confirm to abandon a dirty edit. A failed directory sync is reported separately. The advisory lock coordinates cooperating writers only. Keep backups. USB loss can discard unsaved edits.
 
-Expander expects Inbox.tar with one regular POSIX ustar member, two zero end blocks and a total size of at most 4096 bytes. It writes Expanded.txt exclusively, ignoring member paths and permissions. Screenshot uses Enter while focused and saves a masked 320 × 180 P6 preview as Capture.ppm. Viewer reads that exact format. Neither operation replaces an existing output. Move completed outputs elsewhere before reusing their names.
+Expander expects Inbox.tar with one regular POSIX ustar member, two zero end blocks and a total size of at most 4096 bytes. The name must be a single printable component without a leading dot, slash or backslash. Only printable ASCII and LF are accepted in the payload. The service rechecks the archive and payload under the directory lock before creating Expanded.txt exclusively with mode 0600. Screenshot uses Enter while focused and saves a masked 320 × 180 P6 preview as Capture.ppm. Viewer reads that exact format. Neither operation replaces an existing output. Move completed outputs elsewhere before reusing their names.
 
 Media accepts private Clip.wav and Clip.rgb files. Use a canonical 44-byte PCM header with 48 kHz, stereo, signed 16-bit little-endian samples, a whole number of 100 ms intervals and a maximum duration of 30 seconds. Each interval requires one tightly packed 320 × 180 RGB24 frame. Both files must fit the volume. Only Play opens the PCM. Closing Media stops playback. Minimizing leaves audio active.
 
@@ -138,16 +140,16 @@ For a line like `window 4 4.2`, send `click 4.2 7` to activate the named button.
 | `pointer X Y`, `down`, `up`, `cancel` | Absolute pointer and button commands. Drag a tab or border and release to apply. A tab click rolls up. The left and right tab squares close and maximize |
 | `key X`, `key space`, `key backspace`, `key enter`, `key esc`, `text TEXT` | Send input to the active app |
 | `go /usr`, `refresh`, `key up`, `key down` | Tracker filters six preset places case-insensitively. Select a row with `select 2`, turn pages with `previous` and `next`, clear with Esc |
-| `key left`, `key right`, `save` | Move the edit cursor and save. Home, End, Up and Down move between line positions. `undo` alternates undo and redo for the last edit. StyledEdit also accepts `recover` |
-| `run uname`, `run date`, `run uptime`, `run id`, `run whoami` | Run one approved ARM64 rboxb executable on a PTY. Up recalls the command. The 4 KiB transcript resets on overflow. No shell expansion |
+| `key left`, `key right`, `save` | Move the edit cursor and save. Home, End, Up and Down move between line positions. `undo` alternates undo and redo for the last edit. All three editors accept `recover` |
+| `run uname`, `run date`, `run uptime`, `run id`, `run whoami` | Run one approved ARM64 rboxb executable on a PTY. Up recalls the command. The 4 KiB transcript drops prior exchanges when needed and marks oversized output as truncated. No shell expansion |
 | `close` | Ask the app to exit. StyledEdit refuses with unsaved changes |
 | `stop` | Force the active client to exit. Unsaved edits will be lost |
 | `return` | Exit the whole USB session, losing unsaved edits and restoring the previous service |
 
-Tracker requests at most 64 eligible entries per batch. It skips dotfiles and flags omitted names outside the printable ASCII range or longer than 61 bytes. It sorts within a batch. The plus sign indicates more entries. A new request rescans the directory, so concurrent changes can repeat or skip rows. Tracker offers read-only selection.
+Tracker requests at most 64 eligible entries per batch. It skips dotfiles and flags omitted names outside the printable ASCII range or longer than 61 bytes. Tracker sorts the entire filtered result by name before slicing pages. It refuses requests with more than 65,536 eligible rows. The plus sign indicates more entries. A new request rescans the directory, so concurrent changes can repeat or skip rows. Tracker offers read-only selection.
 
 Use open followed by any name from Deskbar. See [the application inventory](../PORT.md#application-inventory). Local keyboard shortcuts include F1, F2 to fold, F3 for the tray, Alt+Tab, Alt+F4, Alt+Left or Right for snap, Alt+Up for maximize, Alt+Down for minimize and Ctrl+S for save. Ctrl+Z toggles the last edit. The evdev reader watches event0 through event15 for keyboards and relative mice. Touch input and independent seats are outside this test.
 
-The input reader and display loop are separate. Queue overflow ends the session. The display owner keeps the last completed client image, enforces a five-second startup deadline and waits at most two seconds for a flip event. A stalled app after startup remains visible until recovery or explicit stop. The two-page scanout path updates both generations of damage. Changes while a flip is pending coalesce into a full refresh.
+The input reader and display loop are separate. A full input mailbox applies backpressure to the reader. It never waits directly for a client to finish drawing. The display owner keeps the last completed client image, enforces a five-second startup deadline and waits at most two seconds for a flip event. A stalled app after startup remains visible until recovery or explicit stop. The two-page scanout path updates both generations of damage. Changes while a flip is pending coalesce into a full refresh.
 
-Renderers have a 32-descriptor limit, a 96 MiB address-space limit and an ARM64 seccomp allowlist. A renderer cannot open paths or execute programs. A private service per applicable role handles fixed file, telemetry, diagnostic or playback requests. Sixteen of eighteen support services have role-specific syscall filters. The Terminal and Media services and the display owner have broader authority. They share the same Linux identity and supplementary groups. The current kernel lacks Landlock. These measures reduce renderer authority. Hostile workloads, service compromise, same-UID interference and denial of service remain outside the assurance evidence. Use the trial for trusted local applications only.
+Renderers have a 32-descriptor limit, a 96 MiB address-space limit and an ARM64 seccomp allowlist. A renderer cannot open paths or execute programs. A private service per applicable role handles fixed file, telemetry, diagnostic or playback requests. All 20 support roles have [syscall filters](policy.h) and the same resource ceilings. Terminal pins five program descriptors before filtering. Its PTY and loader require extra operations. Media uses separate syscall filters for the file reader and the ALSA thread in one address space. The display owner has broader authority. Syscall filters do not confine filesystem paths. They share the same Linux identity and supplementary groups. The current kernel lacks Landlock. These measures reduce renderer authority. Hostile workloads, service compromise, same-UID interference and denial of service remain outside the assurance evidence. Use the trial for trusted local applications only.

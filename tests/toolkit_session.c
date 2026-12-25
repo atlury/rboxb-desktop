@@ -12,6 +12,7 @@ int rbd_copy(unsigned,uint8_t *,size_t,int,int);
 int rbd_stop(unsigned);
 
 int main(void) {
+    alarm(15);
     int stream[2];
     assert(!pipe(stream) && dup2(stream[0],0)==0);
     assert(!setenv("RBD_TEST_TOOLKITS","1",1));

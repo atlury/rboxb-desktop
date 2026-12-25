@@ -25,35 +25,75 @@ if test -p private/control; then unlink private/control; fi
 mkfifo private/control
 home=/var/lib/rboxb-desktop
 volume=
+child=
+stopping=0
+stop_trial() {
+    stopping=1
+    if test -n "$child"; then kill -TERM "$child" 2>/dev/null || :; fi
+}
 restore() {
-    trap - EXIT HUP INT TERM
-    if test -n "$volume"; then umount "$volume" || echo "documents still mounted" >&2; fi
-    "$init" start "$old"
+    trap - EXIT
+    trap '' HUP INT TERM
+    set +e
+    if test -n "$child"; then
+        stop_trial
+        wait "$child" 2>/dev/null
+    fi
+    if test -n "$volume"; then
+        for i in 1 2 3 4 5; do
+            if umount "$volume"; then volume=; break; fi
+            sleep 1
+        done
+        if test -n "$volume"; then echo "documents still mounted at $volume" >&2; fi
+    fi
     for i in $(seq 1 20); do
         if running && test ! -e "/run/rust-init/svc-start/$old"; then
             echo "original desktop restored"
-            return
+            test -z "$volume" || exit 1
+            return 0
         fi
+        if test ! -e "/run/rust-init/svc-start/$old"; then "$init" start "$old"; fi
         sleep 1
     done
     echo "restore pending" >&2
-    "$init" start "$old"
+    exit 1
 }
 trap restore EXIT
-trap 'exit 1' HUP INT TERM
+trap stop_trial HUP INT TERM
 if test -f "$home/documents.img"; then
     test "$(stat -c '%u:%a' "$home")" = 0:755
     test "$(stat -c '%u:%a:%s' "$home/documents.img")" = 0:600:8388608
     test "$(stat -c '%u:%a' "$home/store")" = 0:755
+    if grep -Fq " $home/store " /proc/self/mountinfo; then
+        echo "refusing to stack a document mount" >&2
+        exit 1
+    else
+        test "$?" = 1 || exit 1
+    fi
     mount -t ext2 -o loop,nosuid,nodev,noexec "$home/documents.img" "$home/store"
     volume=$home/store
     home=$volume
 fi
+test "$stopping" = 0 || exit 1
 "$init" stop "$old"
 for i in $(seq 1 15); do
+    test "$stopping" = 0 || exit 1
     if grep -q "^$old[[:space:]]*stopped[*][[:space:]]*-" /run/rust-init/status; then
         run() {
-            if test "$duration" -gt 0; then timeout -k 2 "$duration" "$@"; else "$@"; fi
+            if test "$duration" -gt 0; then set -- timeout -k 2 "$duration" "$@"; fi
+            exec 8<&0
+            "$@" <&8 8<&- &
+            child=$!
+            exec 8<&-
+            if test "$stopping" = 1; then stop_trial; fi
+            rc=0
+            wait "$child" || rc=$?
+            if test "$stopping" = 1; then
+                wait "$child" 2>/dev/null || :
+                rc=1
+            fi
+            child=
+            return "$rc"
         }
         run setpriv --nnp /usr/bin/python3 -IS -c '
 import os, pwd, grp, stat, sys, time

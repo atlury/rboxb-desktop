@@ -11,7 +11,7 @@ fn redacted(frame: [u8],w: i32,h: i32,m: WmManager) -> std.bytes.Bytes {
             let hide=false
             for j: u64 in 0..m.count {
                 let v=m.wins[j]
-                if wm_is_visible(v) && !v.rolled && sx>=v.x && sx<v.x+v.w && sy>=v.y+TAB_H && sy<v.y+v.h {
+                if on_desk(m,v) && !v.rolled && sx>=v.x && sx<v.x+v.w && sy>=v.y+TAB_H && sy<v.y+v.h {
                     hide=true
                     break
                 }
@@ -41,6 +41,7 @@ fn unpack_size(data: [u8]) -> i32 {
     let ok=false
     let expected=parse_octal_u64_checked(data[148..156],mut ok)
     if !ok || expected!=sum { return -1 }
+    for i:u64 in 512..512+e.size { if data[i]!=10 && (data[i]<32 || data[i]>126) { return -1 } }
     for i: u64 in 512+e.size..data.len { if data[i]!=0 { return -1 } }
     e.size.to_i32()
 }
@@ -48,42 +49,42 @@ fn unpack_size(data: [u8]) -> i32 {
 fn accessory_start(mut app: PanelState) needs { PanelIO } {
     app.status=0
     app.scroll=0
-    if app.id==18 {
+    if app.id==PANEL_EXPANDER {
         utility_refresh(mut app,b"refresh")
         if app.status==0 && unpack_size(app.data[..app.count])<0 { app.status=-1 }
     }
-    if app.id==22 {
+    if app.id==PANEL_AGENTS {
         app.agent=server_new()
         for i: u64 in 1..4 { let _=screen_start(mut app.agent,i,0) }
     }
 }
 
 fn accessory_action(mut app: PanelState,line: [u8]) -> bool needs { PanelIO } {
-    if app.id==21 && app.status==1 && std.bytes.eq(line,b"refresh") { return true }
+    if app.id==PANEL_MEDIA && app.status==1 && std.bytes.eq(line,b"refresh") { return true }
     if std.bytes.eq(line,b"refresh") { accessory_start(mut app); return true }
-    if app.id==18 && std.bytes.eq(line,b"expand") {
+    if app.id==PANEL_EXPANDER && std.bytes.eq(line,b"expand") {
         let n=unpack_size(app.data[..app.count])
         if n<0 { app.status=-1; return true }
         let rc=PanelIO.extract(app.data[512..512+n.to_u64()])
         app.status=if rc==0 { 1 } else { rc }
-    } else if app.id==19 {
+    } else if app.id==PANEL_VIEWER {
         if std.bytes.eq(line,b"zoom") { app.scroll=(app.scroll+1)%3; app.pan_x=0; app.pan_y=0 }
         else if std.bytes.eq(line,b"key left") && app.pan_x>0 { app.pan_x-=20 }
         else if std.bytes.eq(line,b"key up") && app.pan_y>0 { app.pan_y-=20 }
         else if std.bytes.eq(line,b"key right") && app.pan_x<300 { app.pan_x+=20 }
         else if std.bytes.eq(line,b"key down") && app.pan_y<160 { app.pan_y+=20 }
         else { return false }
-    } else if app.id==21 {
+    } else if app.id==PANEL_MEDIA {
         if std.bytes.eq(line,b"play") {
             if app.status==1 { return false }
             app.status=if PanelIO.fetch(line,mut app.data)==0 { 1 } else { -1 }
         } else if !std.bytes.eq(line,b"tick") { return false }
-    } else if app.id==20 {
+    } else if app.id==PANEL_SCREENSHOT {
         if std.bytes.eq(line,b"saved") { app.status=1 }
         else if std.bytes.eq(line,b"failed") { app.status=-1 }
         else if std.bytes.eq(line,b"unsynced") { app.status=-2 }
         else { return false }
-    } else if app.id==22 {
+    } else if app.id==PANEL_AGENTS {
         if std.bytes.eq(line,b"next") { app.scroll=(app.scroll+1)%3; return true }
         let keys=b"789/456*123-0C=+"
         if line.len!=5 || !std.bytes.eq(line[..4],b"key ") { return false }
@@ -116,18 +117,18 @@ fn blit_preview(mut fb: Framebuffer,src: [u8],app: PanelState,c: Rect) {
 
 fn paint_accessory(mut fb: Framebuffer,mut app: PanelState,t: UiTheme,c: Rect,mut image: std.bytes.Bytes) needs { PanelIO } {
     let x=14i32
-    let action: [u8]=if app.id==18 { b"Extract"[..] } else if app.id==19 { b"Zoom"[..] }
-        else if app.id==21 { b"Play"[..] } else if app.id==22 { b"Switch"[..] } else { b"x"[..0] }
+    let action: [u8]=if app.id==PANEL_EXPANDER { b"Extract"[..] } else if app.id==PANEL_VIEWER { b"Zoom"[..] }
+        else if app.id==PANEL_MEDIA { b"Play"[..] } else if app.id==PANEL_AGENTS { b"Switch"[..] } else { b"x"[..0] }
     ui_menubar_items(mut fb,rect_new(0,0,c.x2,28),b"Reset",b"Close",action,b"",b"",t,c)
     bind_menu(mut x,b"Reset",b"refresh")
     bind_menu(mut x,b"Close",b"close")
-    if app.id==18 { bind_menu(mut x,action,b"expand") }
-    if app.id==19 { bind_menu(mut x,action,b"zoom") }
-    if app.id==21 { bind_menu(mut x,action,b"play") }
-    if app.id==22 { bind_menu(mut x,action,b"next") }
-    if app.id==18 || app.id==20 {
+    if app.id==PANEL_EXPANDER { bind_menu(mut x,action,b"expand") }
+    if app.id==PANEL_VIEWER { bind_menu(mut x,action,b"zoom") }
+    if app.id==PANEL_MEDIA { bind_menu(mut x,action,b"play") }
+    if app.id==PANEL_AGENTS { bind_menu(mut x,action,b"next") }
+    if app.id==PANEL_EXPANDER || app.id==PANEL_SCREENSHOT {
         let msg: [u8]=if app.status==-2 { b"File published. Directory sync failed."[..] }
-            else if app.id==18 {
+            else if app.id==PANEL_EXPANDER {
                 if app.status==1 { b"Saved Expanded.txt"[..] }
                 else if app.status<0 { b"Check Inbox.tar and destination availability"[..] }
                 else { b"Inbox.tar    One verified regular file"[..] }
@@ -136,7 +137,7 @@ fn paint_accessory(mut fb: Framebuffer,mut app: PanelState,t: UiTheme,c: Rect,mu
             else { b"Press Enter to save a redacted desktop preview"[..] }
         aa_draw_text(mut fb,20,56,msg,16,true,t.ink,c)
         aa_draw_text(mut fb,20,96,b"Private storage    /    No overwrite",14,false,t.muted,c)
-    } else if app.id==21 {
+    } else if app.id==PANEL_MEDIA {
         if app.status==1 || app.status==2 {
             let rgb=image.slice_mut(0,172800)
             let pos=PanelIO.frame(mut rgb)
@@ -151,13 +152,13 @@ fn paint_accessory(mut fb: Framebuffer,mut app: PanelState,t: UiTheme,c: Rect,mu
             aa_draw_text(mut fb,20,56,if app.status<0 { b"Playback unavailable"[..] } else { b"Clip.wav   +   Clip.rgb"[..] },16,true,t.ink,c)
             aa_draw_text(mut fb,20,94,b"48 kHz stereo   /   320 x 180   /   10 fps",14,false,t.muted,c)
         }
-    } else if app.id==19 {
+    } else if app.id==PANEL_VIEWER {
         let rgb=image.slice_mut(0,172800)
         if PanelIO.frame(mut rgb)!=0 { app.status=-1 }
         else { app.status=0 }
         if app.status<0 { aa_draw_text(mut fb,20,56,b"Capture.ppm unavailable",16,true,t.ink,c) }
         else { blit_preview(mut fb,image.view_of(),app,c) }
-    } else if app.id==22 {
+    } else if app.id==PANEL_AGENTS {
         let screen=1+app.scroll
         let info=std.bytes.Bytes.new()
         info.push_str("Private screen ")
@@ -177,7 +178,7 @@ fn paint_accessory(mut fb: Framebuffer,mut app: PanelState,t: UiTheme,c: Rect,mu
         }
     }
     let state=std.bytes.Bytes.new()
-    if app.id==21 && app.status>0 {
+    if app.id==PANEL_MEDIA && app.status>0 {
         if app.status==2 { state.push_str("Finished    ") }
         state.push_str("Frame ")
         state.push_u64(app.count+1)

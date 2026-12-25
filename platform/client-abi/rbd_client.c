@@ -7,6 +7,7 @@
 #include <string.h>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -72,6 +73,9 @@ static int create(RbdClientWin *w, int sock, uint32_t win_id, uint32_t width, ui
     if (offer) {
         if (!socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_NONBLOCK|SOCK_CLOEXEC,0,channel))
             fds[2]=channel[1];
+        if (fds[2]>=0 && (shutdown(channel[0],SHUT_RD) || shutdown(channel[1],SHUT_WR))) {
+            close(channel[0]); close(channel[1]); fds[2]=-1;
+        }
     } else fds[2] = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     if (fds[2] < 0) {
         munmap(maps[0], sz); close(fds[0]);
@@ -123,6 +127,14 @@ int rbd_accept(RbdClientWin *w, int sock, uint32_t width, uint32_t height) {
     *w=(RbdClientWin){.sock=sock,.win_id=h.win_id,.width=width,.height=height,.epoch=h.epoch,
         .memfd={fds[0],fds[1]},.release_evfd=fds[2],.size=h.len};
     if (h.len!=width*height*4 || !h.win_id || h.epoch!=1) goto fail;
+    struct stat st[2];
+    int required=F_SEAL_SHRINK|F_SEAL_GROW|F_SEAL_SEAL;
+    for (int i=0;i<2;i++) {
+        int seals=fcntl(fds[i],F_GET_SEALS);
+        if (seals<0 || (seals&required)!=required || fstat(fds[i],&st[i]) ||
+            !S_ISREG(st[i].st_mode) || st[i].st_size!=h.len) goto fail;
+    }
+    if (st[0].st_dev==st[1].st_dev && st[0].st_ino==st[1].st_ino) goto fail;
     for (int i=0;i<2;i++) {
         w->pixels[i]=mmap(NULL,h.len,PROT_READ|PROT_WRITE,MAP_SHARED,fds[i],0);
         if (w->pixels[i]==MAP_FAILED) goto fail;
@@ -139,7 +151,7 @@ uint8_t *rbd_win_back_pixels(RbdClientWin *w) {
 }
 
 int rbd_win_publish_tree(RbdClientWin *w, const RbdNode *nodes, uint32_t count) {
-    if (!w || !nodes || count == 0 || count > 64) return -1;
+    if (!w || !nodes || count == 0 || count > PANEL_NODES) return -1;
     RbdWireHdr hdr = { RBD_PROTO_MAGIC, RBD_OP_TREE, w->win_id, w->epoch, count * (uint32_t)sizeof(RbdNode) };
     if (rbd_send_all(w->sock, &hdr, sizeof(hdr)) != 0) return -1;
     return rbd_send_all(w->sock, nodes, hdr.len);
@@ -171,7 +183,7 @@ int rbd_win_wait_release(RbdClientWin *w, int timeout_ms) {
     if (!n) { errno = ETIMEDOUT; return -1; }
     if (!(fds[0].revents & POLLIN)) { errno = EPIPE; return -1; }
     uint64_t val;
-    if (read(w->release_evfd, &val, sizeof(val)) != sizeof(val)) return -1;
+    if (TEMP_FAILURE_RETRY(read(w->release_evfd, &val, sizeof(val))) != sizeof(val)) return -1;
     if (val != release_value(w->epoch)) { errno = EPROTO; return -1; }
     w->pending = 0;
     return 0;
@@ -179,7 +191,7 @@ int rbd_win_wait_release(RbdClientWin *w, int timeout_ms) {
 
 int rbd_offer_release(RbdClientWin *w) {
     uint64_t value=release_value(w->epoch);
-    return send(w->release_evfd,&value,sizeof value,MSG_NOSIGNAL|MSG_DONTWAIT)==sizeof value?0:-1;
+    return TEMP_FAILURE_RETRY(send(w->release_evfd,&value,sizeof value,MSG_NOSIGNAL|MSG_DONTWAIT))==sizeof value?0:-1;
 }
 
 int rbd_server_release(int release_evfd, uint32_t epoch) {
@@ -209,22 +221,27 @@ int rbd_recv_attach_dbl(int sock, RbdWireHdr *hdr, int out_fds[3]) {
     ssize_t r;
     do { r = recvmsg(sock, &msg, MSG_CMSG_CLOEXEC); } while (r < 0 && errno == EINTR);
     if (r < 0) return -1;
-    struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
-    if (!cmsg || cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS) return -1;
-    if (r != sizeof(*hdr) || (msg.msg_flags & (MSG_CTRUNC|MSG_TRUNC)) || hdr->magic != RBD_PROTO_MAGIC
-        || hdr->op != RBD_OP_ATTACH || cmsg->cmsg_len != CMSG_LEN(sizeof(int) * 3)) {
-        size_t count = (cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int);
-        for (size_t i = 0; i < count; ++i) close(((int *)CMSG_DATA(cmsg))[i]);
-        return -1;
+    struct cmsghdr *first=CMSG_FIRSTHDR(&msg);
+    if (r==sizeof *hdr && !(msg.msg_flags&(MSG_CTRUNC|MSG_TRUNC)) &&
+        hdr->magic==RBD_PROTO_MAGIC && hdr->op==RBD_OP_ATTACH && first &&
+        first->cmsg_level==SOL_SOCKET && first->cmsg_type==SCM_RIGHTS &&
+        first->cmsg_len==CMSG_LEN(sizeof(int)*3) && !CMSG_NXTHDR(&msg,first)) {
+        memcpy(out_fds,CMSG_DATA(first),sizeof(int)*3);
+        return 0;
     }
-    memcpy(out_fds, CMSG_DATA(cmsg), sizeof(int) * 3);
-    return 0;
+    for (struct cmsghdr *c=first;c;c=CMSG_NXTHDR(&msg,c)) {
+        if (c->cmsg_len<CMSG_LEN(0) || c->cmsg_len>(size_t)(u.buf+msg.msg_controllen-(char *)c)) break;
+        if (c->cmsg_level==SOL_SOCKET && c->cmsg_type==SCM_RIGHTS)
+            for (size_t i=0;i<(c->cmsg_len-CMSG_LEN(0))/sizeof(int);i++) close(((int *)CMSG_DATA(c))[i]);
+    }
+    return -1;
 }
 
-int rbd_send_click(int sock, uint32_t win_id, const char *widget_name) {
+int rbd_send_click(int sock, uint32_t win_id, uint32_t epoch, const char *widget_name) {
     char name[32] = {0};
-    if (widget_name) strncpy(name, widget_name, sizeof(name) - 1);
-    RbdWireHdr hdr = { RBD_PROTO_MAGIC, RBD_OP_CLICK, win_id, 0, sizeof(name) };
+    if (!epoch || !widget_name || !*widget_name || strlen(widget_name)>=sizeof name) return -1;
+    strcpy(name,widget_name);
+    RbdWireHdr hdr = { RBD_PROTO_MAGIC, RBD_OP_CLICK, win_id, epoch, sizeof(name) };
     if (rbd_send_all(sock, &hdr, sizeof(hdr)) != 0) return -1;
     return rbd_send_all(sock, name, sizeof(name));
 }

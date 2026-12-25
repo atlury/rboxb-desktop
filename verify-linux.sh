@@ -52,6 +52,7 @@ BUILD
     echo "=== Runtime Suites ==="
     python3 -B /work/tests/desk_test.py "$tmp/bin/rbd-desk"
     python3 -B /work/tests/schedule_test.py "$tmp/bin"
+    python3 -B /work/tests/platform_test.py
     python3 -B /work/tests/olo_test.py "$tmp/bin/olo-screen"
     "$tmp/bin/rbd-core"
     "$tmp/bin/rbd-auth"

@@ -65,9 +65,9 @@ fn tray_tree(a: Tray,w: i32) needs { SessionIO } {
 }
 
 fn tray_activate(mut a: Tray,i: u8) -> u8 {
-    if i==1 { return 7 }
+    if i==1 { return PANEL_ACTIVITY }
     if i==2 { a.graphs= !a.graphs }
-    if i==3 { return 9 }
+    if i==3 { return PANEL_POWER }
     if i==4 {
         for j: u8 in 0..APPS {
             let k=(a.previous+j)%APPS
@@ -75,7 +75,7 @@ fn tray_activate(mut a: Tray,i: u8) -> u8 {
         }
     }
     if i==5 { a.dim= !a.dim }
-    if i==6 { return 10 }
+    if i==6 { return PANEL_DOCTOR }
     0
 }
 

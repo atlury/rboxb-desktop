@@ -1,5 +1,6 @@
 // Translate complete evdev reports and the local operator stream into one ordered mailbox.
 #define _GNU_SOURCE
+#include "session.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
@@ -13,7 +14,7 @@
 #include <unistd.h>
 
 enum { LINE=96, DEVICES=16 };
-struct device { int shift,alt,ctrl,skip,dx,dy; };
+struct device { int shift,alt,ctrl,skip,dx,dy,wheel; };
 struct seat { int fd, keyboard, x,y,w,h; };
 static struct seat seat;
 #include <stdatomic.h>
@@ -22,13 +23,19 @@ void rbd_keymap(int swap) { atomic_store(&swap_yz,swap); }
 
 static int emit(const char *cmd) {
     size_t n=strlen(cmd);
-    return send(seat.fd,cmd,n,MSG_DONTWAIT|MSG_NOSIGNAL)==(ssize_t)n?0:-1;
+    // Backpressure is local to the input mailbox, never a client IPC wait.
+    return TEMP_FAILURE_RETRY(send(seat.fd,cmd,n,MSG_NOSIGNAL))==(ssize_t)n?0:-1;
 }
 
 static int key(struct device *d,int code,int value) {
-    if (code==KEY_LEFTSHIFT || code==KEY_RIGHTSHIFT) { d->shift=value; return 0; }
-    if (code==KEY_LEFTALT || code==KEY_RIGHTALT) { d->alt=value; return 0; }
-    if (code==KEY_LEFTCTRL || code==KEY_RIGHTCTRL) { d->ctrl=value; return 0; }
+    int *mod=code==KEY_LEFTSHIFT || code==KEY_RIGHTSHIFT?&d->shift:
+             code==KEY_LEFTALT || code==KEY_RIGHTALT?&d->alt:
+             code==KEY_LEFTCTRL || code==KEY_RIGHTCTRL?&d->ctrl:NULL;
+    if (mod) {
+        int bit=code==KEY_LEFTSHIFT || code==KEY_LEFTALT || code==KEY_LEFTCTRL?1:2;
+        *mod=value?*mod|bit:*mod&~bit;
+        return 0;
+    }
     if (code==BTN_LEFT) return emit(value?"down":"up");
     if (!value) return 0;
     if (d->alt) {
@@ -98,7 +105,12 @@ static int translate(struct device *d,struct input_event e) {
         *d=(struct device){.skip=1};
         return emit("cancel");
     }
-    if (e.type==EV_SYN && e.code==SYN_REPORT) { d->skip=0; return motion(d); }
+    if (e.type==EV_SYN && e.code==SYN_REPORT) {
+        int wheel=d->wheel;
+        d->skip=d->wheel=0;
+        if (motion(d)) return -1;
+        return wheel?emit(wheel>0?"key up":"key down"):0;
+    }
     if (d->skip) return 0;
     if (e.type==EV_KEY) {
         if (e.code==BTN_LEFT && motion(d)) return -1;
@@ -107,7 +119,7 @@ static int translate(struct device *d,struct input_event e) {
     if (e.type==EV_REL && e.value>=-32768 && e.value<=32767) {
         if (e.code==REL_X) d->dx=clamp(d->dx+e.value+32768,65536)-32768;
         if (e.code==REL_Y) d->dy=clamp(d->dy+e.value+32768,65536)-32768;
-        if (e.code==REL_WHEEL && e.value) return emit(e.value>0?"key up":"key down");
+        if (e.code==REL_WHEEL) d->wheel=clamp(d->wheel+e.value+32768,65536)-32768;
     }
     return 0;
 }
@@ -149,7 +161,8 @@ void *rbd_read_input(void *unused) {
     for (;;) {
         if (poll(f,DEVICES+2,-1)<0) { if (errno==EINTR) continue; break; }
         if (f[0].revents) {
-            ssize_t n=read(0,chunk,sizeof chunk);
+            ssize_t n=TEMP_FAILURE_RETRY(read(0,chunk,sizeof chunk));
+            if (n<0 && errno==EAGAIN) continue;
             if (n<=0) break;
             for (ssize_t i=0;i<n;i++) {
                 unsigned char ch=chunk[i];
@@ -172,7 +185,13 @@ void *rbd_read_input(void *unused) {
             }
             for (size_t j=0;j<(size_t)n/sizeof *e;j++) if (translate(state+i,e[j])) goto stop;
         }
-        if (f[1].revents && read(f[1].fd,chunk,sizeof chunk)>0) devices(f+2);
+        if (f[1].revents) {
+            ssize_t n=TEMP_FAILURE_RETRY(read(f[1].fd,chunk,sizeof chunk));
+            if (n>0) devices(f+2);
+            if ((f[1].revents&(POLLERR|POLLHUP|POLLNVAL)) || !n || (n<0 && errno!=EAGAIN)) {
+                close(f[1].fd); f[1].fd=-1;
+            }
+        }
     }
 stop:
     for (int i=1;i<DEVICES+2;i++) if (f[i].fd>=0) close(f[i].fd);

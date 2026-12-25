@@ -8,6 +8,35 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import build
 
 TARGET = "aarch64-unknown-linux-gnu"
+def builder(*args):
+    image=os.environ.get("RBD_BUILD_IMAGE","")
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}",image):
+        raise ValueError("Set RBD_BUILD_IMAGE to the approved immutable builder image ID")
+    return ["docker","run","--rm","-i","--network=none","--read-only","--cap-drop=ALL",
+            "--user=65534:65534","--security-opt=no-new-privileges","--pids-limit=128",
+            "--tmpfs=/tmp:rw,exec,nosuid,nodev,size=384m",image,*args]
+
+def check_elf(report, session):
+    needed=set(re.findall(r"\(NEEDED\).*?\[([^]]+)\]",report))
+    allowed={"libc.so.6","libm.so.6","ld-linux-aarch64.so.1","libgcc_s.so.1"}
+    if session:
+        allowed.update({"libasound.so.2","libdrm.so.2"})
+    if (not re.search(r"Machine:\s+AArch64",report) or not re.search(r"Type:\s+DYN",report)
+        or not re.search(r"GNU_STACK\s+.*\sRW\s+0x",report) or "GNU_RELRO" not in report
+        or not re.search(r"\(FLAGS_1\).*\bNOW\b.*\bPIE\b",report)
+        or re.search(r"\((?:RPATH|RUNPATH|TEXTREL)\)|\bRWE\b",report)
+        or "libc.so.6" not in needed or not needed<=allowed):
+        raise ValueError("Unexpected ARM64 ELF layout, dependencies or hardening")
+
+def link_app(buf, script, session=False):
+    buf.seek(0)
+    data=sp.check_output(builder("sh","-ec",script),stdin=buf,timeout=120)
+    if data[:6]!=b"\x7fELF\x02\x01" or data[18:20]!=b"\xb7\x00":
+        raise ValueError("expected little-endian ARM64 ELF")
+    report=sp.check_output(builder("sh","-ec","cat >/tmp/app; aarch64-linux-gnu-readelf -Whld /tmp/app"),input=data,timeout=30)
+    check_elf(report.decode(),session)
+    return data
+
 LINK = """set -eu
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
@@ -20,16 +49,25 @@ aarch64-linux-gnu-gcc -pie -s -Wl,--gc-sections,-z,max-page-size=4096,-z,separat
 qemu-aarch64 -L /usr/aarch64-linux-gnu -cpu cortex-a53 ./app >/dev/null
 cat app"""
 
+def a53_ir(ir):
+    def rewrite(match):
+        line=match[0]
+        for key,value in re.findall(rb'"(target-(?:cpu|features))"="([^"]*)"',line):
+            if (key,value) not in {(b"target-features",b"+v8.2a,+dotprod,+lse"),(b"target-cpu",b"generic")}:
+                raise ValueError("Review new Blood target attributes")
+        return re.sub(rb'"target-(?:cpu|features)"="[^"]*"',b"",line)
+    result=re.sub(rb"^attributes #[0-9]+ = \{[^{}\n]*\}$",rewrite,ir,flags=re.M)
+    if re.search(rb'"target-(?:cpu|features)"=',result):
+        raise ValueError("Unexpected target attribute location")
+    return result
+
 def compile_shard(path):
     # Blood 3118b9b4 also embeds the newer ISA in the function attributes.
     ir = path.read_bytes()
-    features = b'"target-features"="+v8.2a,+dotprod,+lse"'
-    if set(re.findall(rb'"target-features"="[^"]*"', ir)) - {features}:
-        raise ValueError(f"review new Blood ARM target features in {path.name}")
     obj = path.with_suffix(".o")
     sp.run(["clang","-x","ir","--target="+TARGET,"-mcpu=cortex-a53","-mno-outline-atomics",
             "-Oz","-Wno-override-module","-ffp-contract=off","-ffunction-sections","-fdata-sections","-fPIC","-c","-","-o",obj],
-           input=ir.replace(features,b'').replace(b'"target-cpu"="generic"',b''), check=True, timeout=90)
+           input=a53_ir(ir),check=True,timeout=90)
     return obj
 
 def program(name, output, prepare=build.package, shim=None):
@@ -43,10 +81,7 @@ def program(name, output, prepare=build.package, shim=None):
                 tar.add(obj,obj.name)
             if shim:
                 tar.add(shim,"bridge.c")
-        buf.seek(0)
-        data = sp.check_output(["docker","exec","-i",os.environ["RBD_BUILD_CONTAINER"],"sh","-c",LINK],stdin=buf,timeout=120)
-        if not data.startswith(b"\x7fELF\x02\x01") or data[18:20] != b"\xb7\x00":
-            raise ValueError("expected little-endian ARM64 ELF")
+        data=link_app(buf,LINK)
         with tempfile.NamedTemporaryFile(dir=output, delete=False) as f:
             f.write(data)
         Path(f.name).chmod(0o755)

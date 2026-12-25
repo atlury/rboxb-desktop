@@ -14,12 +14,25 @@ class Grant(NamedTuple):
 DENIED, WAITING, CLAIMED, DONE = range(4)
 RECORD = struct.Struct('<4s7QHQQB')  # grant, job, due, last observation, state
 
-def _save(fd, grant, job, due, now, state):
+def _save(directory, grant, job, due, now, state, create=False):
     body = RECORD.pack(b'RBS1', *grant, job, due, now, state)
     data = body + struct.pack('<I', zlib.crc32(body))
-    if os.pwrite(fd, data, 0) != len(data):
-        raise OSError('short schedule write')
-    os.fsync(fd)
+    name, temp = f'{job}.rbs', f'.{job}.pending'
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+    try:
+        with os.fdopen(fd, 'wb', buffering=0) as out:
+            if out.write(data) != len(data):
+                raise OSError('short schedule write')
+            os.fsync(out.fileno())
+        if create:
+            os.link(temp, name, src_dir_fd=directory, dst_dir_fd=directory)
+        else:
+            os.replace(temp, name, src_dir_fd=directory, dst_dir_fd=directory)
+            temp = None
+    finally:
+        if temp is not None:
+            os.unlink(temp, dir_fd=directory)
+    os.fsync(directory)
 
 def _read(fd, job):
     data = os.pread(fd, RECORD.size+5, 0)
@@ -44,17 +57,29 @@ def schedule(directory, binaries, job, current, now, *, create_due=None, revoked
         raise PermissionError('private directory required')
     if type(job) is not int or not 1 <= job <= 65535:
         raise ValueError('invalid job')
-    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
-    if create_due is not None:
-        flags |= os.O_CREAT | os.O_EXCL
-    fd = os.open(f'{job}.rbs', flags, 0o600, dir_fd=directory)
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != root.st_uid or st.st_mode & 0o077:
-            raise PermissionError('private job required')
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    def checked(name, extra=0):
+        fd = os.open(name, flags | extra, 0o600, dir_fd=directory)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != root.st_uid or st.st_mode & 0o077:
+                raise PermissionError('private job required')
+            return os.fdopen(fd, 'rb')
+        except BaseException:
+            os.close(fd)
+            raise
+    # Replacing a record changes its inode. Keep the lock on a stable sibling.
+    with checked(f'.{job}.lock', os.O_CREAT) as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # A crash after link() can leave two names for the completed record.
+        # Only the lock owner ever creates or removes this reserved staging name.
+        try:
+            os.unlink(f'.{job}.pending', dir_fd=directory)
+        except FileNotFoundError:
+            pass
         if create_due is None:
-            grant, due, seen, state = _read(fd, job)
+            with checked(f'{job}.rbs') as record:
+                grant, due, seen, state = _read(record.fileno(), job)
             if state != WAITING:
                 return ('denied', 'waiting', 'uncertain', 'done')[state], None
         else:
@@ -64,12 +89,9 @@ def schedule(directory, binaries, job, current, now, *, create_due=None, revoked
         if result not in (b'\0', b'\1', b'\2'):
             raise ValueError('invalid schedule decision')
         state = result[0]
-        _save(fd, grant, job, due, max(now,seen), state)
-        os.fsync(directory)
+        _save(directory, grant, job, due, max(now,seen), state, create_due is not None)
         if state != CLAIMED:
             return ('denied', 'waiting')[state], None
         reply = _start(binaries)
-        _save(fd, grant, job, due, now, DONE)
+        _save(directory, grant, job, due, now, DONE)
         return 'started', reply
-    finally:
-        os.close(fd)
