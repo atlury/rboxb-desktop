@@ -16,7 +16,7 @@ python3 -B platform/arm64.py bin/arm64
 
 The pinned compiler emitted ARMv8.2 atomics that trapped on Cortex-A53. The helper checks Blood packages, removes the known newer feature attribute in the exported IR, compiles for Cortex-A53, links for 4 KiB pages and runs each program under that CPU model before publishing it. It refuses unexpected feature strings. Recheck the ISA and page size on a different target.
 
-Build the three optional checks in a matching ARM64 Linux sysroot with ALSA and Vulkan development files. Use `cc` on the target or configure `CC` for cross-compilation. Only these checks use the additional device libraries. The hardware run used the board's runtime libraries as cross-link inputs and development headers from Ubuntu.
+Build the three optional checks in a matching ARM64 Linux sysroot with ALSA and Vulkan development files. Use `cc` on the target or configure `CC` for cross-compilation. The interactive session also uses ALSA and libdrm. The hardware run used the board's runtime libraries as cross-link inputs and development headers from Ubuntu.
 
 ```sh
 CC=${CC:-cc}
@@ -43,9 +43,9 @@ The [ALSA PCM](https://www.alsa-project.org/alsa-doc/alsa-lib/pcm.html) check wr
 
 ## USB desktop trial
 
-The [Blood session](../src/session.blood) uses the same vector type, wallpaper, window and widget painters as the classic showcase. The four real client processes use [RBD2](client-abi/rbd_scene.c) over private packet sockets. The new ARM64 binary is separate from the nine portable targets. The Pi supplies libdrm and libc. No X server, Wayland server or network listener is required.
+The [Blood session](../src/session.blood) uses the same vector type, wallpaper, window and widget painters as the classic showcase. The 22 launchable clients use [RBD2](client-abi/rbd_scene.c) over private packet sockets. The new ARM64 binary is separate from the nine portable targets. The Pi supplies libdrm, ALSA and libc. No X server, Wayland server or network listener is required.
 
-Use the build environment above. In the disposable cross-build container, install the libdrm headers, expose `xf86drm.h` and `xf86drmMode.h` in `/tmp/pi`, keep `drm.h` and companions in `/usr/include/libdrm` and provide the target's trusted ARM64 `libdrm.so.2` as `/tmp/libdrm.so`. The build checks the emitted LLVM parameter lists against the declared C ABI, then cross-links for the A53.
+Use the build environment above. In the disposable cross-build container, install the libdrm headers, expose `xf86drm.h` and `xf86drmMode.h` in `/tmp/pi`, keep `drm.h` and companions in `/usr/include/libdrm` and provide the target's trusted ARM64 `libdrm.so.2` as `/tmp/libdrm.so`. Provide the ALSA headers under /tmp/pi/alsa and the target libasound.so.2 as /tmp/libasound.so. Supply the matching libm.so, libc.so.6 and dynamic loader in /tmp when the cross-compiler sysroot differs. The build checks the emitted LLVM parameter lists against the declared C ABI, then cross-links for the A53.
 
 ```sh
 mkdir -p bin/arm64
@@ -55,11 +55,13 @@ python3 -B platform/session.py bin/arm64/rbd-session
 For the non-display test, copy the executable and [session test](../tests/session_test.py) to an empty, trusted directory on the board. The test uses a private temporary note. From that directory run the following as the local operator.
 
 ```sh
-chpst -u nobody:video setpriv --nnp timeout 40 python3 -IBu session_test.py ./rbd-session
+chpst -u nobody:video setpriv --nnp timeout 80 python3 -IBu session_test.py ./rbd-session
 chpst -u nobody:video setpriv --nnp timeout 5 ./rbd-session --probe
 ```
 
-For the physical trial use an authorized Bootstrapo USB connection. The current desktop will stop, so save any work first. Stage `rbd-session`, [pi-trial.sh](pi-trial.sh) as `trial` and a trusted host-generated `SHA256SUMS` covering both files in `/run/rboxb-hdmi/desktop`. The directory and parents must be root-owned and unwritable by others. The session runs as `nobody:video` with no new privileges. Only the launcher and operator manage the old service and private FIFO. The launcher does not edit boot configuration.
+For the optional sound test check that the HDMI PCM is idle. Use the audio group and add `--pcm` after `./rbd-session` on the session test command. It writes silence on the Pi's vc4hdmi card, uses a temporary clip and suspends only its own Media renderer. Allow at least 4 MiB of temporary storage. The test expects the PCM status under card1.
+
+For the physical trial use an authorized Bootstrapo USB connection. The current desktop will stop, so save any work first. Stage `rbd-session`, [pi-trial.sh](pi-trial.sh) as `trial` and a trusted host-generated `SHA256SUMS` covering both files in `/run/rboxb-hdmi/desktop`. The directory and parents must be root-owned and unwritable by others. The launcher drops to nobody with video, input and audio groups and no new privileges. Only the launcher and operator manage the old service and private FIFO. The launcher does not edit boot configuration.
 
 ```sh
 cd /run/rboxb-hdmi/desktop
@@ -68,6 +70,16 @@ setsid sh ./trial view </dev/null >session.log 2>&1 &
 ```
 
 Use `short` instead of `view` for an 18-second trial. View mode stays active until explicit return, lost USB carrier, a session failure or reboot. The normal exit handler requests the previous service. If the launcher itself is killed, first stop the trial and use `/sbin/rust-init start mayonnaise-desktop` from the authorized recovery console. On reboot the original enabled service remains selected.
+
+### Document storage
+
+The trial uses a private notes directory below /var/lib/rboxb-desktop. On this Pi the root filesystem had 240 MiB free but zero blocks available to ordinary users. The trial uses an 8 MiB preallocated file named documents.img, owned by root with mode 0600. The launcher mounts it as ext2 at store with nosuid, nodev and noexec, then unmounts it on return. The image persists. There is no boot-time mount or change to root filesystem reservations. The launcher never creates or formats an image.
+
+Note.txt, Notes.txt and People.txt hold up to 4096 printable ASCII or LF bytes each. A service reads private, singly linked regular files, compares the saved baseline under a directory lock, writes a fresh 0600 file and syncs the file and directory. Changed content triggers a conflict. StyledEdit can publish one exclusive Recovered.txt. A failed directory sync is reported separately. The advisory lock coordinates cooperating writers only. Keep backups. USB loss can discard unsaved edits.
+
+Expander expects Inbox.tar with one regular POSIX ustar member, two zero end blocks and a total size of at most 4096 bytes. It writes Expanded.txt exclusively, ignoring member paths and permissions. Screenshot uses Enter while focused and saves a masked 320 × 180 P6 preview as Capture.ppm. Viewer reads that exact format. Neither operation replaces an existing output. Move completed outputs elsewhere before reusing their names.
+
+Media accepts private Clip.wav and Clip.rgb files. Use a canonical 44-byte PCM header with 48 kHz, stereo, signed 16-bit little-endian samples, a whole number of 100 ms intervals and a maximum duration of 30 seconds. Each interval requires one tightly packed 320 × 180 RGB24 frame. Both files must fit the volume. Only Play opens the PCM. Closing Media stops playback. Minimizing leaves audio active.
 
 ### Local commands
 
@@ -78,21 +90,25 @@ timeout 2 sh -c 'printf "open DeskCalc\ntree\n" >private/control'
 tail -22 session.log
 ```
 
-For a line like `window 4 4.2`, send `click 4.2 7` to activate the named button. Fetch the new tree after a commit. `sent` means queued. A repeated action with an old frame or old instance is refused. Do not blindly retry a side effect on timeout.
+For a line like `window 4 4.2`, send `click 4.2 7` to activate the named button. A tree query can still see the previous frame immediately after input. Wait for the new epoch and inspect the changed state. `sent` means queued. A repeated action with an old frame or old instance is refused. Do not blindly retry a side effect on timeout.
 
 | Command | Behavior |
 |---|---|
 | `open Tracker`, `open StyledEdit`, `open Terminal`, `open DeskCalc` | Launch or bring forward, restore if minimized |
-| `alttab`, `palette` and `key 1` through `key 4` | Switch windows. Escape dismisses the palette |
+| `alttab`, `palette` and `key 1` through `key 9` | Switch windows. Escape dismisses the palette |
 | `move left`, `move right`, `move up`, `move down`, `rollup`, `min` | Move, roll the tab or minimize |
+| `max`, `restore`, `snap l`, `snap r`, `resize DX DY` | Resize with ordered buffer handoff. Snap requires sufficient space for the minimum width |
+| `pointer X Y`, `down`, `up`, `cancel` | Absolute pointer and button commands. Drag a tab or border and release to apply. A tab click rolls up. The left and right tab squares close and maximize |
 | `key X`, `key space`, `key backspace`, `key enter`, `key esc`, `text TEXT` | Send input to the active app |
 | `go /usr`, `refresh`, `key up`, `key down` | Tracker accepts six preset places and a substring filter. Listings are bounded to 64 non-hidden ASCII names of up to 61 bytes. A partial listing is marked |
-| `key left`, `key right`, `save` | StyledEdit uses a 128-byte printable ASCII and newline buffer. Saves a mode 0600 session note under `notes`. Data disappears at reboot |
+| `key left`, `key right`, `save` | Move the edit cursor and save a private document. StyledEdit also accepts recover |
 | `run uname`, `run date`, `run uptime`, `run id`, `run whoami` | Run one preselected system diagnostic on a PTY. No shell expansion |
 | `close` | Ask the app to exit. StyledEdit refuses with unsaved changes |
 | `stop` | Force the active client to exit. Unsaved edits will be lost |
 | `return` | Exit the whole USB session, losing unsaved edits and restoring the previous service |
 
-The USB reader and display loop are separate. Queue overflow ends the session. The display owner keeps the last completed client image, enforces a five-second startup deadline and waits at most two seconds for a flip event. A stalled app after startup remains visible until recovery or explicit stop. The two-page scanout path updates both generations of damage. Changes while a flip is pending coalesce into a full refresh.
+Use open followed by any name from Deskbar. See [the application inventory](../PORT.md#application-inventory). Local keyboard shortcuts include F1, Alt+Tab, Alt+F4, Alt+Left or Right for snap, Alt+Up for maximize, Alt+Down for minimize and Ctrl+S for save. The evdev reader watches event0 through event15 for keyboards and relative mice. Touch input and independent seats are outside this test.
 
-Each client has a 32-descriptor limit, 96 MiB virtual address limit and a role-specific ARM64 seccomp filter. The session owner is outside those filters. All five processes share a user and group. The syscall filters do not enforce pathname confinement. The app adapters restrict locations and command names. Landlock was disabled on this kernel. This trial is for trusted local applications.
+The input reader and display loop are separate. Queue overflow ends the session. The display owner keeps the last completed client image, enforces a five-second startup deadline and waits at most two seconds for a flip event. A stalled app after startup remains visible until recovery or explicit stop. The two-page scanout path updates both generations of damage. Changes while a flip is pending coalesce into a full refresh.
+
+Renderers have a 32-descriptor limit, a 96 MiB address-space limit and an ARM64 seccomp allowlist. A renderer cannot open paths or execute programs. A private service per applicable role handles fixed file, telemetry, diagnostic or playback requests. The services and the display owner are outside the renderer filters. They share the same Linux identity and supplementary groups. The current kernel lacks Landlock. These measures reduce renderer authority. Hostile workloads, service compromise, same-UID interference and denial of service remain outside the assurance evidence. Use the trial for trusted local applications only.

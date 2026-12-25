@@ -1,6 +1,6 @@
 # Desktop integration ledger
 
-This tracks the original [design](DESIGN.md#desktop-goals) against the physical [Pi session](platform/PI.md#usb-desktop-trial). [Olo](https://olo-desktop.com/) inspired the interface and named controls. The Pi uses direct DRM/KMS. Its four clients are separate instances of the same Blood executable. The server owns the monitor and routes input. The USB control channel is for a trusted operator.
+This tracks the original [design](DESIGN.md#desktop-goals) against the physical [Pi session](platform/PI.md#usb-desktop-trial). [Olo](https://olo-desktop.com/) inspired the interface and named controls. The Pi uses direct DRM/KMS. Its clients are separate instances of the same Blood executable. The server owns the monitor and routes input. The USB control channel is for a trusted operator.
 
 [Current HDMI capture](platform/pi-session.png) · [Physical measurements](RESULTS-SESSION.txt) · [Repeatable client test](tests/session_test.py)
 
@@ -12,47 +12,47 @@ The important link is `spawn_and_register_managed_applet` in `applets/display/sr
 
 ### Application inventory
 
-Four clients are live. Deskbar and the palette are functions of the session itself. The other 18 families have no launchable Pi window. The middle column identifies the strongest relevant evidence found in Blood or the platform tests.
+The session hosts Deskbar and the switch palette. Each of the other 22 families launches a private process. Four start by default. [Window management](src/session.blood), [system and document views](src/utilities.blood) and [accessories](src/accessories.blood) share the same event protocol. The Pi opened all 22 simultaneously. This table distinguishes tested slices from remaining product work.
 
-| Rust entry | Current evidence | Next acceptance test |
+| Rust entry | Available now | Remaining work |
 |---|---|---|
-| deskbar | Live application list, focus and minimized or closed indicators | Activate rows with a pointer and expose workspace state |
-| agent-screens | [Separate CLI](src/olo_main.blood) with private screens | Drive a private app while a human uses HDMI independently |
-| deskcalc | Live [rational evaluator](src/deskcalc.blood) and named buttons | Verify keyboard and pointer parity, long inputs and errors |
-| preferences | [Theme kit](src/ui_theme_icons.blood) and showcase | Apply, revert and persist changes across clients |
-| activity | [Model](src/desk.blood) | Show sampled CPU and memory, sleep when hidden |
-| tracker | Live read-only places, filter and scroll | Navigate arbitrary permitted roots, handle renames and page long listings |
-| terminal | Live single-command PTYs with five allowed tools | Persistent shell with grants, resize, signals and scrollback |
-| palette | Live four-way switch by number | Rank and invoke commands from the actual control tree |
-| styled-edit | Live private scratch note, cursor, save and dirty-close guard | Open and save user documents with conflict detection and recovery |
-| viewer | [Zoom state](src/apps2.blood) | Open a bounded image and pan it |
-| screenshot | Capture rectangle checks, external DRM readback for this report | Request consent, redact private content and save from the UI |
-| doctor | Health score function and showcase | Report actual service health and recovery outcomes |
-| media | [DSP](src/audio.blood), [independent clock test](platform/alsa_clock.c) | Sustain synchronized audio and video while a client is frozen |
-| calendar | [Calendar arithmetic](src/extras.blood) and a fixed preview | Navigate real dates, local time zones and scheduled events |
-| mail / notes | Counters in [apps2](src/apps2.blood) | Store, edit and recover messages under a user grant |
-| power | Battery and link state model | Subscribe to device changes without polling |
-| people | Count model | Persist records, search and resolve duplicates |
-| diff | Longest common subsequence function | Compare permitted files and navigate changes |
-| hexview | Byte formatting | Page through a large file safely |
-| fontbook | [Vector glyphs](src/aa_font.blood) and [font parsing](src/font.blood) | Enumerate and preview installed fonts |
-| clock | Epoch conversion | Display and suspend a timed view when hidden |
-| tasks | Task list model | Enumerate actual processes and recheck identity before actions |
-| expander | Limited tar and cpio header parsing | Bound and validate extraction into a granted directory |
-| keymap | Event translation and [VM keyboard input](platform/kms_init.c) | Bind and persist shortcuts across devices and layouts |
+| deskbar | All 22 rows, launch, raise and restore by pointer or name | Workspaces, multiple instances and keyboard traversal |
+| agent-screens | AgentScreens uses three private DeskCalc states with named buttons and a screen switch | Attach independent CLI grants, human takeover and arbitrary applications |
+| deskcalc | Rational expressions, pointer, keys and named actions | History, clipboard and broader error reporting |
+| preferences | Two persisted desktop wallpaper settings | Apply and roll back complete client themes and density |
+| activity | Refreshable kernel load averages, memory, tasks and uptime | CPU deltas, history and event subscription |
+| tracker | Read-only preset places, 64-entry listing, filter and scroll | General permitted directories, changes and paging |
+| terminal | One PTY per approved diagnostic, five fixed host programs | Port those rboxb commands to AArch64, then grants, interactive PTY, resize and scrollback |
+| palette | F1, number selection for the first nine windows, clickable list | Search and rank live commands |
+| styled-edit | Private Note.txt, cursor, save, recovery copy and dirty-close refusal | User-selected files, Unicode editing and crash recovery |
+| viewer | Load Capture.ppm, zoom and pan | Other sizes, formats, file grants and fit controls |
+| screenshot | Explicit focused Enter or USB capture, masks client bodies and saves an exclusive preview | User-selected rectangle and destination, revocable sharing |
+| doctor | Inspect private directory, service identity, privileges, clock and swap | End-to-end service probes and recovery actions |
+| media | ALSA playback worker, audio-position-driven RGB preview, skip stale frames after a pause | General containers, seeking, device changes and measured lip sync |
+| calendar | UTC month grid with navigation and system date warning | Time zones, appointments and notifications |
+| mail / notes | Notes stores a private editable Notes.txt document | Structured messages, mail transport and search |
+| power | USB link and available battery capacity on refresh | Hardware change subscription, remaining-time estimates |
+| people | A private free-text People.txt address book | Field validation, search and duplicate handling |
+| diff | Compare Note.txt against Notes.txt by byte offset, scroll through differences | Line edits and file selection |
+| hexview | Inspect Note.txt in 16-byte rows with offsets | File chooser, paging and large-file seek |
+| fontbook | Scale and preview the bundled desktop typeface | Installed font discovery, glyph coverage and fallback |
+| clock | UTC display, warns about uninitialized time, suspends timer when rolled up or minimized | Time source validation, zones and alarms |
+| tasks | Refreshable PID and command list with paging | Stable identity checks for process actions |
+| expander | Check a bounded single-file ustar archive, save to an exclusive fixed name | Multiple entries, compressed input and transaction recovery |
+| keymap | Save QWERTY or a Y/Z swap for the physical keyboard | Full layouts, modifiers, repeat policy and configurable shortcuts |
 
 ### Eight engine areas
 
 | Rust engine | Blood path | Pi session use |
 |---|---|---|
-| audio | [audio](src/audio.blood) | Separate tests only |
+| audio | [audio](src/audio.blood) | [PCM playback worker](platform/playback.c) and separate timing checks |
 | font-hvif | [font](src/font.blood), [HVIF](src/hvif.blood), [AA text](src/aa_font.blood) | Shared AA glyphs and kit icons |
 | layout | [layout](src/layout.blood) | Work-area clamp and window placement |
 | query | [query](src/query.blood), [PMA](src/pma.blood) | Tracker uses byte substring search, no live index |
 | raster | [raster](src/raster.blood), [UI](src/ui_desktop.blood) | Shared CPU painters and classic window chrome |
 | region | [region](src/region.blood) | Rectangular damage, full repaint on scene changes |
 | scene | [scene](src/scene.blood) | RBD2 has its own bounded control list. Richer trees run separately |
-| theme | [theme](src/theme.blood) | Classic theme, fixed density |
+| theme | [theme](src/theme.blood) | Classic chrome and selectable wallpaper, fixed density |
 
 ## BeOS goals on the Pi
 
@@ -60,16 +60,16 @@ Four clients are live. Deskbar and the palette are functions of the session itse
 |---|---|
 | Window ownership | Each process owns its state, socket and two size-sealed pixel buffers. A stopped editor retained its pixels while the calculator committed. Shared user identity still limits isolation. |
 | No global wait | The server consumes one packet per ready window. Page flips return through poll with a deadline. A slow client cannot hold a global lock. CPU composition is still serialized. |
-| Input priority | A separate USB reader queues complete commands without blocking on rendering. Its nice value was 0, with drawing at 1. Local evdev and real-time scheduling are open. |
-| Sleeping when idle | Blocking reads and poll. The hardware report measures an idle minute. No periodic clock is enabled. |
+| Input priority | One reader collects USB commands and Linux key and relative mouse reports. Nice values were 0 for input and 1 for drawing. A virtual Linux keyboard and mouse exercised hotplug and removal. Physical validation and real-time scheduling remain open. |
+| Sleeping when idle | Blocking reads and poll. The four-client desktop accumulated zero CPU ticks over one idle minute. Only an open visible Clock or active media stream needs timed updates. |
 | Damage | Focused content can update independently. Moving, stacking, background commits and coalesced frames can still repaint the whole desktop. |
 | Shared buffers | Two shared client buffers, a retained copy per window and double-buffered KMS output. Direct scanout and GPU composition remain open. |
-| Independent sound | HDMI PCM timing was checked separately. No live media playback integration. |
+| Independent sound | HDMI PCM stayed running while the Media renderer was stopped for 850 ms. It reached frame 20 in 14 commits using silent input. |
 | Compact state | Shared integer vector kit and one executable. The retained wallpaper, window snapshots and scanout pages have a real memory cost. |
-| Dormant subsystems | Closed clients stay closed until launched. All four clients start with the trial. Start only requested apps in a general session. |
+| Dormant subsystems | Closed clients stay closed until launched. Four clients start with the trial. The other 18 launch on demand. The ALSA library is linked at startup, the PCM opens on Play. |
 
 ## Order of work
 
-1. Keep one display owner per physical session. Finish physical input, pointer routing, resizing, document safety and per-client recovery before growing the launcher. Do not add a second system-wide display service.
+1. Keep one display owner per physical session. Qualify attached input hardware, document selection, event overload and per-client recovery. Do not add a second system-wide display service.
 2. Use the same versioned window and control contract for native apps, private screens and toolkit clients. Require revocation, takeover and permissions before connecting agents to a physical desktop.
 3. Test media timing, buffer ownership, hotplug and GPU recovery under stalls. Keep optional directory, remote assistance, scheduling and device policy services outside the local display path. See [D7](DESIGN.md#d7-enterprise-services-independent-of-vendor-protocols) for the enterprise goals.

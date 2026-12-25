@@ -1,41 +1,71 @@
 USB trial on Raspberry Pi Zero 2 W, Bootstrapo 7.2.11-zero2w-r48 aarch64
-Source SHA-256 b40f5c98c4d5fdefb1522dffe78dc551ed866c61ccd66346d92cb61331e7d111
-rbd-session 227632 bytes 30d0ca557a2f5668e0a7348a6d669fe3ef409aa665cbb0faf9f6eb45e68a8921
-platform/pi-session.png 117b1fe6cbaa6d8891b12f656832cea1e33a4446d31b520c3e6c0450517d2898
+Source SHA-256 c167c2fc48ed3c19468ec1fbe5cf0826211d7ee198ddb05b2976047f40a8b115
+rbd-session 276992 bytes 9b3043d29a450f10dcfdbe8c70006c0b6727f04fcde3a1721a4bc64451ffdafc
+platform/pi-session.png 5f59460921f3998249bb48cb29ad5727feebf63996bb788096f24502dfa63ef1
 
+Build
 Two byte-identical cross-builds using Blood 3118b9b4, Cortex-A53 IR profile and GNU ARM64 linker.
-ELF inspection found PIE, GNU_RELRO, BIND_NOW and a non-executable stack.
-Dynamic dependencies were libdrm.so.2, libc.so.6 and ld-linux-aarch64.so.1.
+Readelf reported PIE, GNU_RELRO, BIND_NOW, a non-executable stack and no RPATH or RUNPATH.
+Dynamic dependencies were libdrm.so.2, libasound.so.2, libc.so.6 and ld-linux-aarch64.so.1.
+SESSION_OK checks all 22 panel rectangles at 8 widths x 6 heights, title controls,
+bottom-right resize, unique names, focus transitions and 16 startup visibility masks.
+The builder compares LLVM parameter lists against an explicit foreign interface table.
+The separate project-wide verification logs are RESULTS.txt and RESULTS-LINUX.txt.
 
-Build checks
-SESSION_OK checks 8 width samples x 6 height samples x 4 window rectangles and all 16 visibility masks.
-On a disposable copy, removing the reserved right margin failed Blood check and build at SESSION_OK.
-Adding an extra slice length in the foreign declaration failed the emitted IR signature check.
-The IR check compares against an explicit interface table. C implementation behavior needs separate tests.
+ARM64 session test on the Pi
+tests/session_test.py ./rbd-session --pcm passed in a private temporary directory.
+All 22 clients launched. Named selection, stale frame and stale process rejection,
+dirty-close refusal, save, reopen, crash, stopped peer, calculator and PTY checks passed.
+Pointer selection, maximize, snap, restore and resize preserved a modified document.
+An external edit caused a save conflict. Recovery kept the other writer's bytes intact.
+Clock stopped updating while minimized. Wallpaper and layout actions wrote private settings.
+The archive and redacted capture tests each refused to overwrite their prior output.
+Viewer zoomed the preview. Private DeskCalc buttons and screen switching committed frames.
+The silent two-second PCM and RGB test stopped the Media renderer for 850 ms.
+The HDMI PCM reported RUNNING during the stop. Playback reached frame 20 in 14 commits.
+This was a headless server with a real HDMI audio device. It measures renderer recovery,
+not end-to-end synchronization of sound and light.
 
-Headless Pi checks
-tests/session_test.py passed, including three consecutive repeat runs.
-All four client processes were children of the server with NoNewPrivs 1 and Seccomp 2.
-Named folder selection, stale frame rejection, save and reopen, stale process rejection,
-stopped editor, named calculator presses, partial damage, move, crash and relaunch passed.
-All five fixed PTY diagnostics completed. An unknown command produced an error state.
-The headless tests use independent temporary directories. No control or display devices are opened.
-
-Live HDMI checks
+Live HDMI
 Preferred mode 1920 x 1080 at 60 Hz, connector 36, CRTC 97, primary plane 89, XBGR8888.
-Initial atomic test and page flips completed. The USB trial used no persistent boot changes.
-Saved an 84-byte note and reopened it in a fresh StyledEdit process. Verified through DRM readback.
-Stopped that process, activated 7 + 5 = by button name and observed 12 in the hardware framebuffer.
-Before and after bytes matched over both the editor and terminal windows. Resumed the editor.
+First atomic test and flips passed. Boot configuration remained unchanged.
+An 84-byte note survived unmount and remount, a live save and a new session. Mode 0600.
+The 8 MiB document image is mounted only for the trial. No root partition resizing or formatting.
+All 22 windows opened together. All 22 renderers reported Seccomp 2.
+41 processes including 18 service processes measured 91995 KiB combined PSS.
+After closing the extra windows, 8 processes measured 29947 KiB combined PSS.
+PSS comes from smaps_rollup and excludes some kernel and display allocations.
+Over 60.013 seconds all 9 threads in the four-client desktop were sleeping at both endpoints
+and accumulated zero additional user or system ticks. Nice input 0, rendering 1.
+After the idle sample, opened AgentScreens. Four named actions produced 7 + 5 = 12.
+A pointer drag moved the Switch button from (155,172) to (681,365). Pointer activation
+selected private screen 2 showing zero. Returning to 1 showed 12. Human DeskCalc stayed at zero.
+The screenshot is direct DRM readback with those five windows visible.
 
-Idle sample over 60.11 seconds from /proc/uptime
-All five processes remained asleep at both samples. User and system ticks were unchanged.
-Input thread nice 0, rendering nice 1. Input and all four client threads had zero context switch deltas.
-The display thread recorded 3 additional voluntary context switches.
-Resident size in KiB at both samples
-rbd-session 25800   Tracker 3644   StyledEdit 3640   Terminal 3652   DeskCalc 3252
-RSS counts shared pages per process and excludes some kernel allocations.
+Combined HDMI test
+With the physical desktop active, stopped Tracker for 3.722 s during a three-second
+silent PCM clip and 30 RGB progress frames. HDMI hardware position advanced from
+16064 samples at 0.352 s to 69232 at 1.459 s. Notes committed an unsaved edit by
+0.814 s. A private-screen Switch action advanced its epoch from 9 to 10 by 1.458 s.
+Media reported frame 17 at 1.811 s and finished frame 30 at 3.721 s. Resumed Tracker.
+A first attempt sampled the previous Notes epoch. The rerun waited for the changed
+tree without replaying the edit. Removed the temporary media and discarded only the
+test edit. The original Note.txt compared byte for byte with the USB session copy.
 
-The display owner had no new privileges and no seccomp filter. Clients shared the same UID.
-Landlock was disabled. This run does not qualify hostile client isolation, real-time input latency,
-direct client scanout, synchronized playback or full desktop compatibility. See PORT.md.
+Separate Linux tests
+Debian x86-64 CTest passed direct, session, input-events and document (4/4).
+Qt 6.4.2 QPA and GTK 4 Snapshot received hits through the headless desktop transport.
+Both rendered changed pixels without X or Wayland. They were trusted fixed clients.
+Injected rename failure preserved the previous document. Symlink replacement was refused.
+Role checks covered document read, PTY and expansion. Event translation covered lost reports.
+A disposable QEMU guest booted the cached virt kernel, evdev and virtio_input modules
+with the unchanged platform/input.c reader in a temporary PID 1 harness at 1280 x 800.
+Shift+A, Alt+Tab, relative motion (42,9), press, release, keyboard removal, keyboard
+addition, Ctrl+S and removal produced key A, alttab, pointer 682 409, down, up, cancel,
+save, cancel in order. The physical board had only the HDMI jack input sensor.
+
+Limits
+The services and server use the same UID and are outside renderer seccomp filters.
+Local trusted testing only. Landlock was disabled on the board. No universal isolation,
+race freedom, failure freedom, scheduling latency or full application compatibility claim.
+See PORT.md for application boundaries and platform/PI.md for reproducible commands.

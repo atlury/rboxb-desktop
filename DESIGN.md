@@ -71,18 +71,26 @@ Use one implementation of each state transition. Prefer replacing duplicate beha
 
 For each change, identify the production function, finite domain and negative control where applicable. Check user-visible effects on the real event path. Distinguish deterministic frame comparison, OS integration, measured performance, model proofs and unverified assumptions. Restore the prior snapshot on failed publication. Record platform, toolchain, commands, outcomes and remaining gaps. Do not claim universal progress or zero latency from finite tests.
 
+## Blood and rboxb transition
+
+Ship the native desktop, its libraries and its verification rules in Blood. Use the kernel ABI for device and filesystem operations. Keep every temporary C or foreign-library dependency visible in build and runtime evidence. Release sizes include the adapters. Track external runtime dependencies separately. Qt and GTK are optional client compatibility tests. They stay outside the required desktop runtime.
+
+1. Cross-build the five standalone rboxb diagnostics for Linux ARM64. Verify the target ABI, exit status, output and revoked permissions on the board. Replace the five host paths with pinned rboxb tools. A missing tool must disable the action. Never search the user's PATH.
+2. Move document, event, control-packet and PCM validation into Blood with bounded effects. Keep the existing tests at each boundary. Replace the remaining syscall shims one interface at a time, preserving descriptor lifetimes and seccomp restrictions.
+3. Replace KMS and audio library calls with checked native interfaces. Compare frame contents, flip completion, device timestamps and silent stall tests on the same board. Require a clean dependency report before claiming a Blood-only runtime. Keep the original display service available for recovery throughout the USB trial.
+
 ## Integration status
 
 [Port inventory and BeOS acceptance criteria](PORT.md) tracks each Rust application entry, engine and live hardware result. The physical session uses one unprivileged display owner per seat. It runs the Blood window manager, grants one private socket and buffer pair per client and owns KMS. There is no system-wide application listener. A separate privileged helper should be added only for an operation that requires it, with explicit device and lifetime restrictions. Keep standalone agent screens independent of physical input and display authority.
 
 | Goal | Evidence in this tree | Remaining acceptance test |
 |---|---|---|
-| D1 | [USB trial](src/session.blood) displays four live app processes with classic kit chrome and AA text. A bounded note survives client restart. [VM tests](tests/desk_test.py) cover additional window operations. | Add physical keyboard and pointer support, resizing, general file grants and persistent documents. |
-| D2 | [Mailboxes](src/beos_rt.blood) have separate bounded queues. [Scene tests](tests/scene_live.c) stop a real process and preserve its pixels. [HDMI timing](platform/alsa_clock.c) follows playback position through a simulated video stall. | [Live HDMI](platform/hdmi.c) separates USB reads and asynchronous flip completion. Measure local input latency and align playback and video in that session. |
-| D3 | [Private panels](platform/client-abi/rbd_scene.c) use a separate inherited socket and server-allocated surface pair per process. The server consumes one packet per ready panel and never waits for a release. | [Session tests](tests/session_test.py) check stopped peers, new processes and stale buttons. Add service revocation and automatic recovery with crash backoff. |
+| D1 | [USB trial](src/session.blood) runs 22 clients plus Deskbar and palette. Private documents survived unmount and remount. | Qualify real keyboard and pointer hotplug, arbitrary document grants, workspaces, clipboard and recovery. |
+| D2 | [Input](platform/input.c) and [PCM](platform/playback.c) have separate execution paths. Click, drag, snap and resize share the USB controller. HDMI audio advanced during a paused renderer. | Measure physical input latency and end-to-end lip sync under contention. Qualify missed wakeups and device changes. |
+| D3 | [Filtered panels](platform/panel.c) receive anonymous buffers, private IPC and fixed per-role services. Tests cover process loss, stale actions, private saves and failed publication. | Isolate service credentials, exercise hostile load and revocation, add crash backoff and resource accounting. |
 | D4 | [Agent tests](tests/olo_test.py) isolate console authority. The two-panel scene checks control bounds, unique names, grant and frame generation at dispatch. | The local session exposes focused control names and coordinates. Integrate private-screen grants, human takeover and actions already sent. |
 | D5 | [VM checks](platform/build-qemu-kms.sh) cover two outputs and unplug. [Vulkan scaling](platform/vulkan_scale.c) matches the scalar reference on VideoCore IV. | The Pi reuses pages on flip events and can update focused content. Complete occlusion-aware damage, GPU reset and direct scanout. |
-| D6 | [Qt QPA and GTK snapshot](platform/toolkits) clients exchange named actions and frames without a display service. | Support full application windows, GDK, SDL, text input, clipboard, resize and presentation feedback. |
+| D6 | [Qt QPA and GTK snapshot](platform/toolkits) render, receive a hit and submit changed pixels through the headless session in Linux. | Supply real native toolkit windows on ARM64, GDK, SDL, input methods, clipboard, resizing and presentation feedback. |
 | D7 | [Recovery tests](tests/schedule_test.py) exercise a real private start, abrupt exit, clock rollback, expiry, revocation and replay suppression. | Implement the directory, offline policy, transfer, reconciliation and audit lifecycle above. |
 | D8 | [Verification](build.py) fingerprints source, platform adapters, proofs and reference frames. The build compares saved images. | Make publication atomic across the full set and test recovery. |
 
