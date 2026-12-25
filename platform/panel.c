@@ -13,6 +13,7 @@
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <sys/wait.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -25,17 +26,16 @@
 static RbdClientWin win;
 enum { TRACKER=1, EDIT=2, TERM=3, CALC=4 };
 
-// Fail closed after attaching the private socket and buffers. Filesystem paths
-// are constrained by the adapter. This filter restricts syscall families, not names.
+static int attach_service(void);
+// After attachment even the editor and terminal renderers have no pathname,
+// process creation, device ioctl, signalling or network creation authority.
 static int restrict_panel(void) {
-    unsigned id=win.win_id;
     struct rlimit files={32,32}, memory={96*1024*1024,96*1024*1024};
     if (setrlimit(RLIMIT_NOFILE,&files) || setrlimit(RLIMIT_AS,&memory) ||
         prctl(PR_SET_DUMPABLE,0) || prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)) return -1;
 #define RULE(n,allow) BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,SYS_##n,0,1), \
                       BPF_STMT(BPF_RET|BPF_K,(allow)?SECCOMP_RET_ALLOW:SECCOMP_RET_ERRNO|EPERM)
 #define STD(n) RULE(n,1)
-#define PTY(n) RULE(n,id==TERM)
     struct sock_filter ins[]={
         BPF_STMT(BPF_LD|BPF_W|BPF_ABS,offsetof(struct seccomp_data,arch)),
         BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,AUDIT_ARCH_AARCH64,1,0),
@@ -44,25 +44,6 @@ static int restrict_panel(void) {
         STD(read),STD(write),STD(close),STD(sendto),STD(recvfrom),STD(recvmsg),STD(ppoll),
         STD(exit_group),STD(exit),STD(mmap),STD(munmap),STD(mremap),STD(madvise),STD(brk),
         STD(clock_gettime),STD(futex),STD(rt_sigreturn),STD(getpid),STD(gettid),STD(getrandom),
-        STD(fstat),STD(newfstatat),STD(fcntl),STD(lseek),STD(geteuid),
-        RULE(getdents64,id==TRACKER),RULE(fsync,id==EDIT),RULE(renameat,id==EDIT),RULE(unlinkat,id==EDIT),
-        PTY(execve),PTY(clone),PTY(wait4),PTY(ioctl),PTY(dup3),PTY(dup),PTY(setsid),
-        PTY(prctl),PTY(getppid),PTY(setitimer),PTY(rt_sigaction),PTY(rt_sigprocmask),
-        PTY(set_tid_address),PTY(set_robust_list),PTY(rseq),PTY(prlimit64),PTY(mprotect),
-        PTY(getuid),PTY(getgid),PTY(getegid),PTY(getgroups),PTY(uname),PTY(sysinfo),
-        PTY(pread64),PTY(readlinkat),PTY(faccessat),PTY(writev),PTY(readv),PTY(statx),
-        BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,SYS_openat,1,0),
-        BPF_STMT(BPF_RET|BPF_K,SECCOMP_RET_ERRNO|EPERM),
-        BPF_STMT(BPF_LD|BPF_W|BPF_ABS,offsetof(struct seccomp_data,args[2])),
-        BPF_STMT(BPF_ALU|BPF_AND|BPF_K,O_ACCMODE|O_CREAT|O_TRUNC|O_APPEND|O_DIRECTORY|O_EXCL),
-        BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,O_DIRECTORY,0,1),
-        BPF_STMT(BPF_RET|BPF_K,id==TRACKER || id==EDIT?SECCOMP_RET_ALLOW:SECCOMP_RET_ERRNO|EPERM),
-        BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,O_WRONLY|O_CREAT|O_EXCL,0,1),
-        BPF_STMT(BPF_RET|BPF_K,id==EDIT?SECCOMP_RET_ALLOW:SECCOMP_RET_ERRNO|EPERM),
-        BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,O_RDONLY,0,1),
-        BPF_STMT(BPF_RET|BPF_K,id==EDIT || id==TERM?SECCOMP_RET_ALLOW:SECCOMP_RET_ERRNO|EPERM),
-        BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,O_RDWR,0,1),
-        BPF_STMT(BPF_RET|BPF_K,id==TERM?SECCOMP_RET_ALLOW:SECCOMP_RET_ERRNO|EPERM),
         BPF_STMT(BPF_RET|BPF_K,SECCOMP_RET_ERRNO|EPERM)
     };
     struct sock_fprog program={.len=sizeof ins/sizeof *ins,.filter=ins};
@@ -75,7 +56,9 @@ int rbd_connect(void) {
         rbd_accept(&win,3,size&65535,size>>16) || win.win_id>CALC) return -1;
     const char *names[]={"","Tracker","StyledEdit","Terminal","DeskCalc"};
     prctl(PR_SET_NAME,names[win.win_id]);
-    if (restrict_panel()) return -1;
+    if (prctl(PR_SET_DUMPABLE,0) || attach_service() || restrict_panel()) return -1;
+    if (open("/dev/null",O_RDONLY)!=-1 || errno!=EPERM ||
+        socket(AF_UNIX,SOCK_STREAM,0)!=-1 || errno!=EPERM) return -1;
     return win.win_id;
 }
 
@@ -147,7 +130,7 @@ int rbd_wait(uint8_t *data,size_t cap) {
 
 // Public places only, including their actual file types. Report truncation explicitly.
 static int by_name(const void *a,const void *b) { return strcmp(a,b); }
-int rbd_files(const char *cmd,size_t len,char *dst,size_t cap) {
+static int places_list(const char *cmd,size_t len,char *dst,size_t cap) {
     const char *places[]={"/","/usr","/usr/bin","/etc","/home","/lib"};
     const char *path=NULL;
     if (win.win_id!=TRACKER || cap!=4096) return -1;
@@ -182,40 +165,70 @@ int rbd_files(const char *cmd,size_t len,char *dst,size_t cap) {
     return count+more*256;
 }
 
-// A session-private note. Retain the original until all local writes have succeeded.
-// -2 means the new file is visible but its directory did not sync.
-int rbd_note(int save,uint8_t *data,size_t cap,size_t len) {
-    if (win.win_id!=EDIT || cap!=128 || len>cap) return -1;
+enum { LIMIT=4096 };
+static int notes_dir(void) {
     int d=open("notes",O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-    if (d<0) return -1;
     struct stat st;
-    int rc=-1;
-    if (fstat(d,&st) || st.st_uid!=geteuid() || (st.st_mode&077)) goto done;
-    if (!save) {
-        int fd=openat(d,"Note.txt",O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
-        if (fd<0) { if (errno==ENOENT) rc=0; goto done; }
-        if (!fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_uid==geteuid() && st.st_nlink==1 &&
-            st.st_size>=0 && st.st_size<=(off_t)len && read(fd,data,len)==st.st_size) {
-            rc=st.st_size;
-            for (int i=0;i<st.st_size;i++) if (data[i]!=10 && (data[i]<32 || data[i]>126)) rc=-1;
-        }
-        close(fd);
-    } else {
-        char temp[40];
-        snprintf(temp,sizeof temp,".note-%ld",(long)getpid());
-        int fd=openat(d,temp,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
-        if (fd<0) goto done;
-        int ok=write(fd,data,len)==(ssize_t)len && !fsync(fd);
-        if (close(fd) || !ok || renameat(d,temp,d,"Note.txt")) unlinkat(d,temp,0);
-        else rc=fsync(d)?-2:0;
+    if (d>=0 && (fstat(d,&st) || st.st_uid!=geteuid() || (st.st_mode&077))) {
+        close(d); return -1;
     }
-done:
+    return d;
+}
+
+// Named documents are selected by the trusted role, never a path in a request.
+static int private_read(int d,const char *name,unsigned char *buf,size_t cap) {
+    int fd=openat(d,name,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+    if (fd<0) return errno==ENOENT?-6:-1;
+    struct stat st;
+    int n=-1;
+    if (!fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_uid==geteuid() && st.st_nlink==1 &&
+        !(st.st_mode&077) && st.st_size>=0 && st.st_size<=(off_t)cap &&
+        read(fd,buf,cap)==st.st_size) n=st.st_size;
+    close(fd);
+    return n;
+}
+
+static int publish(int d,const char *name,const void *data,size_t n,int exclusive) {
+    char tmp[40];
+    snprintf(tmp,sizeof tmp,".save-%ld",(long)getpid());
+    int fd=openat(d,tmp,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+    if (fd<0) return -1;
+    int ok=write(fd,data,n)==(ssize_t)n && !fsync(fd);
+    if (close(fd) || !ok || renameat2(d,tmp,d,name,exclusive?RENAME_NOREPLACE:0)) {
+        unlinkat(d,tmp,0); return -1;
+    }
+    return fsync(d)?-2:0;
+}
+
+// All cooperating writers take the same nonblocking directory lock. Keep
+// the last observed content so a delayed save cannot clobber another edit.
+static int document(const char *name,int save,unsigned char *data,size_t len) {
+    static unsigned char previous[LIMIT];
+    static int seen=-7;
+    int d=notes_dir(),rc=-1;
+    if (d<0) return -1;
+    if (flock(d,LOCK_EX|LOCK_NB)) goto end;
+    unsigned char buf[LIMIT];
+    int n=private_read(d,name,buf,LIMIT);
+    if (n<0 && n!=-6) goto end;
+    if (save && (seen!=n || (n>0 && memcmp(previous,buf,n)))) { rc=-5; goto end; }
+    if (!save) {
+        if (n>0) memcpy(data,buf,n);
+        len=n>0?(size_t)n:0;
+    }
+    for (size_t i=0;i<len;i++) if (data[i]!=10 && (data[i]<32 || data[i]>126)) goto end;
+    rc=save?publish(d,name,data,len,n==-6):(int)len;
+    if (rc>=0 || rc==-2) {
+        seen=save?(int)len:n;
+        memcpy(previous,data,len);
+    }
+end:
     close(d);
     return rc;
 }
 
 // One fixed diagnostic per PTY. No shell expansion, environment input, or general command execution.
-int rbd_tool(const char *cmd,size_t len,char *dst,size_t cap) {
+static int diagnostic(const char *cmd,size_t len,char *dst,size_t cap) {
     const char *paths[]={"/bin/uname","/bin/date","/usr/bin/id","/usr/bin/uptime","/usr/bin/whoami"};
     if (win.win_id!=TERM || !cap || cap>4096) return -1;
     const char *path=NULL;
@@ -245,4 +258,81 @@ int rbd_tool(const char *cmd,size_t len,char *dst,size_t cap) {
     // The child has a real-time alarm. The window owner never waits for this PTY.
     if (waitpid(pid,&status,0)!=pid || !ok || !WIFEXITED(status) || WEXITSTATUS(status)) return -1;
     return n;
+}
+
+// One private request channel per role. Bound both directions and never
+// accept file descriptors from the renderer. The desktop never waits here.
+static int service=-1;
+enum { LIST=1, RUN, LOAD, SAVE, FETCH, RECOVER };
+struct message { int op; unsigned char data[LIMIT]; };
+
+static int serve(struct message *m,size_t n) {
+    char cmd[97]={0};
+    if (m->op==RECOVER && win.win_id==EDIT) {
+        int d=notes_dir();
+        if (d<0) return -1;
+        int rc=publish(d,"Recovered.txt",m->data,n,1);
+        close(d);
+        return rc;
+    }
+    if (m->op==SAVE || m->op==LOAD) {
+        if (win.win_id!=EDIT || (m->op==LOAD && n)) return -1;
+        return document("Note.txt",m->op==SAVE,m->data,n);
+    }
+    if (n>=sizeof cmd) return -1;
+    memcpy(cmd,m->data,n);
+    if (m->op==LIST) return places_list(cmd,n,(char *)m->data,LIMIT);
+    if (m->op==RUN) return diagnostic(cmd,n,(char *)m->data,LIMIT);
+    return -1;
+}
+
+static int attach_service(void) {
+    if (win.win_id==CALC) return 0;
+    int s[2];
+    if (socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,s)) return -1;
+    pid_t owner=getpid(),child=fork();
+    if (child<0) return -1;
+    if (child) {
+        close(s[1]);
+        service=s[0];
+        struct timeval t={4,0};
+        return setsockopt(service,SOL_SOCKET,SO_RCVTIMEO,&t,sizeof t);
+    }
+    if (prctl(PR_SET_PDEATHSIG,SIGKILL) || getppid()!=owner || dup2(s[1],3)!=3 ||
+        fcntl(3,F_SETFD,FD_CLOEXEC) || syscall(SYS_close_range,4u,~0u,0u)) _exit(1);
+    prctl(PR_SET_NAME,"rbd-service");
+    for (;;) {
+        struct message m={0};
+        ssize_t n=recv(3,&m,sizeof m,MSG_TRUNC);
+        if (n<(ssize_t)sizeof m.op || n>(ssize_t)sizeof m) _exit(0);
+        int op=m.op;
+        m.op=serve(&m,n-sizeof m.op);
+        size_t size=sizeof m.op;
+        if (m.op>0) size+=op==LIST?LIMIT:m.op;
+        if (size>sizeof m || send(3,&m,size,MSG_NOSIGNAL)!=(ssize_t)size) _exit(1);
+    }
+}
+
+static int request(int op,const void *input,size_t n,void *out,size_t cap) {
+    if (service<0 || n>LIMIT || cap!=LIMIT) return -1;
+    struct message m={.op=op};
+    if (n) memcpy(m.data,input,n);
+    size_t size=sizeof op+n;
+    if (send(service,&m,size,MSG_NOSIGNAL|MSG_DONTWAIT)!=(ssize_t)size) return -1;
+    ssize_t got=recv(service,&m,sizeof m,MSG_TRUNC);
+    if (got<(ssize_t)sizeof op || got>(ssize_t)sizeof m) {
+        close(service); service=-1; return -1;
+    }
+    if (m.op>0) memcpy(out,m.data,got-sizeof op);
+    return m.op;
+}
+
+int rbd_files(const char *cmd,size_t n,void *out,size_t cap) {
+    return request(LIST,cmd,n,out,cap);
+}
+int rbd_tool(const char *cmd,size_t n,void *out,size_t cap) {
+    return request(RUN,cmd,n,out,cap);
+}
+int rbd_note(int save,void *buf,size_t cap,size_t n) {
+    return request(save==2?RECOVER:save?SAVE:LOAD,buf,save?n:0,buf,cap);
 }

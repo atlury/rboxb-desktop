@@ -334,7 +334,7 @@ fn live_draw_edit(mut l: LiveDesktop, mut fb: Framebuffer, p: Palette, dark: boo
         if l.wm_edit.rolled { return }
         let edoc = rect_new(er.x1 + 10, er.y1 + 14, er.x2 - 10, er.y2 - 10)
         fb_fill_rect(mut fb, edoc, clip, p.document)
-        let snap: [u8; 128] = [0u8; 128]
+        let snap: [u8; 4096] = [0u8; 4096]
         let n = gb_snapshot(l.editor, mut snap)
         let show = if n > 28 { 28u64 } else { n }
         fb_draw_text(mut fb, edoc.x1 + 8, edoc.y1 + 12, snap[..show], 1, clip, p.on_document)

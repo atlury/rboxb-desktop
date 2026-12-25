@@ -6,7 +6,7 @@ namespace rbd
 // 3. Varghese-Lauck 64-slot hashed timing wheel (SOSP 1987)
 // 4. Window tab roll-up, stacking/Z-order, drag clamp & lazy 0B Agent Screen trim.
 
-const GB_CAP: u64 = 128
+const GB_CAP: u64 = 4096
 const WHEEL_SLOTS: u64 = 64
 const WHEEL_MAX_TIMERS: u64 = 16
 const IDLE_TRIM_DELAY_MS: u64 = 30000
@@ -15,9 +15,9 @@ const IDLE_TRIM_DELAY_MS: u64 = 30000
 
 @derive(Copy)
 struct GapBuffer {
-    buf: [u8; 128] = [0u8; 128],
+    buf: [u8; 4096] = [0u8; 4096],
     gap_start: u64 = 0,
-    gap_end: u64 = 128,
+    gap_end: u64 = 4096,
 }
 
 fn is_utf8_cont(b: u8) -> bool { (b & 0xc0) == 0x80 }
@@ -73,7 +73,7 @@ fn gb_backspace(mut gb: GapBuffer) -> bool {
     true
 }
 
-fn gb_snapshot(gb: GapBuffer, mut out: [u8; 128]) -> u64 {
+fn gb_snapshot(gb: GapBuffer, mut out: [u8; 4096]) -> u64 {
     let n = 0u64
     for i: u64 in 0..gb.gap_start { out[n] = gb.buf[i]; n += 1 }
     for i: u64 in gb.gap_end..GB_CAP { out[n] = gb.buf[i]; n += 1 }
@@ -577,7 +577,7 @@ fn kit_counterexample() -> u64 {
     if !gb_move_left(mut gb) || gb.gap_start != 6 { return 2 } // left of 'b'
     if !gb_move_left(mut gb) || gb.gap_start != 3 { return 3 } // left of '€' (3 bytes!)
     if !gb_backspace(mut gb) || gb.gap_start != 1 { return 4 } // removes entire 'é' (2 bytes!)
-    let snap: [u8; 128] = [0u8; 128]
+    let snap: [u8; 4096] = [0u8; 4096]
     let n = gb_snapshot(gb, mut snap)
     if n != 5 || snap[0] != 0x61 || snap[1] != 0xe2 || snap[4] != 0x62 { return 5 }
     if !gb_move_right(mut gb) || gb.gap_start != 4 { return 6 } // right past whole '€'

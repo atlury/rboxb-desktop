@@ -436,11 +436,13 @@ fn panel_action(mut app: PanelState,line: [u8]) -> bool needs { PanelIO } {
         }
     } else if app.id==2 {
         if app.locked { return false }
-        if std.bytes.eq(line,b"save") {
-            let data: [u8;128]=[0u8;128]
+        if std.bytes.eq(line,b"save") || std.bytes.eq(line,b"recover") {
+            let data: [u8;4096]=[0u8;4096]
             let len=gb_snapshot(app.input,mut data)
-            app.status=PanelIO.note(1,mut data,len)
+            let rescue=std.bytes.eq(line,b"recover")
+            app.status=PanelIO.note(if rescue { 2 } else { 1 },mut data,len)
             app.dirty=app.status!=0
+            if rescue && !app.dirty { app.status=2; app.locked=true }
             return true
         }
         if std.bytes.eq(line,b"close") { app.status=-3; return true }
@@ -475,7 +477,7 @@ fn panel_action(mut app: PanelState,line: [u8]) -> bool needs { PanelIO } {
             else if app.id==2 && std.bytes.eq(line,b"key enter") { b"\n"[..] }
             else { line[..0] }
         if text.len==0 { return false }
-        if !gb_insert_bytes(mut app.input,text) { app.status=-4; return true }
+        if (app.id!=2 && gb_len(app.input)+text.len>128) || !gb_insert_bytes(mut app.input,text) { app.status=-4; return true }
     }
     if app.id==1 { app.scroll=0 }
     if app.id==2 { app.dirty=true }
@@ -571,7 +573,7 @@ fn paint_document(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs 
     let ink=if term { t.term_fg } else { t.ink }
     let menu=rect_new(0,0,c.x2,28)
     if term { ui_menubar_items(mut fb,menu,b"uname",b"date",b"id",b"uptime",b"whoami",t,c) }
-    else { ui_menubar_items(mut fb,menu,b"Note.txt",b"Save",b"Close",b"",b"",t,c) }
+    else { ui_menubar_items(mut fb,menu,b"Note.txt",b"Save",b"Close",b"Recover",b"",t,c) }
     let mx=14i32
     if term {
         bind_menu(mut mx,b"uname",b"run uname")
@@ -584,10 +586,11 @@ fn paint_document(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs 
         if !app.locked { bind_menu(mut mx,b"Save",b"save") }
         else { mx+=aa_text_width(b"Save",12)+20 }
         bind_menu(mut mx,b"Close",b"close")
+        if !app.locked { bind_menu(mut mx,b"Recover",b"recover") }
     }
     let area=rect_new(4,34,c.x2-4,c.y2-28)
     aa_fill_rrect(mut fb,area,3,bg,c)
-    let buf: [u8;128]=[0u8;128]
+    let buf: [u8;4096]=[0u8;4096]
     let n=gb_snapshot(app.input,mut buf)
     let body=std.bytes.Bytes.new()
     if term {
@@ -603,6 +606,13 @@ fn paint_document(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs 
     let text=body.view_of()
     let x=22i32
     let y=54i32
+    for i: u64 in 0..cursor {
+        let ch=text[i]
+        if ch==10 || x+aa_char_adv(ch,16)>area.x2-16 { x=22; y+=23 }
+        if ch>=32 && ch<=126 { x+=aa_char_adv(ch,16) }
+    }
+    x=22
+    y=if y+19>area.y2 { 54+area.y2-y-19 } else { 54 }
     for i: u64 in 0..text.len+1 {
         if i==cursor { fb_fill_rect(mut fb,rect_new(x,y-2,x+2,y+18),area,t.accent) }
         if i==text.len { break }
@@ -614,14 +624,16 @@ fn paint_document(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs 
             x+=aa_char_adv(ch,16)
         }
     }
-    let msg: [u8]=if app.locked { b"Cannot load note. Editing disabled."[..] }
-        else if app.status==-4 { b"128 byte limit"[..] }
+    let msg: [u8]=if app.status==2 { b"Saved to Recovered.txt. Reopen to edit."[..] }
+        else if app.locked { b"Cannot load note. Editing disabled."[..] }
+        else if app.status==-4 { b"Input limit reached"[..] }
+        else if app.status==-5 { b"Changed on disk. Save refused."[..] }
         else if term { b"Local diagnostics"[..] }
         else if app.status==-3 { b"Save changes before closing"[..] }
         else if app.status==-2 { b"Published. Sync failed."[..] }
         else if app.status==-1 { b"Save failed"[..] }
         else if app.dirty { b"Modified"[..] } else { b"Note.txt"[..] }
-    ui_statusbar(mut fb,rect_new(0,c.y2-24,c.x2,c.y2),msg,if term { b"PTY"[..] } else { b"Session note"[..] },t,c)
+    ui_statusbar(mut fb,rect_new(0,c.y2-24,c.x2,c.y2),msg,if term { b"PTY"[..] } else { b"Private"[..] },t,c)
 }
 
 fn run_panel() -> u8 needs { PanelIO } {
@@ -631,8 +643,8 @@ fn run_panel() -> u8 needs { PanelIO } {
     let app=PanelState { id:id.to_u8() }
     if id==1 { read_place(mut app,b"/usr") }
     if id==2 {
-        let n=PanelIO.note(0,mut app.input.buf,128)
-        if n<0 || n>128 { app.locked=true } else { app.input.gap_start=n.to_u64() }
+        let n=PanelIO.note(0,mut app.input.buf,GB_CAP)
+        if n<0 || n>4096 { app.locked=true } else { app.input.gap_start=n.to_u64() }
     }
     if id==3 { run_tool(mut app,b"uname") }
     let t=ui_get_theme(0)

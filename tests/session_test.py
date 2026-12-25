@@ -152,6 +152,21 @@ with TemporaryDirectory() as tmp:
         expect("frame 2 7")
         assert (notes/"Note.txt").read_bytes()==b"Preserve me!unsaved"
         print("Pointer hit, maximize, snap, resize and dirty document continuity OK")
+        note=notes/"Note.txt"
+        note.write_bytes(b"external change")
+        send("text "+"a"*90)
+        expect("frame 2 8")
+        send("text "+"b"*90)
+        expect("frame 2 9")
+        send("save")
+        expect("frame 2 10")
+        assert "Note (attention)" in tree(2,"6.10") and note.read_bytes()==b"external change"
+        send("recover")
+        expect("frame 2 11")
+        assert (notes/"Recovered.txt").read_bytes()==b"Preserve me!unsaved"+b"a"*90+b"b"*90
+        send("close")
+        expect("closed 2")
+        print("External save conflict and no-clobber recovery OK")
         send("return")
         assert proc.wait(timeout=3)==0
         print("PTY commands, unknown command refusal, palette, line limit and quiet output OK")
