@@ -19,8 +19,11 @@ sha256sum -c SHA256SUMS
 test "$(cat /sys/class/net/usb0/carrier)" = 1
 if test -p private/control; then unlink private/control; fi
 mkfifo private/control
+home=/var/lib/rboxb-desktop
+volume=
 restore() {
     trap - EXIT HUP INT TERM
+    if test -n "$volume"; then umount "$volume" || echo "documents still mounted" >&2; fi
     "$init" start "$old"
     for i in $(seq 1 20); do
         if running && test ! -e "/run/rust-init/svc-start/$old"; then
@@ -34,6 +37,14 @@ restore() {
 }
 trap restore EXIT
 trap 'exit 1' HUP INT TERM
+if test -f "$home/documents.img"; then
+    test "$(stat -c '%u:%a' "$home")" = 0:755
+    test "$(stat -c '%u:%a:%s' "$home/documents.img")" = 0:600:8388608
+    test "$(stat -c '%u:%a' "$home/store")" = 0:755
+    mount -t ext2 -o loop,nosuid,nodev,noexec "$home/documents.img" "$home/store"
+    volume=$home/store
+    home=$volume
+fi
 "$init" stop "$old"
 for i in $(seq 1 15); do
     if grep -q "^$old[[:space:]]*stopped[*][[:space:]]*-" /run/rust-init/status; then
@@ -41,10 +52,10 @@ for i in $(seq 1 15); do
             if test "$duration" -gt 0; then timeout -k 2 "$duration" "$@"; else "$@"; fi
         }
         run setpriv --nnp /usr/bin/python3 -IS -c '
-import os, pwd, grp, stat
+import os, pwd, grp, stat, sys
 uid=pwd.getpwnam("nobody").pw_uid
 groups=[grp.getgrnam(g).gr_gid for g in ("video","input","audio")]
-home="/var/lib/rboxb-desktop"
+home=sys.argv[1]
 app=os.getcwd()+"/rbd-session"
 try:
     os.mkdir(home,0o700)
@@ -64,7 +75,7 @@ os.setgid(groups[0])
 os.setuid(uid)
 os.chdir(home)
 os.execv(app,["rbd-session","--trial"])
-' 9>&- <>private/control
+' "$home" 9>&- <>private/control
         exit 0
     fi
     sleep 1
