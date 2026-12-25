@@ -1,3 +1,30 @@
+Pi Zero 2 W | VC4 hardware writeback and HDMI counters, 2026-12-25
+Kernel 7.2.11-zero2w-r48, HDMI-A-1 1920 x 1080 at 60 Hz. See platform/VC4.md.
+The optional fixture uses platform/hdmi.c without changing the desktop build.
+
+  Hardware writeback    HDMI CRTC 97, separate TXP CRTC 64
+  32 frames             16 primary only and 16 with a centered 640 x 480 overlay
+  RGB pixels checked    66,355,200 matched, zero differences
+  Negative control      Detected one stale pixel at the end of a detached copy
+  HDMI callbacks        48 in the writeback phase, then 360 during the sweep
+
+  Full-speed sweep      359 of 359 single-refresh intervals, 60.000 Hz
+  KMS sequence          34074471 through 34074830
+  HDMI frame counter    34074469 through 34074828, constant offset of two
+  Active HVS lists      50 and 58, 180 samples each, paired with FB 261 and 262
+  Latch transitions     All 359 matched the preceding requested list
+  HVS underruns         0 before and after
+  GPU recoveries        0 before and after
+
+  The slow writeback phase tested RGB values. The 60 Hz sweep independently
+  tested cadence and hardware latching. No HDMI CRC source or external
+  capture device was available. The raw gray8 checker passed synthetic
+  frames and rejected a split frame and a short frame. USB view resumed.
+  ARM64 test executable SHA-256
+  466cfbbec597ab98d1a26659997a6f98686fabc81b44e41dc871cd570c8b1733
+  Decompressed tests/pi-scanout.txt.gz SHA-256
+  73c6685cea9ace151e7efd10ceee98290a212a793b9818a91b92756ad818836d
+
 Pi Zero 2 W | Verified flip state and level preparation, 2026-12-25
 See platform/VC4.md and platform/REVIEW-c12458a.md. Earlier trials follow.
 

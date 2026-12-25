@@ -83,3 +83,33 @@ To check a physical run, set `RBD_FLIP_TRACE=1` on the desktop process and captu
 Without direct presentation the worker brackets its BGRA to RGBA copy with [DMA-BUF CPU synchronization](https://docs.kernel.org/driver-api/dma-buf.html). It finishes before the driver can reuse the image. Hidden windows skip conversion. The compositor snapshots client pixels before release. Timing and ownership checks cannot establish an optical guarantee about a monitor.
 
 Run `python3 -ISu tests/game_test.py /path/to/rbd-session` as a non-root Linux user. Run CTest with the vc4 fixture enabled to exercise synthetic transfers and delayed releases. See [measured results](../RESULTS-SESSION.txt) for the physical trials. No game assets, engine executable, modified renderer binary, loader or privileged service ship here.
+
+## Onboard scanout checks
+
+The Pi Zero 2 W running 7.2.11-zero2w-r48 exposed no [DRM frame CRC source](https://docs.kernel.org/gpu/drm-uapi.html) on the HDMI controller. I checked all four controllers and the matching Bootstrapo kernel source. The HDMI frame counter counts refreshes and the HVS active display list identifies the latched composition. Neither value encodes the output pixels. The userspace Vulkan driver runs before scanout and cannot supply this missing measurement.
+
+The [VC4 transposer](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/vc4/vc4_txp.c) has a dedicated display controller. The [hardware fixture](../tests/scanout.c) uses the same framebuffers and geometry on HDMI and the transposer. It waits for a confirmed HDMI flip, keeps both inputs stable, waits for a successful [writeback fence](https://docs.kernel.org/gpu/drm-kms.html), disables the transposer and checks every RGB pixel. It also checks that a stale last pixel is rejected. This tests composition with a second pass through hardware. It cannot detect a fault confined to HDMI or the panel.
+
+The separate full-speed sweep uses the desktop's damage and page-flip path without writeback. A 32-pixel stripe moves from left to right over 360 refreshes. The observer reads the HDMI frame counter and the HVS channel 1 requested and active lists after each event. A newly submitted list can already be pending by the time the previous flip is sampled. The checker therefore compares each request with the **next** active list. If the observer is delayed, a timing or register mismatch makes the measurement inconclusive. Replay the saved [Pi log](../tests/pi-scanout.txt.gz) from the repository root without hardware.
+
+```sh
+gzip -dc tests/pi-scanout.txt.gz | python3 -IS tests/scanout.py --check
+```
+
+### Repeating the test
+
+Build this optional fixture on arm64 Linux with libdrm headers or cross-compile with the same compiler and sysroot used by the desktop. It adds nothing to the desktop executable.
+
+```sh
+cc -O3 -Wall -Wextra -Werror -fPIE -pie -ffunction-sections -fdata-sections \
+  -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wl,--gc-sections,-z,relro,-z,now,-z,noexecstack \
+  $(pkg-config --cflags libdrm) tests/scanout.c platform/client-abi/rbd_client.c \
+  $(pkg-config --libs libdrm) -o scanout
+./scanout --probe
+```
+
+Only `--probe` can run while the desktop owns the display. For `--verify`, use an idle dedicated seat at 1920 × 1080, 60 Hz and a supervisor that restores the previous session even on failure. The supervisor runs the fixture as a non-root video user with sole DRM master access and a timeout. It pipes stdout into `python3 -ISu tests/scanout.py --observe` and saves the result. Only the observer needs read access to the two VC4 register dumps under `/sys/kernel/debug/dri/0`. Use an existing trusted read-only debugfs view or a private mount namespace. Check both exit codes, inspect the underrun and recovery counters before and after, and replay the log with `--check`. The observer is specific to this board's channel routing and sample timing.
+
+### External capture
+
+A lossless HDMI receiver can check the stripe downstream of the display controller. Preserve the original progressive frames, keep a one-to-one mapping of pixels and frames, and trim to the 360 frames starting with the stripe touching the left edge. Feed tightly packed full-range 1920 × 1080 gray8 data to `python3 -IS tests/scanout.py --gray`. It checks every row against the expected stripe at a threshold of 216. Scaling, brightness changes, frame duplication, timing conversion or bad trimming can also cause failures. This test detects splits that change stripe position. It cannot detect every color error, a monitor fault or behavior in untested workloads. Only synthetic streams have exercised this input so far.

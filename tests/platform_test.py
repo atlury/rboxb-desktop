@@ -118,3 +118,15 @@ with tempfile.TemporaryDirectory() as d:
     root.chmod(0o755)
     refused(PermissionError,cache)
 print("Private game cache reuse, version separation and directory checks OK")
+
+import io, scanout
+def stripe(frame):
+    x=frame*1888//359
+    return (b"\x60"*x+b"\xe8"*32+b"\x90"*(1888-x))*1080
+
+images=iter(stripe(i) for i in range(360))
+scanout.capture(SimpleNamespace(read=lambda size:next(images,b"")))
+half=1920*540
+refused(ValueError,lambda:scanout.capture(io.BytesIO(stripe(0)[:half]+stripe(1)[half:])))
+refused(ValueError,lambda:scanout.capture(io.BytesIO(stripe(0)[:-1])))
+print("Synthetic capture accepts the clean sweep and rejects a mixed frame and truncation")
