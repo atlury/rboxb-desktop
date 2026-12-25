@@ -1,7 +1,6 @@
 namespace rbd
 
-// Full 24-app interactive showcase + DSP VU bars + Workspaces/Replicants/Hey/Extra Themes
-// rendered visibly live into a crisp 640x400 BeOS/Olo desktop (`rbd-desk --apps24`).
+// The 24-app gallery renders deterministic examples. It does not launch application processes.
 
 fn live24_render_fb(ws: u32, theme_choice: u8) -> Framebuffer {
     // Support all 5 extra WCAG-verified theme presets (Platinum/Amiga/Aqua/Solarized/TokyoNight)!

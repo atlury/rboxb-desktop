@@ -1,0 +1,41 @@
+USB trial on Raspberry Pi Zero 2 W, Bootstrapo 7.2.11-zero2w-r48 aarch64
+Source SHA-256 b40f5c98c4d5fdefb1522dffe78dc551ed866c61ccd66346d92cb61331e7d111
+rbd-session 227632 bytes 30d0ca557a2f5668e0a7348a6d669fe3ef409aa665cbb0faf9f6eb45e68a8921
+platform/pi-session.png 117b1fe6cbaa6d8891b12f656832cea1e33a4446d31b520c3e6c0450517d2898
+
+Two byte-identical cross-builds using Blood 3118b9b4, Cortex-A53 IR profile and GNU ARM64 linker.
+ELF inspection found PIE, GNU_RELRO, BIND_NOW and a non-executable stack.
+Dynamic dependencies were libdrm.so.2, libc.so.6 and ld-linux-aarch64.so.1.
+
+Build checks
+SESSION_OK checks 8 width samples x 6 height samples x 4 window rectangles and all 16 visibility masks.
+On a disposable copy, removing the reserved right margin failed Blood check and build at SESSION_OK.
+Adding an extra slice length in the foreign declaration failed the emitted IR signature check.
+The IR check compares against an explicit interface table. C implementation behavior needs separate tests.
+
+Headless Pi checks
+tests/session_test.py passed, including three consecutive repeat runs.
+All four client processes were children of the server with NoNewPrivs 1 and Seccomp 2.
+Named folder selection, stale frame rejection, save and reopen, stale process rejection,
+stopped editor, named calculator presses, partial damage, move, crash and relaunch passed.
+All five fixed PTY diagnostics completed. An unknown command produced an error state.
+The headless tests use independent temporary directories. No control or display devices are opened.
+
+Live HDMI checks
+Preferred mode 1920 x 1080 at 60 Hz, connector 36, CRTC 97, primary plane 89, XBGR8888.
+Initial atomic test and page flips completed. The USB trial used no persistent boot changes.
+Saved an 84-byte note and reopened it in a fresh StyledEdit process. Verified through DRM readback.
+Stopped that process, activated 7 + 5 = by button name and observed 12 in the hardware framebuffer.
+Before and after bytes matched over both the editor and terminal windows. Resumed the editor.
+
+Idle sample over 60.11 seconds from /proc/uptime
+All five processes remained asleep at both samples. User and system ticks were unchanged.
+Input thread nice 0, rendering nice 1. Input and all four client threads had zero context switch deltas.
+The display thread recorded 3 additional voluntary context switches.
+Resident size in KiB at both samples
+rbd-session 25800   Tracker 3644   StyledEdit 3640   Terminal 3652   DeskCalc 3252
+RSS counts shared pages per process and excludes some kernel allocations.
+
+The display owner had no new privileges and no seccomp filter. Clients shared the same UID.
+Landlock was disabled. This run does not qualify hostile client isolation, real-time input latency,
+direct client scanout, synchronized playback or full desktop compatibility. See PORT.md.

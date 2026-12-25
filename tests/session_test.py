@@ -1,0 +1,141 @@
+"""Run as a non-root user on the Pi. No display or USB device is opened."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import os, queue, signal, subprocess, sys, threading, time
+
+binary = Path(sys.argv[1]).resolve()
+if os.getuid() == 0:
+    raise SystemExit("Run as the desktop user")
+
+def read():
+    return lines.get(timeout=6)
+
+def expect(prefix):
+    for _ in range(48):
+        line = read()
+        if line.startswith(prefix):
+            return line
+        assert not line.startswith("closed "), (line, prefix)
+    raise AssertionError(prefix)
+
+def send(cmd):
+    print(cmd, file=proc.stdin, flush=True)
+
+def tree(app, version):
+    send("tree")
+    assert expect("window ") == f"window {app} {version}"
+    nodes = {}
+    while True:
+        line = read()
+        if line == "end":
+            return nodes
+        kind, x, y, w, h, name = line.split(" ", 5)
+        assert kind in ("button","label") and name not in nodes
+        assert 0 <= int(x) < int(x)+int(w) <= 1280
+        assert 0 <= int(y) < int(y)+int(h) <= 800
+        nodes[name] = (int(x), int(y))
+
+with TemporaryDirectory() as tmp:
+    notes = Path(tmp)/"notes"
+    notes.mkdir(mode=0o700)
+    proc = subprocess.Popen([binary,"--headless"], cwd=tmp, stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, text=True)
+    lines = queue.Queue()
+    def pump():
+        for row in proc.stdout:
+            lines.put(row.strip())
+    threading.Thread(target=pump,daemon=True).start()
+    try:
+        print(expect("nice "))
+        children = {}
+        for i in range(1,5):
+            children[i] = int(expect(f"launch {i} pid ").split()[-1])
+        assert len(set(children.values())) == 4
+        assert {int(expect("frame ").split()[1]) for _ in range(4)} == {1,2,3,4}
+        for pid in children.values():
+            status = Path(f"/proc/{pid}/status").read_text().splitlines()
+            assert "NoNewPrivs:\t1" in status and "Seccomp:\t2" in status
+            assert f"PPid:\t{proc.pid}" in status
+        assert "/etc" in tree(1,"1.2")
+        send("click 1.2 /etc")
+        expect("frame 1 3")
+        send("click 1.2 /etc")
+        expect("refused")
+        send("key b")
+        expect("frame 1 4")
+        assert "Location" in tree(1,"1.4")
+        print("Four independent processes, kernel filters, named navigation, stale frame refusal OK")
+
+        send("open StyledEdit")
+        send("text Preserve me")
+        expect("frame 2 3")
+        send("close")
+        expect("frame 2 4")
+        assert "Note (attention)" in tree(2,"2.4")
+        send("click 2.4 Save")
+        expect("frame 2 5")
+        assert (notes/"Note.txt").read_bytes() == b"Preserve me"
+        assert (notes/"Note.txt").stat().st_mode & 0o777 == 0o600
+        send("close")
+        expect("closed 2")
+        send("open StyledEdit")
+        new = int(expect("launch 2 pid ").split()[-1])
+        assert new != children[2]
+        expect("frame 2 2")
+        send("click 2.2 Save")
+        expect("refused")
+        send("text !")
+        expect("frame 2 3")
+        send("save")
+        expect("frame 2 4")
+        assert (notes/"Note.txt").read_bytes() == b"Preserve me!"
+        print("Dirty close refusal, private save, reopen, stale instance refusal and second save OK")
+
+        os.kill(new,signal.SIGSTOP)
+        for _ in range(100):
+            if "State:\tT" in Path(f"/proc/{new}/status").read_text():
+                break
+            time.sleep(0.01)
+        else:
+            raise AssertionError("editor did not stop")
+        send("open DeskCalc")
+        a = tree(4,"4.2")
+        assert {"7","+","5","="} <= a.keys()
+        for epoch,key in enumerate("7+5=",2):
+            send(f"click 4.{epoch} {key}")
+            expect(f"frame 4 {epoch+1}")
+        assert expect("damage ") != "damage 0 0 1280 800"
+        send("move left")
+        b = tree(4,"4.6")
+        assert a["7"][0] - b["7"][0] == 48
+        assert "State:\tT" in Path(f"/proc/{new}/status").read_text()
+        os.kill(new,signal.SIGKILL)
+        expect("closed 2")
+        send("open StyledEdit")
+        expect("frame 2 2")
+        assert "Note" in tree(2,"6.2")
+        print("Stopped peer, calculator input, partial update, movement, crash, relaunch OK")
+
+        send("open Terminal")
+        for epoch,tool in enumerate(("uname","date","uptime","id","whoami"),2):
+            assert tool in tree(3,f"3.{epoch}")
+            send(f"click 3.{epoch} {tool}")
+            expect(f"frame 3 {epoch+1}")
+            assert "Command" in tree(3,f"3.{epoch+1}")
+        send("run unknown")
+        expect("frame 3 8")
+        assert "Command (attention)" in tree(3,"3.8")
+        send("palette")
+        send("key 4")
+        assert "Expression" in tree(4,"4.6")
+        send("x"*97+"open Terminal")
+        assert "Expression" in tree(4,"4.6")
+        time.sleep(0.3)
+        assert lines.empty()
+        send("return")
+        assert proc.wait(timeout=3)==0
+        print("PTY commands, unknown command refusal, palette, line limit and quiet output OK")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()

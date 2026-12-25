@@ -3,11 +3,13 @@
 #include <sys/socket.h>
 
 // Consume at most one packet per ready panel. Disconnect the panel on a negative result.
-int rbd_step(RbdPanel *p, uint8_t *scene, unsigned side) {
+int rbd_receive(RbdPanel *p, uint8_t *scene, size_t stride, size_t bytes) {
     RbdClientWin *w=&p->win;
     RbdWireHdr h;
     int flags=MSG_TRUNC|MSG_DONTWAIT;
-    if (side>1) return -1;
+    const size_t row=(size_t)w->width*4;
+    if (!scene || !row || !w->height || stride<row || bytes<row ||
+        w->height-1>(bytes-row)/stride || w->size!=row*w->height) return -1;
     if (p->awaiting) {
         if (recv(w->sock,p->staging,p->awaiting,flags)!=p->awaiting) return -1;
         p->staged=p->awaiting/sizeof(RbdNode);
@@ -15,7 +17,7 @@ int rbd_step(RbdPanel *p, uint8_t *scene, unsigned side) {
         for (unsigned i=0;i<p->staged;i++) {
             const RbdNode *n=&p->staging[i];
             if (!n->name[0] || !memchr(n->name,0,sizeof n->name) || n->x1<0 || n->y1<0 ||
-                n->x2<=n->x1 || n->y2<=n->y1 || n->x2>PANEL_W || n->y2>PANEL_H) return -1;
+                n->x2<=n->x1 || n->y2<=n->y1 || (unsigned)n->x2>w->width || (unsigned)n->y2>w->height) return -1;
         }
         return 0;
     }
@@ -28,10 +30,9 @@ int rbd_step(RbdPanel *p, uint8_t *scene, unsigned side) {
         return 0;
     }
     if (h.op!=RBD_OP_COMMIT || w->epoch==UINT32_MAX || h.epoch!=w->epoch+1 ||
-        h.len!=w->back || w->size!=PANEL_W*PANEL_H*4) return -1;
-    const size_t row=PANEL_W*4;
-    for (unsigned y=0;y<PANEL_H;y++)
-        memcpy(scene+(2*y+side)*row,w->pixels[w->back]+y*row,row);
+        h.len!=w->back) return -1;
+    for (unsigned y=0;y<w->height;y++)
+        memcpy(scene+y*stride,w->pixels[w->back]+y*row,row);
     // A tree is authoritative only with its corresponding commit.
     p->count=p->staged;
     memcpy(p->nodes,p->staging,p->count*sizeof(RbdNode));
@@ -39,6 +40,12 @@ int rbd_step(RbdPanel *p, uint8_t *scene, unsigned side) {
     w->epoch=h.epoch;
     w->back^=1;
     return rbd_offer_release(w)?-1:1;
+}
+
+int rbd_step(RbdPanel *p, uint8_t *scene, unsigned side) {
+    size_t row=PANEL_W*4;
+    if (side>1 || p->win.width!=PANEL_W || p->win.height!=PANEL_H) return -1;
+    return rbd_receive(p,scene+side*row,row*2,row*(2*PANEL_H-side));
 }
 
 // Check an opaque grant and frame again at dispatch. Zero revokes all queued actions.

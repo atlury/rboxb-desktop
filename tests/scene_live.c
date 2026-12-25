@@ -39,9 +39,12 @@ static void boundary(void) {
     RbdPanel p={0};
     assert(!socketpair(AF_UNIX,SOCK_SEQPACKET,0,f));
     p.grant=1;
-    p.win=(RbdClientWin){.sock=f[0],.win_id=1,.epoch=1};
+    p.win=(RbdClientWin){.sock=f[0],.win_id=1,.epoch=1,.width=PANEL_W,.height=PANEL_H,.size=ROW*PANEL_H};
     RbdWireHdr h={RBD_PROTO_MAGIC,RBD_OP_TREE,1,1,sizeof(RbdNode)};
-    assert(!rbd_send_all(f[1],&h,sizeof h) && !rbd_step(&p,frame,0) && p.awaiting);
+    assert(!rbd_send_all(f[1],&h,sizeof h));
+    assert(rbd_receive(&p,frame,ROW-1,sizeof frame)<0);
+    assert(rbd_receive(&p,frame,ROW,ROW*PANEL_H-1)<0);
+    assert(!rbd_step(&p,frame,0) && p.awaiting);
     assert(!rbd_dispatch(&p,1,1,"Toggle"));
     assert(!rbd_send_all(f[1],&h,sizeof h) && rbd_step(&p,frame,0)<0);
     p.awaiting=0;

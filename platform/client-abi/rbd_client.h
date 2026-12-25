@@ -15,6 +15,7 @@ extern "C" {
 #define RBD_OP_COMMIT   3U
 #define RBD_OP_CLICK    4U
 #define RBD_OP_ACK      5U
+#define RBD_OP_INPUT    7U // Private, ordered application input
 #define RBD_OP_RELEASE  6U // Explicit buffer-release fence notification (no tearing!)
 
 #define RBD_ROLE_WINDOW 0U

@@ -4,6 +4,14 @@ A BeOS-inspired desktop and private agent screens built in Blood. The interactiv
 
 The core uses integer rendering and standalone executables with limited Blood effects. Optional platform code connects to AppKit, Linux input, shared memory and DRM/KMS. Local operation has no dependency on an enterprise directory, Samba or AD.
 
+## Live Pi session
+
+The [physical USB trial](platform/PI.md#usb-desktop-trial) has one display owner and four independent application processes. Tracker browses six read-only places. StyledEdit saves a short session note. Terminal hosts five fixed diagnostic commands. DeskCalc evaluates rational expressions. Control the focused app through the authorized local FIFO. Boot stays unchanged.
+
+[See which of the 24 app families and eight engine areas are connected](PORT.md) and [what was tested on HDMI](RESULTS-SESSION.txt). The VM demo, gallery, toolkit tests and private agent screens still run separately.
+
+![Pi HDMI capture of the four live windows at 1920 × 1080](platform/pi-session.png)
+
 ## Try the desktop
 
 After building with the toolchain below, try a window transition, inspect a private screen or run the dual-output VM check.
@@ -20,7 +28,7 @@ Use `olo-screen --repl` only from a trusted local console. The [Unix socket adap
 
 ## Physical Pi and direct toolkit checks
 
-The [Pi Zero 2 W report](RESULTS-PI.txt) records the Cortex-A53 binaries, offscreen GPU checks and silent HDMI clock test. Follow the [hardware runbook](platform/PI.md) for the board build and USB workflow. The Pi test leaves the active desktop alone.
+The [Pi Zero 2 W report](RESULTS-PI.txt) records the Cortex-A53 binaries, offscreen GPU checks and silent HDMI clock test. Follow the [hardware runbook](platform/PI.md) for the board build and USB workflow. The headless checks leave the active desktop alone. The optional USB trial takes over HDMI until the trial ends.
 
 On Linux with Qt 6.4.2 development and private headers, GTK 4, CMake and pkg-config, run the two independent clients in both panel positions.
 
@@ -96,7 +104,7 @@ The showcase and application gallery use fixture data. The Blood policy models b
 
 - **`src/deep.blood` (`DEEP_OK`):** RFC 1951 `BTYPE=10` canonical Huffman Kraft/code-length table + streaming `BandStream` (`adler32_combine`), `Q2` subpixel glyph phasing + bold dilation, 8-shape per-app `HVIF` icon library, RFC 4330 `SNTPv4` 48-byte packet codec, and dual-head per-CRTC flip isolation.
 - **`src/codec_ext.blood` (`CODEC_OK`):** `adler32_combine`, Horspool lazy-match heuristic, stored lossless PNG encode/decode roundtrip (CRC/Adler checked), 3 gradient **`HVIF` icon packs** (`Classic`, `BeOS`, `Monochrome`), and real SFNT `.ttf` glyph-to-`Framebuffer` hook (`tests/ttf_file_test.py` verified against `Arial.ttf`, `upm=2048`).
-- [Application gallery](src/live24.blood) draws 24 sample application panels with `rbd-desk --apps24`.
+- [Application gallery](src/live24.blood) lists 24 application names and draws selected examples with `rbd-desk --apps24`.
 - [Interactive desktop](src/live.blood) shares hit order and paint order. Commands include `pointer`, `alttab`, `drag`, `max`, `min`, `restore`, `resize`, `snap`, `rollup`, `close`, `reopen`, `key`, `palette`, `olobounds` and `wmstate`. See the VM frames [before](platform/qemu-kms-live-before.png) and [after](platform/qemu-kms-live-after.png) opening the palette.
 - **`src/audio.blood` (`AUDIO_OK`), `src/compositor.blood` (`COMP_OK`), `src/apps2.blood` (`APPS2_OK`), `src/bfs_wal.blood` (`BFS_OK`).**
 - **Full bare-kernel QEMU `x86_64` hardware CI (`platform/kms_ci_init.c`, `platform/full-qemu-ci.sh`):**
