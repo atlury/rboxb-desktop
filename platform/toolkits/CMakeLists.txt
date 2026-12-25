@@ -47,6 +47,7 @@ set_tests_properties(tray PROPERTIES TIMEOUT 10)
 add_executable(playback ../../tests/playback_test.c ../playback.c)
 target_compile_options(playback PRIVATE -UNDEBUG)
 target_link_libraries(playback PRIVATE rbd util ALSA::ALSA pthread)
+target_link_options(playback PRIVATE -Wl,--wrap=snd_pcm_wait,--wrap=snd_pcm_writei,--wrap=snd_pcm_delay)
 add_test(NAME playback COMMAND playback)
 set_tests_properties(playback document input-events PROPERTIES TIMEOUT 10)
 # VC4 exports the app-server callbacks from a separate game-side module.

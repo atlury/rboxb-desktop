@@ -24,11 +24,20 @@ export BOOTSTRAPO_VC4_NATIVE_WSI_IMAGES=1
 
 Check that the loader exposes vkCreateXlibSurfaceKHR. The installed Pi loader 1.4.360 did not expose it. The trial used an isolated Debian bookworm arm64 libvulkan1 in the game process. It did not replace the system loader.
 
-## Startup timing
+## Preparing the first scene
 
-The benchmark historically forced BOOTSTRAPO_VC4_PIPELINE_CACHE_DISABLE=1. This repeats expensive driver work on the first scene. For repeated runs, remove that override and set BOOTSTRAPO_VC4_PIPELINE_CACHE_DIR to a private cache directory owned by the game user. Use a trusted parent, mode 0700, and a separate directory per driver build. Never import a cache from another user. The Pi experiment used an isolated temporary cache. No system-wide setting changed.
+The Bootstrapo benchmark forced `BOOTSTRAPO_VC4_PIPELINE_CACHE_DISABLE=1`. The [game launcher](vc4_cache.py) removes that override and sets the driver's pipeline cache directory before the engine loads Vulkan. Run it as the game user with the game side of the socket pair already on fd 3. Use a trusted, absolute cache root owned by that user with mode 0700. Supply the exact driver library selected by the ICD.
 
-A warm cache reduces the first draw cost. It cannot eliminate level loading, all first-use work or a full desktop redraw during a focus change. Measure the first scene separately from steady presentation.
+```sh
+python3 -IS platform/vc4_cache.py /run/game/cache ioquake3 \
+  /usr/lib/librpi-vk-driver.so /opt/game/ioquake3
+```
+
+On a writable system choose a persistent directory under the user's private cache instead. The Pi trial used a dedicated 4 MiB filesystem in `/var/cache/rboxb-desktop/vc4.img` because the root filesystem had no unreserved space. The supervisor mounted it at the cache root with `loop,nosuid,nodev,noexec` inside a private mount namespace before dropping privileges. It unmounted it after the game exited. There is no boot mount. Only the game user should have access. The driver manages its own entries. Each game ID and driver SHA-256 gets a separate directory. This partitions data and does not authenticate the driver or isolate two processes sharing a UID. Keep the parent and driver trusted. The cache is disposable. Remove old generations only when the game is stopped.
+
+After loading the level and materials, call `rbd_vc4_prepare(draw, scene)` once on the presentation thread. The callback draws the opening view through the real acquire and present calls below. Do this before starting the gameplay clock. It retires an active overlay first and keeps the rehearsal image out of the display path. Do not advance the simulation in the callback. Treat failure as a failed loading step. This moves first-use work into loading and can extend it. Effects absent from the view may still compile later.
+
+For ioquake3, include [rbd_q3_prepare.h](client-abi/rbd_q3_prepare.h) after the renderer declarations. At the end of registration, after flushing pending work and when the world is available, pass a valid 640 × 480 level camera to `rbd_q3_prepare(&openingCamera)`. The engine or map supplies the initial view. The trial used the measured opening camera of one local map. No game-specific coordinates are built into the desktop.
 
 ## Controls and permissions
 
@@ -65,7 +74,11 @@ return rbd_vc4_present(vkQueuePresentKHR, queue, &presentInfo);
 
 In direct mode the adapter hands the completed VC4 DMA-BUF to KMS via the desktop's private socket. No game pixels pass through CPU mapping, conversion or the compositor's snapshots on this path. Only the captured, unobscured game uses the plane. It has a fixed position during capture. The desktop validates geometry, tests the initial atomic configuration and retains at most four imported buffers of at most 4 MiB each. Releasing capture disables the overlay in a display commit. Unsupported imports fall back to the ordinary path. Never grant this mode to an untrusted peer. A writer that ignores ownership or supplies an unsignaled fence can disrupt display.
 
-The driver holds the newest image. The game adapter also protects the prior image until the compositor confirms a matching [KMS flip](https://docs.kernel.org/gpu/drm-kms.html). The engine may render into a different image in the meantime. The server queues one atomic submission at a time and requires a matching nonzero cookie. A timeout, duplicate or wrong completion does not grant reuse. The primary desktop keeps both scanout pages. The [Lean model](../proofs/Scanout.lean) proves stability of held images for arbitrary modeled traces under these ownership and completion assumptions. It does not verify the driver, compiler, hardware or the correspondence of every program instruction to a model step.
+The driver holds the newest image. The game adapter also protects the prior image until the compositor confirms a matching [KMS flip](https://docs.kernel.org/gpu/drm-kms.html). The engine may render into a different image in the meantime. The server queues one atomic submission at a time. It never requests an asynchronous page flip. Before retiring a page it checks the event cookie, display controller, advancing vblank sequence and the kernel's current sequence. It reads back the primary and any active or changing overlay plane, including the disabled state. A mismatch or missing confirmation stops presentation without authorizing reuse. The primary desktop keeps both scanout pages. The display path requires identified [DRM events and sequence queries](https://docs.kernel.org/gpu/drm-uapi.html) on the target.
+
+The [Lean model](../proofs/Scanout.lean) proves stability of held images under the ownership and completion assumptions. It also proves the low 32-bit sequence test agrees with full counter ordering when each reference is less than half a counter cycle from the event. These results assume the kernel reports genuine flips, distinct images have distinct storage, and writers obey the handoff. A plane readback reflects the kernel's state. Neither the proof nor the trace observes pixels on the HDMI wire.
+
+To check a physical run, set `RBD_FLIP_TRACE=1` on the desktop process and capture stdout to a fast private log. Run `python3 tests/flip_trace.py < desktop.log` after cleanly closing the game and retiring the plane. Use a single captured game with at least 123 frames. The checker compares callbacks, sequence order and overlay transitions, then reports all game intervals and the subset after 120 frames. Keep tracing off for normal use.
 
 Without direct presentation the worker brackets its BGRA to RGBA copy with [DMA-BUF CPU synchronization](https://docs.kernel.org/driver-api/dma-buf.html). It finishes before the driver can reuse the image. Hidden windows skip conversion. The compositor snapshots client pixels before release. Timing and ownership checks cannot establish an optical guarantee about a monitor.
 

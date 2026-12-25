@@ -6,6 +6,12 @@ int main(void) {
     uint8_t data[LINE];
     headless=1;
     assert(!socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,queue));
+    // A click queued before the widget changed names is stale, not malformed.
+    RbdClientWin w={.sock=queue[0],.win_id=5,.epoch=4};
+    struct { RbdWireHdr h; char name[32]; } click={{RBD_PROTO_MAGIC,RBD_OP_CLICK,5,3,32},"Old"};
+    assert(send(queue[1],&click,sizeof click,0)==sizeof click && rbd_action(&w,"New")==RBD_STALE);
+    click.h.epoch=4;
+    assert(send(queue[1],&click,sizeof click,0)==sizeof click && rbd_action(&w,"New")==-1);
     // Restore an obscured rectangle before capturing the next overlapping one.
     W=5; H=3;
     uint32_t pixels[15];
@@ -32,6 +38,10 @@ int main(void) {
         assert(!complete_page(i) && scanning==&pages[(i-1)&1] && !submitted && !until);
         assert(complete_page(i)<0);
     }
+    crtc=97;
+    assert(valid_flip(97,7,6,7) && valid_flip(97,0,UINT32_MAX,1));
+    assert(!valid_flip(0,7,6,7) && !valid_flip(97,7,7,8));
+    assert(!valid_flip(97,7,8,8) && !valid_flip(97,8,7,7));
     submitted=scanning;
     assert(complete_page(cookie)<0);
     submitted=scanning=NULL;

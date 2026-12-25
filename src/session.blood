@@ -328,9 +328,9 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                     if mouse.y<41 && mouse.x>=w-40 { shelf=Shelf { folded:shelf.search || !shelf.folded } }
                     else if mouse.y<41 { shelf=Shelf { folded:shelf.folded, search: !shelf.search } }
                     else if shelf.folded && !shelf.search { continue }
-                    else if !shelf.search && mouse.y<70 { pick=if mouse.x<w-92 { 6u8 } else { 5u8 } }
+                    else if !shelf.search && mouse.y<70 { pick=if mouse.x<w-92 { PANEL_CALENDAR } else { PANEL_CLOCK } }
                     else if !shelf.search && mouse.y<TRAY_TOP { mark=tray_at(w,mouse.x,mouse.y) }
-                    else if !shelf.search && mouse.y<TRAY_TOP+tray_drop(tray) { pick=7 }
+                    else if !shelf.search && mouse.y<TRAY_TOP+tray_drop(tray) { pick=PANEL_ACTIVITY }
                     else if !shelf.search && mouse.y<first { desk=desk_at(w,mouse.x,mouse.y-tray_drop(tray)) }
                     else if mouse.y>=first && mouse.y<first+(h-first-12)/shelf_step(h)*shelf_step(h) {
                         let step=shelf_step(h)

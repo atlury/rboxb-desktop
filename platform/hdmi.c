@@ -38,7 +38,7 @@ static struct page *scanning,*submitted;
 static uintptr_t cookie;
 static int game_fd=-1;
 static unsigned capture_id;
-static int direct;
+static int direct,trace_flips;
 static struct {
     uint32_t plane,fb,next,fb_id;
     struct { uint32_t handle,fb; } images[4];
@@ -72,6 +72,9 @@ static uint32_t property(uint32_t obj,uint32_t type,const char *name,uint64_t *v
 static void discover(void) {
     card=open("/dev/dri/card0",O_RDWR|O_CLOEXEC);
     if (card<0 || drmSetClientCap(card,DRM_CLIENT_CAP_ATOMIC,1)) fail("atomic KMS");
+    uint64_t identified=0;
+    if (drmGetCap(card,DRM_CAP_CRTC_IN_VBLANK_EVENT,&identified) || !identified)
+        { errno=ENOTSUP; fail("identified flip events"); }
     drmModeRes *r=drmModeGetResources(card);
     if (!r) fail("resources");
     uint32_t mask=0;
@@ -184,9 +187,31 @@ static int complete_page(uintptr_t token) {
     return 0;
 }
 
-static void flipped(int fd,unsigned seq,unsigned sec,unsigned usec,void *token) {
-    if (fd!=card || complete_page((uintptr_t)token)) { errno=EPROTO; fail("unexpected flip"); }
-    if (flips<=8) printf("flip=%u sequence=%u time=%u.%06u\n",(unsigned)flips,seq,sec,usec);
+// Read back KMS state only after the event. No release on a mismatched
+// controller, stale vblank or unexpected framebuffer. Never poll a client.
+static int plane_matches(uint32_t id,uint32_t fb) {
+    struct drm_mode_get_plane state={.plane_id=id};
+    return !drmIoctl(card,DRM_IOCTL_MODE_GETPLANE,&state) &&
+           state.crtc_id==(fb?crtc:0) && state.fb_id==fb;
+}
+
+static int valid_flip(uint32_t output,uint32_t seq,uint32_t prev,uint32_t current) {
+    return output==crtc && (!flips || (seq!=prev && seq-prev<=INT32_MAX)) &&
+           current-seq<=INT32_MAX;
+}
+
+static void flipped(int fd,unsigned seq,unsigned sec,unsigned usec,unsigned output,void *token) {
+    static uint32_t prev;
+    uint64_t current,ns;
+    struct page *primary=submitted?submitted:scanning;
+    if (fd!=card || !primary || !until || drmCrtcGetSequence(card,crtc,&current,&ns) ||
+        !valid_flip(output,seq,prev,(uint32_t)current) || !plane_matches(plane,primary->fb) ||
+        ((scan.changing || scan.fb) && !plane_matches(scan.plane,scan.changing?scan.next:scan.fb)) ||
+        complete_page((uintptr_t)token)) { errno=EPROTO; fail("unconfirmed flip"); }
+    prev=seq;
+    if (flips<=8 || trace_flips)
+        printf("flip=%u sequence=%u time=%u.%06u primary=%u overlay=%u direct=%llu\n",
+            (unsigned)flips,seq,sec,usec,scanning->fb,scan.fb,(unsigned long long)scan.count);
 }
 
 struct area { unsigned x,y,r,b; };
@@ -351,6 +376,8 @@ int rbd_start(int action) {
     if (prctl(PR_SET_DUMPABLE,0) || prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)) return -1;
     setvbuf(stdout,NULL,_IONBF,0);
     direct=action==5;
+    const char *trace=getenv("RBD_FLIP_TRACE");
+    trace_flips=trace && !strcmp(trace,"1");
     if (direct) action=3;
     if (action==3 || action==4) {
         int kind=0;
@@ -893,7 +920,7 @@ int rbd_next(uint8_t *data,size_t cap) {
             if (!n || (n<0 && errno!=ENOBUFS && errno!=EAGAIN) || !connected()) return -1;
         }
         if (f[CLIENTS+2].revents) {
-            drmEventContext ctx={.version=2,.page_flip_handler=flipped};
+            drmEventContext ctx={.version=3,.page_flip_handler2=flipped};
             if (!(f[CLIENTS+2].revents&POLLIN) || drmHandleEvent(card,&ctx) || until) return -1;
             if (queued) return 200; // reborrow the newest frame, never retain a Blood pointer
         }

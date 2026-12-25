@@ -24,7 +24,7 @@
 
 static RbdClientWin win;
 static int64_t next;
-static int hidden,focus,displayed;
+static int hidden,focus,displayed,preparing;
 // Optional one-frame overlap. The driver withholds the newest image.
 // We additionally guard the preceding scanout until its flip has completed.
 #define NO_IMAGE UINT32_MAX
@@ -90,6 +90,7 @@ VkResult rbd_vc4_present(PFN_vkQueuePresentKHR present,VkQueue queue,const VkPre
         return VK_ERROR_INITIALIZATION_FAILED;
     offered=acquired;
     VkResult rc=present(queue,p);
+    if (preparing && rc!=VK_SUCCESS) preparing=-1;
     offered=acquired=NO_IMAGE;
     return rc;
 }
@@ -120,6 +121,16 @@ static int scan_frame(int fd,unsigned pitch) {
 static int retire(void) {
     if (finish()!=Success) return BadAccess;
     return displayed?scan_frame(-1,0):Success;
+}
+
+int rbd_vc4_prepare(void (*draw)(void *),void *scene) {
+    if (!draw || !win.size || preparing || acquired!=NO_IMAGE || offered!=NO_IMAGE ||
+        retire()!=Success || rbd_vc4_pump()) return -1;
+    preparing=1;
+    draw(scene);
+    int ok=preparing==2 && acquired==NO_IMAGE && win.size;
+    preparing=0;
+    return ok?0:-1;
 }
 
 void rbd_vc4_close(void) {
@@ -264,6 +275,11 @@ int BootstrapoXlibePresentDmaBuf(Display *d,Drawable id,GC gc,int fd,size_t byte
     if (!owns(d,id) || gc!=(GC)&win || fd<0 || async || w!=win.width || h!=win.height ||
         (displayed && latest!=NO_IMAGE && offered==NO_IMAGE) ||
         pitch<4*w || pitch%4 || h>bytes/pitch) return BadValue;
+    if (preparing) {
+        if (preparing!=1 || offered==NO_IMAGE) { preparing=-1; return BadAccess; }
+        preparing=2;
+        return Success;
+    }
     int state=ready();
     if (state<=0) return state?BadDrawable:Success;
     if (focus==RBD_DIRECT) return scan_frame(fd,pitch);

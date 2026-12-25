@@ -1,3 +1,45 @@
+Pi Zero 2 W | Verified flip state and level preparation, 2026-12-25
+See platform/VC4.md and platform/REVIEW-c12458a.md. Earlier trials follow.
+
+  Physical HDMI 1920 x 1080 at 60 Hz, VC4 overlay, four 640 x 480 images.
+  Local ioquake3 using one level and its measured opening view.
+  rbd-session arm64 543096 bytes, SHA-256
+  bed9a3a8f4e52ac16a090b103db248800a2f80c6796592341a94307c4ed82d83
+
+  All 672 display callbacks passed cookie, controller, sequence and plane
+  checks. The driver presented 664 images including the hidden rehearsal.
+  663 game images reached the overlay. The overlay was disabled before
+  preparation and again at shutdown. HVS underruns and GPU recoveries were
+  zero before and after. The game exited with status 0. USB view resumed.
+
+  Sample                       Rate   One refresh     Median        p95
+  Including level loading   47.57/s     647 / 662   16.667 ms  16.671 ms
+  After 120 game frames     60.00/s     542 / 542   16.667 ms  16.669 ms
+
+  tests/flip_trace.py checked the recorded display log and refused missing
+  callbacks, missing game count and missing shutdown confirmation. The
+  filtered flip and direct-frame record SHA-256 was
+  a7b0360ea3753698fb1f1c5844194fa6156a007797949cc638eea2b43f081a93
+  KMS readback confirms kernel state. This driver exposed no CRTC CRC
+  interface. There was no HDMI analyzer or optical measurement.
+
+  Preparation during level registration        Draw     First heavy frame
+  Headless desktop, fresh cache              617 ms                154 ms
+  Same cache after unmount and remount        66 ms                 33 ms
+  Physical HDMI, retained cache               73 ms                 31 ms
+
+  These are individual engine timings in milliseconds. The first heavy
+  frame still exceeded one refresh. The previous cache-only HDMI run below
+  took 58 ms. The new 4 MiB private volume held 52 pipeline entries using
+  912 KiB including filesystem directories. The test left the volume
+  unmounted and the system game, default loader and boot settings unchanged.
+
+  Linux arm64 Pi and amd64 container passed the game and desktop session
+  suites. Linux amd64 CTest passed all seven targets including finite PCM
+  recovery, stale renamed widgets and a hidden VC4 preparation frame.
+  See RESULTS.txt for host checks and proofs.
+
+Earlier trial
 Pi Zero 2 W | VC4 presentation and input, 2026-12-25
 Blood dev 3118b9b4. See platform/VC4.md for integration and trust assumptions.
 This section updates the earlier copied-window results below.

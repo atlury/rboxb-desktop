@@ -16,5 +16,8 @@ VkResult rbd_vc4_present(PFN_vkQueuePresentKHR present,VkQueue queue,const VkPre
 typedef void (*RbdInputFn)(unsigned type,unsigned code,int value);
 void rbd_vc4_input(RbdInputFn callback);
 int rbd_vc4_pump(void);
+// Run one normal paired frame on the presentation thread, before play.
+// The renderer owns the representative scene. No rehearsal pixels are published.
+int rbd_vc4_prepare(void (*draw)(void *),void *scene);
 void rbd_vc4_close(void);
 #endif

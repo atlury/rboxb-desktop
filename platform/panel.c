@@ -55,7 +55,7 @@ int rbd_connect(void) {
     static const char *const names[]={"",RBD_APPS(RBD_NAME)};
 #undef RBD_NAME
     prctl(PR_SET_NAME,names[win.win_id]);
-    if (prctl(PR_SET_DUMPABLE,0) || attach_service() || signal(SIGCHLD,SIG_IGN)==SIG_ERR || restrict_panel(0)) return -1;
+    if (prctl(PR_SET_DUMPABLE,0) || signal(SIGCHLD,SIG_IGN)==SIG_ERR || attach_service() || restrict_panel(0)) return -1;
     if (open("/dev/null",O_RDONLY)!=-1 || errno!=EPERM ||
         syscall(SYS_kill,getpid(),0)!=-1 || errno!=EPERM ||
         socket(AF_UNIX,SOCK_STREAM,0)!=-1 || errno!=EPERM) return -1;
@@ -606,7 +606,8 @@ static int attach_service(void) {
         struct timeval t={4,0};
         return setsockopt(service,SOL_SOCKET,SO_RCVTIMEO,&t,sizeof t);
     }
-    if (prctl(PR_SET_PDEATHSIG,SIGKILL) || getppid()!=owner || dup2(s[1],3)!=3 ||
+    if (signal(SIGCHLD,SIG_DFL)==SIG_ERR || prctl(PR_SET_PDEATHSIG,SIGKILL) ||
+        getppid()!=owner || dup2(s[1],3)!=3 ||
         fcntl(3,F_SETFD,FD_CLOEXEC)) _exit(1);
     if (tick>=0) {
         if (dup2(tick,4)!=4) _exit(1);

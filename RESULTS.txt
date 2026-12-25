@@ -2,7 +2,7 @@ blood 0.0.20 (#f331e353, store vintage #84dcf744)
 Blood dev 3118b9b4f3b4dc653c4e80c7a56d32129265ff2d
 Compiler SHA-256 8838577bb906c322438da3482ff7be10cd060878b2b793c27ecee187d346bda4
 Darwin 25.5.0 arm64
-Source SHA-256 cc43ec7ecfec2df40a67d7e6b13d3128f9c0090d7f1d96870cfb73110a7d0738
+Source SHA-256 48fc2afd92bfd5b5a0a28ccefb8710a41948f1061a6b826a80cf2f8b32aa40fc
 B5 targets: rbd-core rbd-render olo-screen rbd-desk rbd-auth rbd-share rbd-pqc rbd-pqc-wire rbd-mldsa
 Lean proofs: 9/9 passed (-DwarningAsError=true) [Lean (version 4.37.1, arm64-apple-darwin24.6.0, commit 6be762c4573d467cf3159beda61a8e74cc269a36, Release)]
 Binary run: rboxb-desktop passed 45 finite gates for theme region layout scene font raster vector wire display deskcalc vt500 query desk auth share pqc linux pma kit tile atlas hvif extras live audio comp apps2 bfs codec live24 deep kitx qryx gfxx gpos ddyn dmn aafn uiic uids brtk sbox olol entp perf
@@ -29,6 +29,7 @@ WM + REPL FUZZ OK: ptr_routing=ok adv=11/11 prop_steps=400/400 anchor_inv=ok olo
 Schedule private start, replay, scope, expiry, revocation, rollback, lock, uncertain outcome and torn record OK
 original desktop restored
 Agent framing, PTY cleanup, compiler declarations, A53 attributes and ELF gates OK
+Private game cache reuse, version separation and directory checks OK
 THEME theme.blood rejected check+build case 461
 THEME theme.blood rejected check+build case 2
 THEME theme.blood rejected check+build case 1001

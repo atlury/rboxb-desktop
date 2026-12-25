@@ -72,4 +72,18 @@ theorem acquireSafe (s : State) (latest prior : Held) (i : Nat) (pending : Bool)
   · simp [free, live, next, driver, guarded waiting]
   · simp [free, live, next, driver]
 
+-- Kernel events carry the low 32 bits of the vblank sequence. Assume the
+-- event and each reference are less than half a counter cycle apart.
+def delta32 (a b : Nat) : Nat :=
+  (a % 4294967296 + 4294967296 - b % 4294967296) % 4294967296
+
+theorem sequenceCheck (prev event current : Nat)
+    (prevNear : prev < event + 2147483648) (nextNear : event < prev + 2147483648)
+    (eventNear : event < current + 2147483648) (sampleNear : current < event + 2147483648) :
+    (event % 4294967296 ≠ prev % 4294967296 ∧
+      delta32 event prev ≤ 2147483647 ∧ delta32 current event ≤ 2147483647) ↔
+      prev < event ∧ event ≤ current := by
+  unfold delta32
+  omega
+
 end Scanout

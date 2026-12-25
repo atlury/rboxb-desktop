@@ -92,3 +92,29 @@ restore
 test "$mounts" = 2 && test "$starts" = 2 && test -z "$volume"
 """],check=True,timeout=5)
 print("Agent framing, PTY cleanup, compiler declarations, A53 attributes and ELF gates OK")
+
+import vc4_cache
+with tempfile.TemporaryDirectory() as d:
+    root=Path(d).resolve()
+    driver=root/"driver"
+    env={"BOOTSTRAPO_VC4_PIPELINE_CACHE_DISABLE":"1"}
+    def cache(name="vc4"):
+        vc4_cache.configure(env,root,name,driver)
+        assert "BOOTSTRAPO_VC4_PIPELINE_CACHE_DISABLE" not in env
+        return Path(env["BOOTSTRAPO_VC4_PIPELINE_CACHE_DIR"])
+    driver.write_bytes(b"build A")
+    first=cache()
+    (first/"warm").write_text("ok")
+    assert cache()==first and (first/"warm").read_text()=="ok"
+    assert cache("other")!=first
+    refused(ValueError,lambda:cache("../escape"))
+    first.chmod(0o755)
+    refused(PermissionError,cache)
+    first.rename(root/"old")
+    first.symlink_to(root/"old")
+    refused(OSError,cache)
+    driver.write_bytes(b"build B")
+    assert cache()!=first
+    root.chmod(0o755)
+    refused(PermissionError,cache)
+print("Private game cache reuse, version separation and directory checks OK")

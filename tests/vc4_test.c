@@ -71,9 +71,25 @@ static void *disable(void *arg) {
     assert(!rbd_offer_release(s));
     return NULL;
 }
+static void empty_draw(void *arg) { (void)arg; }
+
+static void loading_draw(void *arg) {
+    assert(rbd_vc4_prepare(empty_draw,NULL)<0);
+    VkSwapchainKHR chain1=(VkSwapchainKHR)arg;
+    uint32_t i=3;
+    VkPresentInfoKHR p={.swapchainCount=1,.pSwapchains=&chain1,.pImageIndices=&i};
+    assert(rbd_vc4_acquired(chain1,i)==VK_SUCCESS);
+    assert(rbd_vc4_present(fake_present,(VkQueue)arg,&p)==VK_SUCCESS);
+}
+
 static void overlap(RbdClientWin *s) {
     assert(!finish());
     if (win.pending) assert(!rbd_win_wait_release(&win,100));
+    assert(rbd_vc4_prepare(NULL,NULL)<0 && rbd_vc4_prepare(empty_draw,NULL)<0);
+    assert(!rbd_vc4_prepare(loading_draw,s));
+    char none;
+    assert(recv(s->sock,&none,1,MSG_DONTWAIT)<0 && errno==EAGAIN);
+    assert(win.epoch==s->epoch && !win.pending && !displayed && !job.active);
     rbd_vc4_input(observe);
     event(s,(RbdGameEvent){0,RBD_DIRECT,0});
     event(s,(RbdGameEvent){2,0,-888});
