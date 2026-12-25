@@ -1,0 +1,179 @@
+namespace rbd
+
+fn is_document(id: u8) -> bool { id==2 || id==14 || id==15 }
+fn document_name(id: u8) -> [u8] {
+    if id==14 { b"Notes.txt" } else if id==15 { b"People.txt" } else { b"Note.txt" }
+}
+
+fn utility_refresh(mut app: PanelState,cmd: [u8]) needs { PanelIO } {
+    app.status=0
+    if app.id<=6 { app.scroll=2048 }
+    if app.id==13 { return }
+    let n=PanelIO.fetch(cmd,mut app.data)
+    if n<0 || n>4096 { app.status=-1; return }
+    app.count=n.to_u64()
+    if app.id==16 {
+        let len=PanelIO.fetch(b"other",mut app.last.buf)
+        if len<0 || len>4096 { app.status=-1; return }
+        app.last.gap_start=len.to_u64()
+    }
+}
+
+fn utility_action(mut app: PanelState,line: [u8]) -> bool needs { PanelIO } {
+    if std.bytes.eq(line,b"refresh") || std.bytes.eq(line,b"toggle") {
+        utility_refresh(mut app,line)
+        app.scroll=if app.id<=6 { 2048 } else { 0 }
+        return true
+    }
+    if std.bytes.eq(line,b"key down") || std.bytes.eq(line,b"key right") {
+        if app.scroll>=4096 { return false }
+        app.scroll+=1
+    } else if std.bytes.eq(line,b"key up") || std.bytes.eq(line,b"key left") {
+        if app.scroll==0 { return false }
+        app.scroll-=1
+    } else { return false }
+    true
+}
+
+fn two_digits(mut out: std.bytes.Bytes,n: u8) {
+    out.push_byte(48+n/10)
+    out.push_byte(48+n%10)
+}
+
+fn date_panel(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) {
+    let now=0u64
+    for i: u64 in 0..8 { now=(now<<8)|app.data[7-i].to_u64() }
+    let days=(now/86400).to_i64()
+    let current=civil_from_days(days)
+    let index=current.year*12+current.month.to_i64()-1+app.scroll.to_i64()-2048
+    let month=(index%12+1).to_u8()
+    let start=days_from_civil(index/12,month,1)
+    let first=weekday_from_days(start).to_i32()
+    let text=std.bytes.Bytes.new()
+    text.push_u64((index/12).to_u64())
+    text.push_byte(45)
+    two_digits(mut text,month)
+    if app.id==5 {
+        text.push_byte(45)
+        two_digits(mut text,current.day)
+        let clock=clock_from_unix(now)
+        let time=std.bytes.Bytes.new()
+        two_digits(mut time,clock.hour)
+        time.push_byte(58)
+        two_digits(mut time,clock.min)
+        time.push_byte(58)
+        two_digits(mut time,clock.sec)
+        time.push_str(" UTC")
+        aa_draw_text(mut fb,28,106,time.view_of(),32,true,t.ink,c)
+    } else {
+        let week=b"SuMoTuWeThFrSa"
+        let step=(c.x2-40)/7
+        for i: u64 in 0..7 { aa_draw_text(mut fb,24+i.to_i32()*step,83,week[2*i..2*i+2],13,true,t.muted,c) }
+        for i: i32 in 0..31 {
+            let day=start+i.to_i64()
+            if civil_from_days(day).month!=month { break }
+            let n=std.bytes.Bytes.new()
+            n.push_u64(i.to_u64()+1)
+            let x=22+step*((i+first)%7)
+            let y=110+26*((i+first)/7)
+            if day==days { aa_fill_rrect(mut fb,rect_new(x-6,y-4,x+28,y+18),4,t.sel_bg,c) }
+            aa_draw_text(mut fb,x,y,n.view_of(),14,day==days,t.ink,c)
+        }
+    }
+    aa_draw_text(mut fb,22,45,text.view_of(),20,true,t.ink,c)
+    if current.year<2020 { aa_draw_text(mut fb,210,49,b"Check system time",14,true,t.accent,c) }
+}
+
+fn compare_rows(app: PanelState) -> std.bytes.Bytes {
+    let out=std.bytes.Bytes.new()
+    if app.id==17 {
+        for row: u64 in app.scroll..app.scroll+10 {
+            if row*16>=app.count { break }
+            out.push_u64(row*16)
+            out.push_str("    ")
+            for i: u64 in row*16..row*16+16 {
+                if i>=app.count { break }
+                let pair: [u8;2]=[0u8;2]
+                hex_pair(app.data[i],mut pair)
+                out.push_bytes(pair[..])
+                out.push_byte(32)
+            }
+            out.push_byte(10)
+        }
+    } else {
+        let a=app.count
+        let b=app.last.gap_start
+        let total=0u64
+        for i: u64 in 0..(if a>b { a } else { b }) {
+            if i<a && i<b && app.data[i]==app.last.buf[i] { continue }
+            total+=1
+            if total<=app.scroll || total>app.scroll+9 { continue }
+            out.push_str("Byte ")
+            out.push_u64(i)
+            out.push_str("      ")
+            let pair: [u8;2]=[0u8;2]
+            if i<a { hex_pair(app.data[i],mut pair); out.push_bytes(pair[..]) } else { out.push_str("--") }
+            out.push_str("  ->  ")
+            if i<b { hex_pair(app.last.buf[i],mut pair); out.push_bytes(pair[..]) } else { out.push_str("--") }
+            out.push_byte(10)
+        }
+        out.push_u64(total)
+        out.push_str(" different byte positions")
+    }
+    out
+}
+
+fn listing(mut fb: Framebuffer,text: [u8],skip: u64,t: UiTheme,c: Rect) {
+    let start=0u64
+    let row=0u64
+    for i: u64 in 0..text.len+1 {
+        if i==text.len || text[i]==10 {
+            if row>=skip {
+                let y=46+(row-skip).to_i32()*22
+                if y+16>=c.y2-24 { break }
+                aa_draw_text(mut fb,20,y,text[start..i],14,false,t.ink,c)
+            }
+            start=i+1
+            row+=1
+        }
+    }
+}
+
+fn paint_utility(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs { PanelIO } {
+    let x=14i32
+    let toggle=app.id==11 || app.id==12
+    let nav=app.id==6 || app.id==8 || app.id>=13
+    let prev: [u8]=if nav { b"Previous"[..] } else { b"x"[..0] }
+    let next: [u8]=if nav { b"Next"[..] } else { b"x"[..0] }
+    let first: [u8]=if toggle { b"Toggle"[..] } else if app.id==6 { b"Today"[..] } else { b"Refresh"[..] }
+    ui_menubar_items(mut fb,rect_new(0,0,c.x2,28),first,b"Close",prev,next,b"",t,c)
+    bind_menu(mut x,first,if toggle { b"toggle"[..] } else { b"refresh"[..] })
+    bind_menu(mut x,b"Close",b"close")
+    if nav {
+        bind_menu(mut x,prev,b"key up")
+        bind_menu(mut x,next,b"key down")
+    }
+    let label: [u8]=if app.id==16 { b"Note.txt  ->  Notes.txt"[..] } else if app.id==17 { b"Note.txt"[..] } else { panel_name(app.id) }
+    if app.status<0 { aa_draw_text(mut fb,20,52,b"Source unavailable",16,true,t.ink,c) }
+    else if app.id<=6 { date_panel(mut fb,app,t,c) }
+    else if toggle {
+        let msg: [u8]=if app.id==11 {
+            if app.data[0]==1 { b"Wallpaper     Deep blue"[..] } else { b"Wallpaper     Classic"[..] }
+        } else if app.data[0]==1 { b"Physical input     QWERTZ"[..] } else { b"Physical input     QWERTY"[..] }
+        aa_draw_text(mut fb,24,52,msg,18,true,t.ink,c)
+    } else if app.id==13 {
+        let size=12+(app.scroll%9).to_i32()*3
+        let info=std.bytes.Bytes.new()
+        info.push_str("Desktop vector font     ")
+        info.push_u64(size.to_u64())
+        info.push_str(" px")
+        aa_draw_text(mut fb,22,48,info.view_of(),14,true,t.muted,c)
+        aa_draw_text(mut fb,22,92,b"Across the quiet sky",size,false,t.ink,c)
+        aa_draw_text(mut fb,22,148,b"Bold  Aa Bb Cc",size,true,t.ink,c)
+        aa_draw_text(mut fb,22,206,b"0123456789   ! ? #",size,false,t.ink,c)
+    } else if app.id==16 || app.id==17 {
+        let out=compare_rows(app)
+        listing(mut fb,out.view_of(),0,t,c)
+    } else { listing(mut fb,app.data[..app.count],app.scroll,t,c) }
+    ui_statusbar(mut fb,rect_new(0,c.y2-24,c.x2,c.y2),label,b"",t,c)
+}

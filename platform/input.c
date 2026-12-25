@@ -16,6 +16,9 @@ enum { LINE=96, DEVICES=16 };
 struct device { int shift,alt,ctrl,skip,dx,dy; };
 struct seat { int fd, keyboard, x,y,w,h; };
 static struct seat seat;
+#include <stdatomic.h>
+static atomic_int swap_yz;
+void rbd_keymap(int swap) { atomic_store(&swap_yz,swap); }
 
 static int emit(const char *cmd) {
     size_t n=strlen(cmd);
@@ -56,6 +59,10 @@ static int key(struct device *d,int code,int value) {
     static const char shift[]="  !@#$%^&*()_+  QWERTYUIOP{}  ASDFGHJKL:\"~ |ZXCVBNM<>?";
     if ((unsigned)code>=sizeof base-1 || base[code]==' ') return 0;
     char cmd[]="key ?";
+    if (atomic_load(&swap_yz)) {
+        if (code==KEY_Y) code=KEY_Z;
+        else if (code==KEY_Z) code=KEY_Y;
+    }
     cmd[4]=d->shift?shift[code]:base[code];
     return emit(cmd);
 }

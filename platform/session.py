@@ -6,13 +6,13 @@ from arm64 import build, TARGET, compile_shard
 
 # Expected parameter lists for the Linux C ABI. Blood slices lower to pointer AND length.
 ABI = {
-    "resize":"iii", "hit":"iii", "cursor":"ii", "start":"i", "launch":"iii", "stop":"i", "next":"s", "input":"is", "copy":"isii",
+    "setting":"i", "fetch":"ss", "resize":"iii", "hit":"iii", "cursor":"ii", "start":"i", "launch":"iii", "stop":"i", "next":"s", "input":"is", "copy":"isii",
     "show":"siiii", "connect":"", "size":"", "wait":"s", "post":"si", "files":"ss",
     "note":"isl", "tool":"ss", "button_action":"ssiiii", "tree":"i",
 }
 
 def package(folder):
-    build.TARGETS["rbd-session"] = (build.CORE_MODULES + ["session"], [".Env", ".Fs"])
+    build.TARGETS["rbd-session"] = (build.CORE_MODULES + ["utilities","session"], [".Env", ".Fs"])
     build.package(folder, "rbd-session", '", "'.join("rbd_"+name for name in ABI))
 
 def check_abi(shards):
@@ -48,7 +48,7 @@ cat app"""
             with tarfile.open(fileobj=buf,mode="w") as tar:
                 for obj in objs:
                     tar.add(obj,obj.name)
-                for src in ["hdmi.c","input.c","panel.c","client-abi/rbd_scene.c","client-abi/rbd_client.c",
+                for src in ["hdmi.c","documents.h","input.c","panel.c","client-abi/rbd_scene.c","client-abi/rbd_client.c",
                             "client-abi/rbd_scene.h","client-abi/rbd_client.h"]:
                     tar.add(build.ROOT/"platform"/src,"platform/"+src)
             buf.seek(0)

@@ -25,6 +25,7 @@ extern "C" {
 
 #define RBD_FLAG_VISIBLE 1U
 #define RBD_FLAG_ENABLED 2U
+#define RBD_FLAG_OPTION 4U
 
 typedef struct {
     uint32_t magic;

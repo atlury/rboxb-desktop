@@ -167,6 +167,38 @@ with TemporaryDirectory() as tmp:
         send("close")
         expect("closed 2")
         print("External save conflict and no-clobber recovery OK")
+        names="Clock Calendar Activity Tasks Power Doctor Preferences Keymap FontBook Notes People Diff HexView".split()
+        for i,name in enumerate(names,5):
+            send("open "+name)
+            pid=int(expect(f"launch {i} pid ").split()[-1])
+            expect(f"frame {i} 2")
+            grant=i+2
+            a=tree(i,f"{grant}.2")
+            assert "Content" in a,(name,a)
+            if i==5:
+                expect("frame 5 3")
+                send("min")
+                expect("damage 0 0 ")
+                time.sleep(1.2)
+                assert lines.empty(),list(lines.queue)
+                send("open Clock")
+                expect("frame 5 4")
+            elif i in (14,15):
+                send("text "+name)
+                expect(f"frame {i} 3")
+                send("save")
+                expect(f"frame {i} 4")
+                assert (notes/(name+".txt")).read_text()==name
+            else:
+                action="Next" if "Next" in a else "Toggle" if "Toggle" in a else "Refresh"
+                send(f"click {grant}.2 {action}")
+                expect(f"frame {i} 3")
+                assert "Content" in tree(i,f"{grant}.3")
+                if i in (11,12):
+                    assert (notes/("Wallpaper" if i==11 else "Layout")).read_bytes()==bytes([1])
+            send("close")
+            expect(f"closed {i}")
+            print(name,"OK")
         send("return")
         assert proc.wait(timeout=3)==0
         print("PTY commands, unknown command refusal, palette, line limit and quiet output OK")

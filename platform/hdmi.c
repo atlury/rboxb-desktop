@@ -22,6 +22,7 @@
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 #include <drm_fourcc.h>
+#include "documents.h"
 
 static unsigned W,H;
 static int card;
@@ -302,6 +303,15 @@ static int fits(unsigned w,unsigned h) {
     for (unsigned i=1;i<=CLIENTS;i++)
         if (clients[i].front) bytes+=clients[i].panel.win.size+clients[i].next.size;
     return bytes<=24*1024*1024;
+}
+
+void rbd_keymap(int);
+int rbd_setting(unsigned id) {
+    if (id!=11 && id!=12) return 0;
+    const RbdPanel *p=&clients[id].panel;
+    int value=p->count?!!(p->nodes[0].flags&RBD_FLAG_OPTION):saved_setting(id);
+    if (id==12) rbd_keymap(value);
+    return value;
 }
 
 int rbd_resize(unsigned id,unsigned w,unsigned h) {

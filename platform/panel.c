@@ -23,7 +23,11 @@
 #include <linux/seccomp.h>
 #include <sys/resource.h>
 
+#include "documents.h"
+#include <time.h>
+#include <sys/sysinfo.h>
 static RbdClientWin win;
+static unsigned preference;
 enum { TRACKER=1, EDIT=2, TERM=3, CALC=4 };
 
 static int attach_service(void);
@@ -53,8 +57,10 @@ static int restrict_panel(void) {
 int rbd_connect(void) {
     uint32_t size;
     if (recv(3,&size,sizeof size,MSG_TRUNC)!=sizeof size || fcntl(3,F_SETFD,FD_CLOEXEC) ||
-        rbd_accept(&win,3,size&65535,size>>16) || win.win_id>CALC) return -1;
-    const char *names[]={"","Tracker","StyledEdit","Terminal","DeskCalc"};
+        rbd_accept(&win,3,size&65535,size>>16) || win.win_id>17) return -1;
+    const char *names[]={"","Tracker","StyledEdit","Terminal","DeskCalc",
+        "Clock","Calendar","Activity","Tasks","Power","Doctor","Preferences","Keymap",
+        "FontBook","Notes","People","Diff","HexView","Expander","Viewer","Screenshot","Media","AgentScreens"};
     prctl(PR_SET_NAME,names[win.win_id]);
     if (prctl(PR_SET_DUMPABLE,0) || attach_service() || restrict_panel()) return -1;
     if (open("/dev/null",O_RDONLY)!=-1 || errno!=EPERM ||
@@ -86,7 +92,8 @@ int rbd_post(const uint8_t *data,size_t len,int dirty) {
     const char *names[]={"","Location","Note","Command","Expression"};
     RbdNode node={.role=RBD_ROLE_LABEL,.flags=RBD_FLAG_VISIBLE,.subtree_len=1,
                   .x2=win.width,.y2=win.height};
-    strcpy(node.name,names[win.win_id]);
+    strcpy(node.name,win.win_id<=CALC?names[win.win_id]:"Content");
+    if (preference) node.flags|=RBD_FLAG_OPTION;
     if (dirty) strcat(node.name,dirty<0?" (attention)":" (modified)");
     memcpy(rbd_win_back_pixels(&win),data,len);
     nodes[0]=node;
@@ -96,6 +103,11 @@ int rbd_post(const uint8_t *data,size_t len,int dirty) {
 
 int rbd_wait(uint8_t *data,size_t cap) {
     struct { RbdWireHdr h; uint8_t data[96]; } msg;
+    static int hidden;
+    if (!hidden && win.win_id==5) {
+        struct pollfd f={3,POLLIN,0};
+        if (!poll(&f,1,1000)) { memcpy(data,"refresh",7); return 7; }
+    }
     ssize_t n=recv(3,&msg,sizeof msg,MSG_TRUNC);
     if (n==sizeof msg.h && msg.h.magic==RBD_PROTO_MAGIC && msg.h.op==RBD_OP_RESIZE &&
         msg.h.win_id==win.win_id && msg.h.epoch && msg.h.epoch<=win.epoch) {
@@ -124,6 +136,11 @@ int rbd_wait(uint8_t *data,size_t cap) {
         msg.h.magic!=RBD_PROTO_MAGIC || msg.h.op!=RBD_OP_INPUT || msg.h.win_id!=win.win_id ||
         !msg.h.epoch || msg.h.epoch>win.epoch || msg.h.len>cap ||
         msg.h.len!=(size_t)n-sizeof msg.h) return -1;
+    if (msg.h.len==4 && (!memcmp(msg.data,"hide",4) || !memcmp(msg.data,"show",4))) {
+        hidden=msg.data[0]=='h';
+        if (hidden) return 0;
+        memcpy(data,"refresh",7); return 7;
+    }
     memcpy(data,msg.data,msg.h.len);
     return msg.h.len;
 }
@@ -163,41 +180,6 @@ static int places_list(const char *cmd,size_t len,char *dst,size_t cap) {
     if (count<0) return -1;
     qsort(dst,count,64,by_name);
     return count+more*256;
-}
-
-enum { LIMIT=4096 };
-static int notes_dir(void) {
-    int d=open("notes",O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-    struct stat st;
-    if (d>=0 && (fstat(d,&st) || st.st_uid!=geteuid() || (st.st_mode&077))) {
-        close(d); return -1;
-    }
-    return d;
-}
-
-// Named documents are selected by the trusted role, never a path in a request.
-static int private_read(int d,const char *name,unsigned char *buf,size_t cap) {
-    int fd=openat(d,name,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
-    if (fd<0) return errno==ENOENT?-6:-1;
-    struct stat st;
-    int n=-1;
-    if (!fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_uid==geteuid() && st.st_nlink==1 &&
-        !(st.st_mode&077) && st.st_size>=0 && st.st_size<=(off_t)cap &&
-        read(fd,buf,cap)==st.st_size) n=st.st_size;
-    close(fd);
-    return n;
-}
-
-static int publish(int d,const char *name,const void *data,size_t n,int exclusive) {
-    char tmp[40];
-    snprintf(tmp,sizeof tmp,".save-%ld",(long)getpid());
-    int fd=openat(d,tmp,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
-    if (fd<0) return -1;
-    int ok=write(fd,data,n)==(ssize_t)n && !fsync(fd);
-    if (close(fd) || !ok || renameat2(d,tmp,d,name,exclusive?RENAME_NOREPLACE:0)) {
-        unlinkat(d,tmp,0); return -1;
-    }
-    return fsync(d)?-2:0;
 }
 
 // All cooperating writers take the same nonblocking directory lock. Keep
@@ -260,6 +242,94 @@ static int diagnostic(const char *cmd,size_t len,char *dst,size_t cap) {
     return n;
 }
 
+static int tasks(char *dst) {
+    DIR *root=opendir("/proc");
+    if (!root) return -1;
+    int used=0;
+    struct dirent *e;
+    while ((e=readdir(root))) {
+        const char *s=e->d_name;
+        if (!*s || strlen(s)>10 || strspn(s,"0123456789")!=strlen(s)) continue;
+        char path[48],cmd[32]={0};
+        snprintf(path,sizeof path,"/proc/%.10s/comm",s);
+        int fd=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+        if (fd<0) continue;
+        ssize_t n=read(fd,cmd,sizeof cmd-1);
+        close(fd);
+        if (n<=0) continue;
+        for (int i=0;i<n-1;i++) if (cmd[i]<32 || cmd[i]>126) cmd[i]='?';
+        if (used>LIMIT-64) { strcpy(dst+used,"... truncated"); used+=13; break; }
+        used+=snprintf(dst+used,LIMIT-used,"%s    %s",s,cmd);
+    }
+    closedir(root);
+    return used;
+}
+
+static int fetch(unsigned id,const char *cmd,unsigned char *out) {
+    char *dst=(char *)out;
+    if (id==5 || id==6) {
+        time_t t=time(NULL);
+        if (t<0) return -1;
+        memcpy(out,&t,sizeof t);
+        return sizeof t;
+    }
+    if (id==7 || id==10) {
+        struct sysinfo s;
+        if (sysinfo(&s)) return -1;
+        if (id==7) return snprintf(dst,LIMIT,"Load (1 / 5 / 15 min)   %.2f    %.2f    %.2f\n"
+            "RAM    %lu MiB free  /  %lu MiB total\nBuffers    %lu MiB\nTasks    %u\nUptime    %ld s",
+            s.loads[0]/65536.,s.loads[1]/65536.,s.loads[2]/65536.,
+            (s.freeram*s.mem_unit)>>20,(s.totalram*s.mem_unit)>>20,(s.bufferram*s.mem_unit)>>20,s.procs,s.uptime);
+        int d=notes_dir();
+        if (d>=0) close(d);
+        return snprintf(dst,LIMIT,"Private document directory    %s\nNo new privileges    %s\n"
+            "Service process    %ld\nAvailable swap    %lu MiB\nSystem clock    %s",
+            d>=0?"ready":"unavailable",prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)==1?"yes":"no",
+            (long)getpid(),(s.freeswap*s.mem_unit)>>20,time(NULL)<1577836800?"check date":"set");
+    }
+    if (id==8) return tasks(dst);
+    if (id==9) {
+        char ch=0;
+        int fd=open("/sys/class/net/usb0/carrier",O_RDONLY|O_CLOEXEC);
+        if (fd>=0) { if (read(fd,&ch,1)!=1) ch=0; close(fd); }
+        int used=snprintf(dst,LIMIT,"USB link    %s\n",ch=='1'?"connected":ch=='0'?"down":"unavailable");
+        DIR *ps=opendir("/sys/class/power_supply");
+        if (ps) {
+            struct dirent *e;
+            while (used<LIMIT-100 && (e=readdir(ps))) {
+                if (*e->d_name=='.' || strlen(e->d_name)>40) continue;
+                char file[96],value[8]={0};
+                snprintf(file,sizeof file,"%.40s/capacity",e->d_name);
+                int f=openat(dirfd(ps),file,O_RDONLY|O_CLOEXEC);
+                if (f<0) continue;
+                ssize_t n=read(f,value,7); close(f);
+                if (n>0) used+=snprintf(dst+used,LIMIT-used,"%s    %d%%\n",e->d_name,atoi(value));
+            }
+            closedir(ps);
+        }
+        if (!strchr(dst,'%' )) used+=snprintf(dst+used,LIMIT-used,"No battery telemetry");
+        return used;
+    }
+    if (id==11 || id==12) {
+        if (!strcmp(cmd,"toggle")) {
+            unsigned char next=!saved_setting(id);
+            int d=notes_dir();
+            if (d<0) return -1;
+            int rc=publish(d,setting_file(id),&next,1,0);
+            close(d);
+            if (rc) return rc;
+        }
+        out[0]=saved_setting(id); return 1;
+    }
+    if (id==16 || id==17) {
+        int d=notes_dir();
+        if (d<0) return -1;
+        int n=private_read(d,id==16 && !strcmp(cmd,"other")?"Notes.txt":"Note.txt",out,LIMIT);
+        close(d); return n;
+    }
+    return -1;
+}
+
 // One private request channel per role. Bound both directions and never
 // accept file descriptors from the renderer. The desktop never waits here.
 static int service=-1;
@@ -276,18 +346,20 @@ static int serve(struct message *m,size_t n) {
         return rc;
     }
     if (m->op==SAVE || m->op==LOAD) {
-        if (win.win_id!=EDIT || (m->op==LOAD && n)) return -1;
-        return document("Note.txt",m->op==SAVE,m->data,n);
+        const char *name=win.win_id==EDIT?"Note.txt":win.win_id==14?"Notes.txt":win.win_id==15?"People.txt":NULL;
+        if (!name || (m->op==LOAD && n)) return -1;
+        return document(name,m->op==SAVE,m->data,n);
     }
     if (n>=sizeof cmd) return -1;
     memcpy(cmd,m->data,n);
+    if (m->op==FETCH && !memchr(cmd,0,n)) return fetch(win.win_id,cmd,m->data);
     if (m->op==LIST) return places_list(cmd,n,(char *)m->data,LIMIT);
     if (m->op==RUN) return diagnostic(cmd,n,(char *)m->data,LIMIT);
     return -1;
 }
 
 static int attach_service(void) {
-    if (win.win_id==CALC) return 0;
+    if (win.win_id==CALC || win.win_id==13 || win.win_id==22) return 0;
     int s[2];
     if (socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,s)) return -1;
     pid_t owner=getpid(),child=fork();
@@ -335,4 +407,10 @@ int rbd_tool(const char *cmd,size_t n,void *out,size_t cap) {
 }
 int rbd_note(int save,void *buf,size_t cap,size_t n) {
     return request(save==2?RECOVER:save?SAVE:LOAD,buf,save?n:0,buf,cap);
+}
+
+int rbd_fetch(const char *cmd,size_t n,void *out,size_t cap) {
+    int r=request(FETCH,cmd,n,out,cap);
+    if ((win.win_id==11 || win.win_id==12) && r==1) preference=*(unsigned char *)out==1;
+    return r;
 }
