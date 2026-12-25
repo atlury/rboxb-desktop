@@ -37,7 +37,10 @@ enum { TRACKER=1, EDIT=2, TERM=3, CALC=4 };
 static int attach_service(void);
 // After attachment even the editor and terminal renderers have no pathname,
 // process creation, device ioctl, signalling or network creation authority.
-static int restrict_panel(void) {
+static int restrict_panel(int broker) {
+    unsigned id=win.win_id;
+    int write_files=broker && (id==EDIT || id==11 || id==12 || id==14 || id==15 || id==18);
+    int read_files=broker && id!=5 && id!=6 && id!=7;
     struct rlimit files={32,32}, memory={96*1024*1024,96*1024*1024};
     if (setrlimit(RLIMIT_NOFILE,&files) || setrlimit(RLIMIT_AS,&memory) ||
         prctl(PR_SET_DUMPABLE,0) || prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)) return -1;
@@ -52,6 +55,19 @@ static int restrict_panel(void) {
         STD(read),STD(write),STD(close),STD(sendto),STD(recvfrom),STD(recvmsg),STD(ppoll),
         STD(exit_group),STD(exit),STD(mmap),STD(munmap),STD(mremap),STD(madvise),STD(brk),
         STD(clock_gettime),STD(futex),STD(rt_sigreturn),STD(getpid),STD(gettid),STD(getrandom),
+        RULE(sysinfo,broker && (id==7 || id==10)),
+        RULE(getdents64,broker && (id==TRACKER || id==8 || id==9)),
+        RULE(newfstatat,read_files),RULE(fstat,read_files),RULE(geteuid,read_files),
+        RULE(fcntl,read_files),RULE(lseek,read_files),RULE(flock,write_files),
+        RULE(renameat2,write_files),RULE(fsync,write_files),RULE(unlinkat,write_files),
+        BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,SYS_openat,1,0),
+        BPF_STMT(BPF_RET|BPF_K,SECCOMP_RET_ERRNO|EPERM),
+        BPF_STMT(BPF_LD|BPF_W|BPF_ABS,offsetof(struct seccomp_data,args[2])),
+        BPF_STMT(BPF_ALU|BPF_AND|BPF_K,O_ACCMODE|O_CREAT|O_TRUNC|O_EXCL|O_APPEND),
+        BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,O_RDONLY,0,1),
+        BPF_STMT(BPF_RET|BPF_K,read_files?SECCOMP_RET_ALLOW:SECCOMP_RET_ERRNO|EPERM),
+        BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,O_WRONLY|O_CREAT|O_EXCL,0,1),
+        BPF_STMT(BPF_RET|BPF_K,write_files?SECCOMP_RET_ALLOW:SECCOMP_RET_ERRNO|EPERM),
         BPF_STMT(BPF_RET|BPF_K,SECCOMP_RET_ERRNO|EPERM)
     };
     struct sock_fprog program={.len=sizeof ins/sizeof *ins,.filter=ins};
@@ -66,7 +82,7 @@ int rbd_connect(void) {
         "Clock","Calendar","Activity","Tasks","Power","Doctor","Preferences","Keymap",
         "FontBook","Notes","People","Diff","HexView","Expander","Viewer","Screenshot","Media","AgentScreens"};
     prctl(PR_SET_NAME,names[win.win_id]);
-    if (prctl(PR_SET_DUMPABLE,0) || attach_service() || restrict_panel()) return -1;
+    if (prctl(PR_SET_DUMPABLE,0) || attach_service() || restrict_panel(0)) return -1;
     if (open("/dev/null",O_RDONLY)!=-1 || errno!=EPERM ||
         syscall(SYS_kill,getpid(),0)!=-1 || errno!=EPERM ||
         socket(AF_UNIX,SOCK_STREAM,0)!=-1 || errno!=EPERM) return -1;
@@ -226,23 +242,38 @@ end:
 
 // One fixed diagnostic per PTY. No shell expansion, environment input, or general command execution.
 static int diagnostic(const char *cmd,size_t len,char *dst,size_t cap) {
-    const char *paths[]={"/bin/uname","/bin/date","/usr/bin/id","/usr/bin/uptime","/usr/bin/whoami"};
+    const char *tools[]={"uname","date","id","uptime","whoami"};
     if (win.win_id!=TERM || !cap || cap>4096) return -1;
-    const char *path=NULL;
-    for (size_t i=0;i<sizeof paths/sizeof *paths;i++) {
-        const char *name=strrchr(paths[i],'/')+1;
-        if (len==strlen(name) && !memcmp(cmd,name,len)) path=paths[i];
-    }
-    if (!path) return -1;
+    const char *name=NULL;
+    for (size_t i=0;i<sizeof tools/sizeof *tools;i++)
+        if (len==strlen(tools[i]) && !memcmp(cmd,tools[i],len)) name=tools[i];
+    if (!name) return -1;
+    // The launcher verifies the sibling rboxb/ bundle. Pin the executable
+    // before creating the PTY and never fall back to PATH or host utilities.
+    char path[4096];
+    ssize_t npath=readlink("/proc/self/exe",path,sizeof path-8);
+    if (npath<=0 || npath>=(ssize_t)sizeof path-8) return -1;
+    path[npath]=0;
+    char *base=strrchr(path,'/');
+    if (!base) return -1;
+    strcpy(base+1,"rboxb");
+    int d=open(path,O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if (d<0) return -1;
+    struct stat st;
+    int exe=fstat(d,&st) || st.st_uid || (st.st_mode&022)?-1:openat(d,name,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    close(d);
+    if (exe<0) return -1;
+    if (fstat(exe,&st) || !S_ISREG(st.st_mode) || st.st_uid || (st.st_mode&06022)) { close(exe); return -1; }
     int fd;
     pid_t parent=getpid(), pid=forkpty(&fd,NULL,NULL,NULL);
-    if (pid<0) return -1;
     if (!pid) {
         alarm(2);
         if (prctl(PR_SET_PDEATHSIG,SIGKILL) || getppid()!=parent) _exit(126);
-        execve(path,(char *const[]){(char *)path,!strcmp(path,"/bin/uname")?"-srm":NULL,NULL},(char *const[]){"LC_ALL=C",NULL});
+        fexecve(exe,(char *const[]){(char *)name,!strcmp(name,"uname")?"-srm":NULL,NULL},(char *const[]){"LC_ALL=C",NULL});
         _exit(127);
     }
+    close(exe);
+    if (pid<0) return -1;
     size_t n=0;
     int status,ok=0;
     struct pollfd f={fd,POLLIN,0};
@@ -280,6 +311,7 @@ static int tasks(char *dst) {
     return used;
 }
 
+static int nnp;
 static int fetch(unsigned id,const char *cmd,unsigned char *out) {
     char *dst=(char *)out;
     if (id==21 && !strcmp(cmd,"play")) {
@@ -305,7 +337,7 @@ static int fetch(unsigned id,const char *cmd,unsigned char *out) {
         if (d>=0) close(d);
         return snprintf(dst,LIMIT,"Private document directory    %s\nNo new privileges    %s\n"
             "Service process    %ld\nAvailable swap    %lu MiB\nSystem clock    %s",
-            d>=0?"ready":"unavailable",prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)==1?"yes":"no",
+            d>=0?"ready":"unavailable",nnp==1?"yes":"no",
             (long)getpid(),(s.freeswap*s.mem_unit)>>20,time(NULL)<1577836800?"check date":"set");
     }
     if (id==8) return tasks(dst);
@@ -400,6 +432,8 @@ static int attach_service(void) {
     }
     if (syscall(SYS_close_range,tick<0?4u:5u,~0u,0u)) _exit(1);
     prctl(PR_SET_NAME,"rbd-service");
+    nnp=prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0);
+    if (win.win_id!=TERM && win.win_id!=21 && restrict_panel(1)) _exit(1);
     for (;;) {
         struct message m={0};
         ssize_t n=recv(3,&m,sizeof m,MSG_TRUNC);

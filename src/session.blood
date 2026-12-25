@@ -678,12 +678,12 @@ fn paint_document(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs 
     let n=gb_snapshot(app.input,mut buf)
     let body=std.bytes.Bytes.new()
     if term {
-        body.push_str("$ ")
+        body.push_str("rboxb  $ ")
         body.push_bytes(app.last.buf[..app.last.gap_start])
         body.push_byte(10)
         if app.status==-1 { body.push_str("Command unavailable\n") }
         else { body.push_bytes(app.data[..app.count]) }
-        body.push_str("\n$ ")
+        body.push_str("\nrboxb  $ ")
     }
     let cursor=body.len()+app.input.gap_start
     body.push_bytes(buf[..n])
@@ -712,7 +712,7 @@ fn paint_document(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs 
         else if app.locked { b"Cannot load note. Editing disabled."[..] }
         else if app.status==-4 { b"Input limit reached"[..] }
         else if app.status==-5 { b"Changed on disk. Save refused."[..] }
-        else if term { b"Local diagnostics"[..] }
+        else if term { b"rboxb diagnostics"[..] }
         else if app.status==-3 { b"Save changes before closing"[..] }
         else if app.status==-2 { b"Published. Sync failed."[..] }
         else if app.status==-1 { b"Save failed"[..] }

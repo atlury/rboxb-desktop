@@ -16,6 +16,10 @@ flock -n 9 || exit 1
 running() { grep -q "^$old[[:space:]]*running[[:space:]]" /run/rust-init/status; }
 running
 sha256sum -c SHA256SUMS
+for tool in uname date id uptime whoami; do
+    test "$(stat -c '%u:%a' "rboxb/$tool")" = 0:755
+    grep -q "  rboxb/$tool\$" SHA256SUMS
+done
 test "$(cat /sys/class/net/usb0/carrier)" = 1
 if test -p private/control; then unlink private/control; fi
 mkfifo private/control

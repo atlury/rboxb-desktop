@@ -16,8 +16,14 @@ int rbd_receive(RbdPanel *p, uint8_t *scene, size_t stride, size_t bytes) {
         p->awaiting=0;
         for (unsigned i=0;i<p->staged;i++) {
             const RbdNode *n=&p->staging[i];
-            if (!n->name[0] || !memchr(n->name,0,sizeof n->name) || n->x1<0 || n->y1<0 ||
+            if (n->depth || n->subtree_len!=1 || !n->name[0] || !memchr(n->name,0,sizeof n->name) ||
+                (n->role!=RBD_ROLE_BUTTON && n->role!=RBD_ROLE_LABEL) ||
+                (n->role==RBD_ROLE_BUTTON && n->flags!=(RBD_FLAG_VISIBLE|RBD_FLAG_ENABLED)) ||
+                n->x1<0 || n->y1<0 ||
                 n->x2<=n->x1 || n->y2<=n->y1 || (unsigned)n->x2>w->width || (unsigned)n->y2>w->height) return -1;
+            for (const unsigned char *s=(const unsigned char *)n->name;*s;s++)
+                if (*s<32 || *s>126) return -1;
+            for (unsigned j=0;j<i;j++) if (!strcmp(n->name,p->staging[j].name)) return -1;
         }
         return 0;
     }

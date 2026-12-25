@@ -7,6 +7,17 @@ binary = Path(sys.argv[1]).resolve()
 if os.getuid() == 0:
     raise SystemExit("Run as the desktop user")
 
+def service(pid):
+    for f in Path("/proc").glob("[0-9]*/status"):
+        try:
+            rows=f.read_text().splitlines()
+        except (FileNotFoundError,ProcessLookupError,PermissionError):
+            continue
+        if f"PPid:\t{pid}" in rows and "Name:\trbd-service" in rows:
+            assert "NoNewPrivs:\t1" in rows and "Seccomp:\t2" in rows
+            return
+    raise AssertionError(("No filtered service",pid))
+
 def read():
     return lines.get(timeout=6)
 
@@ -56,6 +67,8 @@ with TemporaryDirectory() as tmp:
             status = Path(f"/proc/{pid}/status").read_text().splitlines()
             assert "NoNewPrivs:\t1" in status and "Seccomp:\t2" in status
             assert f"PPid:\t{proc.pid}" in status
+        service(children[1])
+        service(children[2])
         assert "/etc" in tree(1,"1.2")
         send("click 1.2 /etc")
         expect("frame 1 3")
@@ -190,6 +203,7 @@ with TemporaryDirectory() as tmp:
             send("open "+name)
             pid=int(expect(f"launch {i} pid ").split()[-1])
             expect(f"frame {i} 2")
+            if i!=13: service(pid)
             grant=i+2
             a=tree(i,f"{grant}.2")
             assert "Content" in a,(name,a)
