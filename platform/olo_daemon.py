@@ -84,8 +84,13 @@ async def serve(binary, path):
             try:
                 async with await asyncio.start_unix_server(request, sock=sock, limit=257) as server:
                     print(f"agent screen listening on {path}", flush=True)
-                    await asyncio.wait([asyncio.create_task(stop.wait()), asyncio.create_task(proc.wait())],
-                                       return_when=asyncio.FIRST_COMPLETED)
+                    tasks = [asyncio.create_task(stop.wait()), asyncio.create_task(proc.wait())]
+                    try:
+                        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                    finally:
+                        for task in tasks:
+                            task.cancel()
+                        await asyncio.gather(*tasks, return_exceptions=True)
             finally:
                 if proc.returncode is None:
                     proc.kill()
@@ -98,10 +103,13 @@ if __name__ == "__main__":
     if len(sys.argv) in (3, 4) and sys.argv[1] == "serve":
         asyncio.run(serve(sys.argv[2], Path(sys.argv[3]) if len(sys.argv) == 4 else DEFAULT_SOCK))
     elif len(sys.argv) >= 4 and sys.argv[1] == "send":
+        line = " ".join(sys.argv[3:])
+        if not line.strip() or len(line)>256 or not line.isascii() or not line.isprintable():
+            raise SystemExit("expected one printable command of at most 256 bytes")
         with socket.socket(socket.AF_UNIX) as client:
             client.settimeout(8)
             client.connect(sys.argv[2])
-            client.sendall((" ".join(sys.argv[3:]) + "\n").encode())
+            client.sendall(line.encode() + b"\n")
             with client.makefile("rb") as stream:
                 sys.stdout.buffer.write(stream.read(MAX_REPLY + 1))
     else:

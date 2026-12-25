@@ -145,13 +145,7 @@ fn fb_blend_cov(mut fb: Framebuffer, x: i32, y: i32, col: Rgba, cov: u8, clip: R
     if x < 0 || y < 0 || x >= fb.width.to_i32() || y >= fb.height.to_i32() { return }
     let a = if col.a == 255 { cov } else { blinn_div255(col.a.to_u32() * cov.to_u32()).to_u8() }
     if a == 0 { return }
-    let off = (y.to_u64() * fb.width.to_u64() + x.to_u64()) * 4
-    let v = fb.pixels.view_of()
-    let dr = v[off]; let dg = v[off + 1]; let db = v[off + 2]
-    let blended = if a == 255 { Rgba { r: col.r, g: col.g, b: col.b, a: 255 } }
-        else { blend_over(Rgba { r: dr, g: dg, b: db, a: 255 }, Rgba { r: col.r, g: col.g, b: col.b, a }) }
-    let s = fb.pixels.slice_mut(off, off + 4)
-    s[0] = blended.r; s[1] = blended.g; s[2] = blended.b; s[3] = 255
+    fb_put_px(mut fb,x,y,Rgba { r:col.r,g:col.g,b:col.b,a })
 }
 
 // Smooth anti-aliased vertical linear gradient fill (exact rounded interpolation).
@@ -179,11 +173,7 @@ fn aa_fill_grad_v(mut fb: Framebuffer, r: Rect, clip: Rect, top: Rgba, bot: Rgba
         let cb = ((top.b.to_u64() * inv + bot.b.to_u64() * t + d / 2) / d).to_u8()
         let row_off = (y.to_u64() * w_u + x1.to_u64()) * 4
         let n = (x2 - x1).to_u64()
-        let s = fb.pixels.slice_mut(row_off, row_off + n * 4)
-        for i: u64 in 0..n {
-            let p = i * 4
-            s[p] = cr; s[p + 1] = cg; s[p + 2] = cb; s[p + 3] = 255
-        }
+        fb_span(mut fb,row_off,n*4,Rgba { r:cr,g:cg,b:cb })
     }
 }
 
@@ -611,29 +601,11 @@ fn aa_draw_glyph(mut fb: Framebuffer, ox: i32, oy: i32, ch: u8, size_px: i32, bo
     if ox + gx2 > fbw { gx2 = fbw - ox }
     if oy + gy2 > fbh { gy2 = fbh - oy }
     if gx1 < gx2 && gy1 < gy2 && col.a > 0 {
-        let fbw_u = fbw.to_u64()
-        let span_bytes = (gx2 - gx1).to_u64() * 4
-        let ca = col.a.to_u32()
-        let cr = col.r.to_u32(); let cg = col.g.to_u32(); let cb = col.b.to_u32()
         for y: i32 in gy1..gy2 {
             let crow = (y * bw).to_u64()
-            let off = ((oy + y).to_u64() * fbw_u + (ox + gx1).to_u64()) * 4
-            let row = fb.pixels.slice_mut(off, off + span_bytes)
             for x: i32 in gx1..gx2 {
                 let c = cov[crow + x.to_u64()]
-                if c == 0 { continue }
-                let a = if ca == 255 { c.to_u32() } else { blinn_div255(ca * c.to_u32()) }
-                if a == 0 { continue }
-                let p = (x - gx1).to_u64() * 4
-                if a == 255 {
-                    row[p] = col.r; row[p + 1] = col.g; row[p + 2] = col.b; row[p + 3] = 255
-                } else {
-                    let inv = 255 - a
-                    row[p] = blinn_div255(cr * a + row[p].to_u32() * inv).to_u8()
-                    row[p + 1] = blinn_div255(cg * a + row[p + 1].to_u32() * inv).to_u8()
-                    row[p + 2] = blinn_div255(cb * a + row[p + 2].to_u32() * inv).to_u8()
-                    row[p + 3] = 255
-                }
+                if c!=0 { fb_blend_cov(mut fb,ox+x,oy+y,col,c,clip) }
             }
         }
     }

@@ -8,6 +8,7 @@
 #include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -131,7 +132,7 @@ int rbd_accept(RbdClientWin *w, int sock, uint32_t width, uint32_t height) {
     int required=F_SEAL_SHRINK|F_SEAL_GROW|F_SEAL_SEAL;
     for (int i=0;i<2;i++) {
         int seals=fcntl(fds[i],F_GET_SEALS);
-        if (seals<0 || (seals&required)!=required || fstat(fds[i],&st[i]) ||
+        if (seals<0 || (seals&required)!=required || syscall(SYS_fstat,fds[i],&st[i]) ||
             !S_ISREG(st[i].st_mode) || st[i].st_size!=h.len) goto fail;
     }
     if (st[0].st_dev==st[1].st_dev && st[0].st_ino==st[1].st_ino) goto fail;

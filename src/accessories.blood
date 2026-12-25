@@ -69,6 +69,7 @@ fn accessory_action(mut app: PanelState,line: [u8]) -> bool needs { PanelIO } {
         app.status=if rc==0 { 1 } else { rc }
     } else if app.id==PANEL_VIEWER {
         if std.bytes.eq(line,b"zoom") { app.scroll=(app.scroll+1)%3; app.pan_x=0; app.pan_y=0 }
+        else if app.scroll==0 { return false }
         else if std.bytes.eq(line,b"key left") && app.pan_x>0 { app.pan_x-=20 }
         else if std.bytes.eq(line,b"key up") && app.pan_y>0 { app.pan_y-=20 }
         else if std.bytes.eq(line,b"key right") && app.pan_x<300 { app.pan_x+=20 }

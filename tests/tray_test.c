@@ -25,6 +25,16 @@ int main(void) {
     assert(!rbd_show(buf,sizeof pixels,4,0,1,1));
     assert(!rbd_show(buf,sizeof pixels,0,2,1,1));
     assert(queued && !pending.x && !pending.y && pending.r==5 && pending.b==3);
+    // Delayed, mismatched and duplicate callbacks cannot free the active page.
+    for (unsigned i=1;i<=256;i++) {
+        submitted=&pages[(i-1)&1]; cookie=i; until=1;
+        assert(submitted!=scanning && complete_page(0)<0 && complete_page(i+1)<0 && until);
+        assert(!complete_page(i) && scanning==&pages[(i-1)&1] && !submitted && !until);
+        assert(complete_page(i)<0);
+    }
+    submitted=scanning;
+    assert(complete_page(cookie)<0);
+    submitted=scanning=NULL;
     headless=1; until=0; queued=0;
     // Supersede motion, preserving both sides of a button transition.
     assert(send(queue[1],"pointer 0 0",11,0)==11);

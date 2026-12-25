@@ -23,8 +23,8 @@ extern service SessionIO {
 }
 
 fn panel_icon(id: u8) -> u8 {
-    let icons:[u8;28]=[IC_ORB,32,33,34,35,IC_ORB,36,37,55,IC_BATTERY,45,38,44,54,33,
-        IC_MAIL,47,46,IC_FOLDER,48,49,50,51,41,42,43,39,40]
+    let icons:[u8;29]=[IC_ORB,32,33,34,35,IC_ORB,36,37,55,IC_BATTERY,45,38,44,54,33,
+        IC_MAIL,47,46,IC_FOLDER,48,49,50,51,41,42,43,39,40,50]
     icons[id.to_u64()]
 }
 
@@ -143,6 +143,15 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
     landscape(mut bg,wallpaper==1)
     let fb=fb_new(w.to_u32(),h.to_u32(),rgba_black())
     for i: u64 in 0..4 { spawn_panel(mut m.wins[i]) }
+    if mode>=3 {
+        let i=m.count
+        if w<856 { return 1 }
+        m.wins[i]=WmWindow { id:PANEL_GAME,x:(w-184-648)/2,y:(h-488-TAB_H)/2,w:648,h:488+TAB_H,min_w:648,min_h:488+TAB_H }
+        m.order[i]=i.to_u8()
+        m.count+=1
+        spawn_panel(mut m.wins[i])
+        if m.wins[i].state==WIN_CLOSED { return 1 }
+    }
     let shelf=Shelf { night:wallpaper==1, minute:SessionIO.minute(1) }
     let tray=Tray { watch:1 }
     shelf_rows(mut shelf,m)
@@ -152,10 +161,11 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
     loop {
         let n=SessionIO.next(mut packet)
         if n<0 { return 1 }
-        let watched:[u8;3]=[PANEL_CLOCK,PANEL_ACTIVITY,PANEL_MEDIA]
-        let present:[bool;3]=[false;3]
-        let visible:[bool;3]=[false;3]
-        for j:u64 in 0..3 {
+        let watched:[u8;4]=[PANEL_CLOCK,PANEL_ACTIVITY,PANEL_MEDIA,PANEL_GAME]
+        let present:[bool;4]=[false;4]
+        let visible:[bool;4]=[false;4]
+        for j:u64 in 0..4 {
+            if watched[j].to_u64()>m.count { break }
             let win=m.wins[watched[j].to_u64()-1]
             present[j]=win.state!=WIN_CLOSED
             visible[j]=on_desk(m,win) && !win.rolled
@@ -389,15 +399,11 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 else { continue }
                 reshape(mut m.wins[i],old)
             } else if std.bytes.eq(line,b"cancel") { mouse.held=false; mouse.target=0 }
-            else if std.bytes.eq(line,b"deskbar") { shelf=Shelf { folded:shelf.search || !shelf.folded } }
+            else if std.bytes.eq(line,b"deskbar") { mouse.target=0; shelf=Shelf { folded:shelf.search || !shelf.folded } }
             else if std.bytes.eq(line,b"palette") { mouse.target=0; shelf=Shelf { folded:shelf.folded, search: !shelf.search } }
             else if shelf.search { continue }
             else if std.bytes.eq(line,b"alttab") {
-                let cur=panel_focus(m)
-                for j: u8 in 0..APPS {
-                    let id=1+(cur+j)%APPS
-                    if wm_mgr_raise(mut m,id) { break }
-                }
+                let _=wm_mgr_alt_tab(mut m)
             } else {
                 let cur=panel_focus(m)
                 if cur==0 { continue }
@@ -444,7 +450,8 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
             }
         } else { return 1 }
         if mouse.target!=0 && mouse.target!=panel_focus(m) { mouse.target=0 }
-        for j:u64 in 0..3 {
+        for j:u64 in 0..4 {
+            if watched[j].to_u64()>m.count { break }
             let win=m.wins[watched[j].to_u64()-1]
             if present[j] && win.state!=WIN_CLOSED && visible[j]!=(on_desk(m,win) && !win.rolled) {
                 let _=SessionIO.input(win.id.to_u32(),if visible[j] { b"hide"[..] } else { b"show"[..] })
@@ -468,6 +475,7 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
 // Check every panel at all layout breakpoints, tab geometry, the initial
 // visibility masks and focus transitions when each extra panel is raised.
 fn session_counterexample() -> u64 {
+    if PANEL_GAME!=APPS+1 || panel_icon(PANEL_GAME)==0 || panel_name(PANEL_GAME).len==0 { return 1599 }
     let widths: [i32;8]=[800,1280,1288,1289,1608,1609,1920,2560]
     let heights: [i32;6]=[600,799,800,979,980,1600]
     for a: u64 in 0..8 {
@@ -565,14 +573,15 @@ fn session_counterexample() -> u64 {
 
 const SESSION_OK: Verified = Verified(session_counterexample())
 
-pub fn main() -> u8 needs { std.sys.Env, std.os.Libc } {
+pub fn main() -> u8 needs { std.sys.Env, std.os.Libc, std.sys.Fs } {
     let _=SESSION_OK
     let args=std.os.args_bytes()
     if args.len()!=1 { return 2 }
     let mode=args[0].view_of()
     if std.bytes.eq(mode,b"--panel") { return provide { PanelIO } { run_panel() } }
     let action: i32=if std.bytes.eq(mode,b"--probe") { 0 } else if std.bytes.eq(mode,b"--trial") { 1 }
-        else if std.bytes.eq(mode,b"--headless") { 2 } else { -1 }
+        else if std.bytes.eq(mode,b"--headless") { 2 }
+        else if std.bytes.eq(mode,b"--game-trial") { 3 } else if std.bytes.eq(mode,b"--game-headless") { 4 } else { -1 }
     if action<0 { return 2 }
     provide { SessionIO } { run_session(action) }
 }

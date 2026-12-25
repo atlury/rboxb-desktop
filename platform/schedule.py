@@ -18,7 +18,7 @@ def _save(directory, grant, job, due, now, state, create=False):
     body = RECORD.pack(b'RBS1', *grant, job, due, now, state)
     data = body + struct.pack('<I', zlib.crc32(body))
     name, temp = f'{job}.rbs', f'.{job}.pending'
-    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
     try:
         with os.fdopen(fd, 'wb', buffering=0) as out:
             if out.write(data) != len(data):
@@ -93,5 +93,5 @@ def schedule(directory, binaries, job, current, now, *, create_due=None, revoked
         if state != CLAIMED:
             return ('denied', 'waiting')[state], None
         reply = _start(binaries)
-        _save(directory, grant, job, due, now, DONE)
+        _save(directory, grant, job, due, max(now,seen), DONE)
         return 'started', reply

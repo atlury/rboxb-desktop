@@ -1,4 +1,7 @@
+#define _GNU_SOURCE
 #include "rbd_scene.h"
+#include <errno.h>
+#include <unistd.h>
 #include <string.h>
 #include <sys/socket.h>
 
@@ -11,7 +14,7 @@ int rbd_receive(RbdPanel *p, uint8_t *scene, size_t stride, size_t bytes) {
     if (!scene || !row || !w->height || stride<row || bytes<row ||
         w->height-1>(bytes-row)/stride || w->size!=row*w->height) return -1;
     if (p->awaiting) {
-        if (recv(w->sock,p->staging,p->awaiting,flags)!=p->awaiting) return -1;
+        if (TEMP_FAILURE_RETRY(recv(w->sock,p->staging,p->awaiting,flags))!=p->awaiting) return -1;
         unsigned count=p->awaiting/sizeof(RbdNode);
         for (unsigned i=0;i<count;i++) {
             const RbdNode *n=&p->staging[i];
@@ -28,7 +31,7 @@ int rbd_receive(RbdPanel *p, uint8_t *scene, size_t stride, size_t bytes) {
         p->awaiting=0;
         return 0;
     }
-    if (recv(w->sock,&h,sizeof h,flags)!=sizeof h || h.magic!=RBD_PROTO_MAGIC ||
+    if (TEMP_FAILURE_RETRY(recv(w->sock,&h,sizeof h,flags))!=sizeof h || h.magic!=RBD_PROTO_MAGIC ||
         h.win_id!=w->win_id) return -1;
     if (h.op==RBD_OP_TREE) {
         if (p->staged || h.epoch!=w->epoch || !h.len || h.len>sizeof p->staging ||
@@ -70,17 +73,18 @@ int rbd_dispatch(RbdPanel *p, uint64_t grant, uint32_t epoch, const char *name) 
         (target->flags&~RBD_FLAG_SWITCH)!=(RBD_FLAG_VISIBLE|RBD_FLAG_ENABLED)) return 0;
     Action a={{RBD_PROTO_MAGIC,RBD_OP_CLICK,p->win.win_id,epoch,sizeof a.name},{0}};
     memcpy(a.name,name,strlen(name));
-    return send(p->win.sock,&a,sizeof a,MSG_DONTWAIT|MSG_NOSIGNAL)==sizeof a?1:-1;
+    return TEMP_FAILURE_RETRY(send(p->win.sock,&a,sizeof a,MSG_DONTWAIT|MSG_NOSIGNAL))==sizeof a?1:-1;
 }
 
 int rbd_action(RbdClientWin *w, const char *name) {
     Action a;
-    ssize_t n=recv(w->sock,&a,sizeof a,MSG_TRUNC);
+    ssize_t n=TEMP_FAILURE_RETRY(recv(w->sock,&a,sizeof a,MSG_TRUNC));
     if (!n) return 0;
     if (n!=sizeof a || a.h.magic!=RBD_PROTO_MAGIC || a.h.op!=RBD_OP_CLICK ||
-        a.h.win_id!=w->win_id || a.h.len!=sizeof a.name ||
-        strncmp(a.name,name,sizeof a.name)) return -1;
-    return a.h.epoch==w->epoch?1:a.h.epoch && a.h.epoch<w->epoch?RBD_STALE:-1;
+        a.h.win_id!=w->win_id || a.h.len!=sizeof a.name || !a.h.epoch ||
+        a.h.epoch>w->epoch || !memchr(a.name,0,sizeof a.name)) return -1;
+    if (a.h.epoch<w->epoch) return RBD_STALE;
+    return strcmp(a.name,name)?-1:1;
 }
 
 int rbd_button(RbdClientWin *w, const char *name, int x, int y, int width, int height) {

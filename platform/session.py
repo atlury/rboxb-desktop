@@ -23,7 +23,8 @@ def package(folder):
         raise ValueError("Check application IDs")
     code=["namespace rbd",f"const APPS: u8={len(apps)}"]
     code.extend(f"const PANEL_{k}: u8={i}" for i,(k,_) in enumerate(apps,1))
-    code.append("fn panel_name(id:u8) -> [u8] {")
+    code.append(f"const PANEL_GAME: u8={len(apps)+1}")
+    code.append('fn panel_name(id:u8) -> [u8] {\n    if id==PANEL_GAME { return b"Vulkan" }')
     code.extend(f'    if id==PANEL_{k} {{ return b"{n}" }}' for k,n in apps)
     (folder/"apps.blood").write_text("\n".join(code)+'\n    b""\n}\n')
     build.package(folder, "rbd-session", '", "'.join("rbd_"+name for name in ABI))
@@ -59,7 +60,7 @@ cd "$d"
 tar xf -
 aarch64-linux-gnu-gcc -Os -mcpu=cortex-a53 -Wall -Werror -Wextra -Wmissing-prototypes -D_FORTIFY_SOURCE=2 \
     -fstack-protector-strong -fPIE -pie -s -ffunction-sections -fdata-sections \
-    -Wl,--gc-sections,-z,max-page-size=4096,-z,separate-code,--build-id=none,-z,now,-z,relro,-z,noexecstack \
+    -Wl,--wrap=fstat,--gc-sections,-z,max-page-size=4096,-z,separate-code,--build-id=none,-z,now,-z,relro,-z,noexecstack \
     -I/usr/include/libdrm platform/hdmi.c platform/input.c platform/panel.c platform/playback.c platform/client-abi/rbd_client.c platform/client-abi/rbd_scene.c \
     *.o -L/usr/lib/aarch64-linux-gnu -ldrm -lasound -lutil -lm -ldl -lpthread -o app
 cat app"""

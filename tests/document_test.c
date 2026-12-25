@@ -77,6 +77,26 @@ int main(void) {
     }
     int status;
     assert(waitpid(check,&status,0)==check && WIFEXITED(status) && !WEXITSTATUS(status));
+    for (int role=0;role<3;role++) {
+        check=fork();
+        assert(check>=0);
+        if (!check) {
+            win.win_id=role==2?APP_TERM:APP_CLOCK;
+            if (role==2) assert(dup2(d,5)==5);
+            assert(!restrict_panel(role!=0));
+            if (role==2) {
+                assert(close(5)<0 && errno==EPERM);
+                assert(dup3(d,5,O_CLOEXEC)<0 && errno==EPERM);
+                assert(ioctl(d,TIOCSTI,"x")<0 && errno==EPERM);
+            } else {
+                struct stat st;
+                assert(!syscall(SYS_fstat,d,&st));
+                assert(syscall(SYS_newfstatat,d,".",&st,AT_EMPTY_PATH)<0 && errno==EPERM);
+            }
+            _exit(0);
+        }
+        assert(waitpid(check,&status,0)==check && WIFEXITED(status) && !WEXITSTATUS(status));
+    }
     win.win_id=APP_TRACKER;
     struct listing view={.path="/usr/bin"};
     char previous[64]={0};

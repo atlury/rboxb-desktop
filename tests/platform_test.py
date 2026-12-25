@@ -28,6 +28,7 @@ with patch.object(agent,"MAX_REPLY",4):
     for message in (b"abcd\nEND\n",b"PNG +3\nabc",b"PNG  3\nabc"):
         refused(ValueError,lambda:asyncio.run(exchange(message)))
 
+refused(ValueError,lambda:pty_term.run_in_pty([sys.executable,"-c","import os; os.write(1, b'x'*70000)"]))
 fds=pty.openpty()
 try:
     with patch.object(pty,"openpty",return_value=fds):
@@ -63,6 +64,7 @@ GNU_RELRO
 (NEEDED) Shared library: [libc.so.6]
 """
 arm64.check_elf(report,False)
+arm64.check_elf(report.replace("NOW PIE","PIE NOW"),False)
 for bad in ("GNU_RELRO","NOW","PIE","RW "):
     refused(ValueError,lambda:arm64.check_elf(report.replace(bad,""),False))
 for bad in ("(RPATH)","(RUNPATH)","(TEXTREL)","(NEEDED) [unlisted.so]"):
@@ -73,6 +75,13 @@ subprocess.run(["sh","-n",launcher],check=True)
 trial=launcher.read_text()
 restore=trial[trial.index("volume="):trial.index("trap restore EXIT")]
 subprocess.run(["sh","-eu","-c",restore+"""
+child=fixture
+kills=0
+sleep() { :; }
+kill() { if test "$1" = -KILL; then kills=$((kills+1)); fi; }
+wait() { test "$kills" = 1; }
+reap
+test "$kills" = 1 && test -z "$child"
 volume=fixture old=fixture init=start_fixture
 mounts=0 starts=0
 sleep() { :; }

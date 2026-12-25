@@ -23,7 +23,7 @@ def check_elf(report, session):
         allowed.update({"libasound.so.2","libdrm.so.2"})
     if (not re.search(r"Machine:\s+AArch64",report) or not re.search(r"Type:\s+DYN",report)
         or not re.search(r"GNU_STACK\s+.*\sRW\s+0x",report) or "GNU_RELRO" not in report
-        or not re.search(r"\(FLAGS_1\).*\bNOW\b.*\bPIE\b",report)
+        or not re.search(r"\(FLAGS_1\)(?=.*\bNOW\b).*\bPIE\b",report)
         or re.search(r"\((?:RPATH|RUNPATH|TEXTREL)\)|\bRWE\b",report)
         or "libc.so.6" not in needed or not needed<=allowed):
         raise ValueError("Unexpected ARM64 ELF layout, dependencies or hardening")

@@ -113,7 +113,7 @@ fn night_warmth_px(c: Rgba, warmth_pct: u8) -> Rgba {
     }
 }
 
-struct Framebuffer { width: u32, height: u32, pixels: std.bytes.Bytes }
+struct Framebuffer { width: u32, height: u32, pixels: std.bytes.Bytes, surface: std.SharedRwHandle, failed: bool=false }
 
 fn fb_new(width: u32, height: u32, bg: Rgba) -> Framebuffer {
     let px = std.bytes.Bytes.new()
@@ -129,56 +129,73 @@ fn fb_new(width: u32, height: u32, bg: Rgba) -> Framebuffer {
     for _: u64 in 0..height.to_u64() {
         px.push_bytes(rv)
     }
-    Framebuffer { width, height, pixels: px }
+    Framebuffer { width, height, pixels: px, surface: std.SharedRwHandle.empty() }
 }
 
 fn fb_bounds(fb: Framebuffer) -> Rect { rect_new(0, 0, fb.width.to_i32(), fb.height.to_i32()) }
 
-fn fb_put_px(mut fb: Framebuffer, x: i32, y: i32, src: Rgba) {
-    if x < 0 || y < 0 || x >= fb.width.to_i32() || y >= fb.height.to_i32() { return }
-    let off = (y.to_u64() * fb.width.to_u64() + x.to_u64()) * 4
-    if src.a == 255 {
-        let buf = fb.pixels.slice_mut(off, off + 4)
-        buf[0] = src.r; buf[1] = src.g; buf[2] = src.b; buf[3] = 255
+@inline
+fn opaque_word(c:Rgba) -> u32 {
+    c.r.to_u32() | (c.g.to_u32()<<8) | (c.b.to_u32()<<16) | 0xff000000u32
+}
+
+// A shared target has no private raster. Pin only for the span being drawn.
+// Losing a pin or a bounds check invalidates the frame before publication.
+fn fb_span(mut fb: Framebuffer, off: u64, bytes: u64, color: Rgba) {
+    if fb.pixels.len()!=0 {
+        let row=fb.pixels.slice_mut(off,off+bytes)
+        let p=0u64
+        while p<bytes {
+            let c=if color.a==255 { color } else {
+                blend_over(Rgba { r:row[p],g:row[p+1],b:row[p+2] },color)
+            }
+            row[p]=c.r; row[p+1]=c.g; row[p+2]=c.b; row[p+3]=255
+            p+=4
+        }
         return
     }
-    if src.a == 0 { return }
-    let dst = Rgba {
-        r: fb.pixels.byte(off),
-        g: fb.pixels.byte(off + 1),
-        b: fb.pixels.byte(off + 2),
-        a: 255,
+    match fb.surface.try_pin() {
+        Option.None => { fb.failed=true },
+        Option.Some(pin) => {
+            let p=off
+            let end=off+bytes
+            if color.a==255 && bytes>=8 {
+                let word=opaque_word(color)
+                if (off&7)!=0 {
+                    if !pin.store_u32_le(p,word) { fb.failed=true }
+                    p+=4
+                }
+                let pair=word.to_u64() | (word.to_u64()<<32)
+                while p+8<=end {
+                    if !pin.store_u64_le(p,pair) { fb.failed=true; break }
+                    p+=8
+                }
+            }
+            while p<end {
+                let c=color
+                if c.a!=255 {
+                    let v=pin.load_u32_le(p)
+                    c=blend_over(Rgba { r:(v&255).to_u8(),g:((v>>8)&255).to_u8(),b:((v>>16)&255).to_u8() },color)
+                }
+                if !pin.store_u32_le(p,opaque_word(c)) { fb.failed=true; break }
+                p+=4
+            }
+            std.SharedRwPin.release(move pin)
+        },
     }
-    let out = blend_over(dst, src)
-    let buf = fb.pixels.slice_mut(off, off + 4)
-    buf[0] = out.r
-    buf[1] = out.g
-    buf[2] = out.b
-    buf[3] = 255
+}
+
+fn fb_put_px(mut fb: Framebuffer, x: i32, y: i32, src: Rgba) {
+    if src.a==0 || x<0 || y<0 || x>=fb.width.to_i32() || y>=fb.height.to_i32() { return }
+    fb_span(mut fb,(y.to_u64()*fb.width.to_u64()+x.to_u64())*4,4,src)
 }
 
 fn fb_fill_rect(mut fb: Framebuffer, r: Rect, clip: Rect, color: Rgba) {
     let vis = rect_intersect(rect_intersect(r, clip), fb_bounds(fb))
     if rect_empty(vis) || color.a == 0 { return }
-    if color.a == 255 {
-        // Opaque row-span fast path: 1 slice_mut per scanline, zero dst reads, zero blend_over!
-        let fbw = fb.width.to_u64()
-        let x1 = vis.x1.to_u64()
-        let row_bytes = (vis.x2 - vis.x1).to_u64() * 4
-        let cr = color.r; let cg = color.g; let cb = color.b
-        for y: i32 in vis.y1..vis.y2 {
-            let off = (y.to_u64() * fbw + x1) * 4
-            let row = fb.pixels.slice_mut(off, off + row_bytes)
-            let p = 0u64
-            while p < row_bytes {
-                row[p] = cr; row[p + 1] = cg; row[p + 2] = cb; row[p + 3] = 255
-                p += 4
-            }
-        }
-        return
-    }
     for y: i32 in vis.y1..vis.y2 {
-        for x: i32 in vis.x1..vis.x2 { fb_put_px(mut fb, x, y, color) }
+        let off=(y.to_u64()*fb.width.to_u64()+vis.x1.to_u64())*4
+        fb_span(mut fb,off,(vis.x2-vis.x1).to_u64()*4,color)
     }
 }
 
@@ -193,18 +210,7 @@ fn fb_fill_gradient_v(mut fb: Framebuffer, r: Rect, clip: Rect, top: Rgba, bot: 
     for y: i32 in vis.y1..vis.y2 {
         let pct = (((y - r.y1).to_u32()) * 100) / (h - 1).to_u32()
         let c = mix_srgb_pct(top, bot, pct)
-        if c.a == 255 {
-            let off = (y.to_u64() * fbw + x1) * 4
-            let row = fb.pixels.slice_mut(off, off + row_bytes)
-            let cr = c.r; let cg = c.g; let cb = c.b
-            let p = 0u64
-            while p < row_bytes {
-                row[p] = cr; row[p + 1] = cg; row[p + 2] = cb; row[p + 3] = 255
-                p += 4
-            }
-        } else {
-            for x: i32 in vis.x1..vis.x2 { fb_put_px(mut fb, x, y, c) }
-        }
+        fb_span(mut fb,(y.to_u64()*fbw+x1)*4,row_bytes,c)
     }
 }
 
@@ -223,28 +229,16 @@ fn fb_draw_shadow(mut fb: Framebuffer, r: Rect, clip: Rect, sigma_x2: u8, alpha:
         let py_p: [u16; 2048] = [0u16; 2048]
         shadow_precompute_1d(shifted.x1, shifted.x2, vis.x1, vw, sigma_x2, mut px_p)
         shadow_precompute_1d(shifted.y1, shifted.y2, vis.y1, vh, sigma_x2, mut py_p)
-        let fbw = fb.width.to_u64()
-        let x1_u = vis.x1.to_u64()
-        let row_bytes = vw * 4
         let al = alpha.to_u32()
         for iy: u64 in 0..vh {
             let cy = py_p[iy].to_u64()
             if cy == 0 { continue }
-            let off = ((vis.y1.to_u64() + iy) * fbw + x1_u) * 4
-            let row = fb.pixels.slice_mut(off, off + row_bytes)
             for ix: u64 in 0..vw {
                 let prod = (px_p[ix].to_u64() * cy) >> 15
                 let m = (prod * 255 + 16384) >> 15
                 if m > 255 { m = 255 }
                 let a = blinn_div255(m.to_u32() * al)
-                if a > 0 {
-                    let p = ix * 4
-                    let inv = 255 - a
-                    row[p] = blinn_div255(row[p].to_u32() * inv).to_u8()
-                    row[p + 1] = blinn_div255(row[p + 1].to_u32() * inv).to_u8()
-                    row[p + 2] = blinn_div255(row[p + 2].to_u32() * inv).to_u8()
-                    row[p + 3] = 255
-                }
+                if a>0 { fb_put_px(mut fb,vis.x1+ix.to_i32(),vis.y1+iy.to_i32(),Rgba { r:0,g:0,b:0,a:a.to_u8() }) }
             }
         }
         return

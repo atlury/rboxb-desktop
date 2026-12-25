@@ -15,6 +15,16 @@ exec 9>private/lock
 flock -n 9 || exit 1
 running() { grep -q "^$old[[:space:]]*running[[:space:]]" /run/rust-init/status; }
 running
+# Toybox lacks --strict. Reject malformed, extra and missing records first.
+python3 -IS -c '
+import re
+names=set("rbd-session trial rboxb/uname rboxb/date rboxb/id rboxb/uptime rboxb/whoami".split())
+for line in open("SHA256SUMS",encoding="ascii"):
+    m=re.fullmatch(r"[a-f0-9]{64}  (\S+)\n?",line)
+    if not m or m[1] not in names: raise SystemExit("invalid trial manifest")
+    names.remove(m[1])
+if names: raise SystemExit("incomplete trial manifest")
+'
 sha256sum -c SHA256SUMS
 for tool in uname date id uptime whoami; do
     test "$(stat -c '%u:%a' "rboxb/$tool")" = 0:755
@@ -31,13 +41,23 @@ stop_trial() {
     stopping=1
     if test -n "$child"; then kill -TERM "$child" 2>/dev/null || :; fi
 }
+reap() {
+    trap '' HUP INT TERM
+    stop_trial
+    for delay in 1 2 3; do
+        kill -0 "$child" 2>/dev/null || break
+        sleep 1
+    done
+    if kill -0 "$child" 2>/dev/null; then kill -KILL "$child" 2>/dev/null || :; fi
+    wait "$child" 2>/dev/null || :
+    child=
+}
 restore() {
     trap - EXIT
     trap '' HUP INT TERM
     set +e
     if test -n "$child"; then
-        stop_trial
-        wait "$child" 2>/dev/null
+        reap
     fi
     if test -n "$volume"; then
         for i in 1 2 3 4 5; do
@@ -89,7 +109,7 @@ for i in $(seq 1 15); do
             rc=0
             wait "$child" || rc=$?
             if test "$stopping" = 1; then
-                wait "$child" 2>/dev/null || :
+                reap
                 rc=1
             fi
             child=
@@ -114,6 +134,9 @@ try:
     os.chown(home+"/notes",uid,groups[0])
 except FileExistsError:
     pass
+s=os.lstat(home+"/notes")
+if not stat.S_ISDIR(s.st_mode) or s.st_uid!=uid or s.st_mode&0o077:
+    raise SystemExit("invalid notes directory")
 os.setgroups(groups)
 os.setgid(groups[0])
 os.setuid(uid)

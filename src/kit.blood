@@ -504,8 +504,8 @@ struct WmHit { found: bool = false, win_id: u8 = 0, zone: u8 = HIT_NONE }
 @derive(Copy)
 struct WmManager {
     desk: u8 = 0,
-    wins: [WmWindow; 27] = [WmWindow {}; 27],
-    order: [u8; 27] = [0u8; 27], // indices into wins[], bottom -> top
+    wins: [WmWindow; 28] = [WmWindow {}; 28],
+    order: [u8; 28] = [0u8; 28], // indices into wins[], bottom -> top
     count: u64 = 0,
 }
 
@@ -527,11 +527,12 @@ fn wm_mgr_raise(mut m: WmManager, win_id: u8) -> bool {
 fn wm_mgr_alt_tab(mut m: WmManager) -> u8 {
     if m.count == 0 { return 0 }
     let i = m.count
+    let seen=false
     while i > 0 {
         i -= 1
-        if i == m.count - 1 && m.count > 1 { continue }
         let wi = m.order[i].to_u64()
-        if wm_is_visible(m.wins[wi]) {
+        if m.wins[wi].desk==m.desk && wm_is_visible(m.wins[wi]) {
+            if !seen { seen=true; continue }
             let id = m.wins[wi].id
             let _ = wm_mgr_raise(mut m, id)
             return id

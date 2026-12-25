@@ -6,8 +6,9 @@ extern service PanelIO {
     fn size() -> i32 = "rbd_size"
     fn wait(mut data: [u8]) -> i32 = "rbd_wait"
     fn button(name: [u8],command: [u8],x: i32,y: i32,r: i32,b: i32) -> i32 = "rbd_button_action"
-    fn trim(mut pixels:[u8]) -> i32 = "rbd_trim"
-    fn post(data: [u8], dirty: i32) -> i32 = "rbd_post"
+    fn take() -> i32 = "rbd_take"
+    fn trim() -> i32 = "rbd_trim"
+    fn post(dirty: i32) -> i32 = "rbd_post"
     fn frame(mut rgb: [u8]) -> i32 = "rbd_frame"
     fn extract(data: [u8]) -> i32 = "rbd_extract"
     fn fetch(cmd: [u8], mut data: [u8]) -> i32 = "rbd_fetch"
@@ -21,7 +22,7 @@ struct PanelState {
     paused: bool=false, reverse: bool=false, meter: Meter=Meter {}, agent: DisplayServer=DisplayServer {}, pan_x: i32=0,pan_y: i32=0,
     id: u8=0, input: GapBuffer=GapBuffer {}, last: GapBuffer=GapBuffer {},
     dirty: bool=false, locked: bool=false, status: i32=0, scroll: u64=0,
-    page: u32=0, omitted: bool=false, undo: bool=false, redo: bool=false,
+    page: u32=0, rows:u64=0, omitted: bool=false, undo: bool=false, redo: bool=false,
     data: [u8;4096]=[0u8;4096], count: u64=0, more: bool=false,
 }
 
@@ -95,7 +96,7 @@ fn panel_action(mut app: PanelState,line: [u8],height: i32) -> bool needs { Pane
         if app.id==PANEL_TERM { run_tool(mut app,g.buf[..g.gap_start]) }
         else {
             let result=eval_expr(g.buf[..g.gap_start])
-            if result.err!=CALC_OK { app.status=-1; return true }
+            if result.err!=CALC_OK { app.status= -result.err.to_i32(); return true }
             app.last=g
             app.status=1
             app.input=GapBuffer {}
@@ -194,7 +195,7 @@ fn paint_calc(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs { Pa
     let expr=app.input.buf[..app.input.gap_start]
     let display=rect_new(16,16,c.x2-16,64)
     ui_field(mut fb,display,t.surface,t,c)
-    let error=if app.status<0 { eval_expr(expr).err } else { CALC_OK }
+    let error=if app.status<0 && app.status>= -3 { (0-app.status).to_u8() } else { CALC_OK }
     let value: [u8]=if app.status== -4 { b"Expression too long"[..] }
         else if error==CALC_ERR_DIV_ZERO { b"Cannot divide by zero"[..] }
         else if error==CALC_ERR_OVERFLOW { b"Number too large"[..] }
@@ -224,11 +225,12 @@ fn paint_calc(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs { Pa
     }
 }
 
-fn run_panel() -> u8 needs { PanelIO } {
+fn run_panel() -> u8 needs { PanelIO, std.sys.Fs, std.os.Libc } {
+    // Resolve the native stat layout before entering the renderer filter.
+    let _=std.os.host_cpu()
     let role=PanelIO.connect()
     if role<1 || role>APPS.to_i32() { return 1 }
     let id=role.to_u8()
-    let size=PanelIO.size()
     let app=PanelState { id:id,page:if id==PANEL_TASKS { 1u32 } else { 0u32 } }
     if id==PANEL_TRACKER { read_place(mut app,b"/usr",0) }
     if is_document(app.id) {
@@ -240,13 +242,36 @@ fn run_panel() -> u8 needs { PanelIO } {
     else if id>PANEL_CALC && !is_document(app.id) { utility_refresh(mut app,b"refresh") }
     if id==PANEL_TERM { run_tool(mut app,b"uname") }
     let t=desk_theme(PanelIO.look()==1)
-    let fb=fb_new((size%65536).to_u32(),(size/65536).to_u32(),t.panel)
-    let c=fb_bounds(fb)
     let image=std.bytes.Bytes.new()
     if id==PANEL_VIEWER || id==PANEL_MEDIA {
         let row: [u8;960]=[0u8;960]
         for _: u64 in 0..180 { image.push_bytes(row[..]) }
     }
+    loop {
+        let result=try { panel_surface(mut app,mut t,mut image)? } catch {
+            std.sys.IoError { .. } => 1u8,
+            std.os.Errno { .. } => 1u8,
+        }
+        if result!=97 { return result }
+    }
+    1
+}
+
+fn panel_surface(mut app:PanelState,mut t:UiTheme,mut image:std.bytes.Bytes) -> u8
+    needs { PanelIO, std.sys.Fs, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+    let id=app.id
+    let size=PanelIO.size()
+    let raw=PanelIO.take()
+    if raw<0 { return 1 }
+    let fd=std.os.from_raw(raw)
+    defer std.os.close(move fd)?
+    let map=std.sys.mmap_shm_rw_fd(fd)?
+    defer std.SharedReadWriteMap.close(move map)?
+    let width=(size%65536).to_u32()
+    let height=(size/65536).to_u32()
+    if map.len()!=width.to_u64()*height.to_u64()*4 { return 1 }
+    let fb=Framebuffer { width,height,pixels:std.bytes.Bytes.new(),surface:map.handle() }
+    let c=fb_bounds(fb)
     let data: [u8;96]=[0u8;96]
     loop {
         if id==PANEL_PREFS && app.status>=0 { t=desk_theme(app.data[0]==1) }
@@ -258,22 +283,15 @@ fn run_panel() -> u8 needs { PanelIO } {
         else if id==PANEL_TERM || is_document(app.id) { paint_document(mut fb,app,t,c) }
         else if id>=PANEL_EXPANDER { paint_accessory(mut fb,mut app,t,c,mut image) }
         else { paint_utility(mut fb,app,t,c) }
-        if PanelIO.post(fb.pixels.view_of(),if app.status<0 || app.locked { -1 } else if app.dirty { 1 } else { 0 })!=0 { return 1 }
+        if fb.failed || PanelIO.post(if app.status<0 || (id==PANEL_PREFS && app.status==2) || app.locked { -1 } else if app.dirty { 1 } else { 0 })!=0 { return 1 }
         loop {
             let n=PanelIO.wait(mut data)
             if n==0 { continue }
-            if n==97 {
-                let dims=PanelIO.size()
-                fb=fb_new((dims%65536).to_u32(),(dims/65536).to_u32(),t.panel)
-                c=fb_bounds(fb)
-                break
-            }
+            if n==97 { return 97 }
             if n<0 || n>96 { return 1 }
             let line=data[..n.to_u64()]
             if std.bytes.eq(line,b"trim") {
-                let len=fb.pixels.len()
-                let bytes=fb.pixels.slice_mut(0,len)
-                if PanelIO.trim(mut bytes)!=0 { return 1 }
+                if PanelIO.trim()!=0 { return 1 }
                 continue
             }
             if std.bytes.eq(line,b"night") || std.bytes.eq(line,b"day") {

@@ -162,8 +162,7 @@ void *rbd_read_input(void *unused) {
         if (poll(f,DEVICES+2,-1)<0) { if (errno==EINTR) continue; break; }
         if (f[0].revents) {
             ssize_t n=TEMP_FAILURE_RETRY(read(0,chunk,sizeof chunk));
-            if (n<0 && errno==EAGAIN) continue;
-            if (n<=0) break;
+            if (!n || (n<0 && errno!=EAGAIN)) break;
             for (ssize_t i=0;i<n;i++) {
                 unsigned char ch=chunk[i];
                 if (ch=='\n') {

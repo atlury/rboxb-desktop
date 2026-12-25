@@ -33,7 +33,10 @@ static drmModeModeInfo mode;
 static int linkfd=-1, headless;
 struct page { uint32_t fb, pitch; uint8_t *data; };
 static struct page pages[2];
-static unsigned flips;
+static uint64_t flips;
+static struct page *scanning,*submitted;
+static uintptr_t cookie;
+static int game_fd=-1;
 static int64_t until;
 static int64_t millis(void);
 
@@ -131,11 +134,18 @@ static void add(drmModeAtomicReq *req,uint32_t obj,uint32_t type,const char *nam
     if (drmModeAtomicAddProperty(req,obj,id,value)<0) fail(name);
 }
 
-static void flipped(int fd,unsigned seq,unsigned sec,unsigned usec,void *unused) {
-    (void)fd; (void)unused;
-    if (flips<8) printf("flip=%u sequence=%u time=%u.%06u\n",flips+1,seq,sec,usec);
-    flips++;
+static int complete_page(uintptr_t token) {
+    if (!submitted || submitted==scanning || !token || token!=cookie) return -1;
+    scanning=submitted;
+    submitted=NULL;
     until=0;
+    flips++;
+    return 0;
+}
+
+static void flipped(int fd,unsigned seq,unsigned sec,unsigned usec,void *token) {
+    if (fd!=card || complete_page((uintptr_t)token)) { errno=EPROTO; fail("unexpected flip"); }
+    if (flips<=8) printf("flip=%u sequence=%u time=%u.%06u\n",(unsigned)flips,seq,sec,usec);
 }
 
 struct area { unsigned x,y,r,b; };
@@ -159,9 +169,10 @@ static uint32_t output_rgb(uint32_t rgb) {
 static void present(const uint8_t *rgba, struct area d) {
     // Each back buffer is two commits old. Restore both generations of damage.
     static struct area last;
-    struct area a=flips?cover(d,last):d;
+    if (submitted) { errno=EBUSY; fail("page in flight"); }
+    struct area a=scanning?cover(d,last):d;
     last=d;
-    struct page *p=&pages[flips&1];
+    struct page *p=scanning==pages?pages+1:pages;
     for (unsigned y=a.y;y<a.b;y++) {
         uint8_t *row=p->data+(size_t)y*p->pitch;
         if (!dimmed && format==DRM_FORMAT_XBGR8888) memcpy(row+4*a.x,rgba+4*(W*y+a.x),4*(a.r-a.x));
@@ -179,7 +190,7 @@ static void present(const uint8_t *rgba, struct area d) {
     drmModeAtomicReq *req=drmModeAtomicAlloc();
     if (!req || drmModeAtomicAddProperty(req,plane,fb_prop,p->fb)<0) fail("framebuffer");
     uint32_t flags=0,blob=0;
-    if (!flips) {
+    if (!scanning) {
         if (drmModeCreatePropertyBlob(card,&mode,sizeof mode,&blob)) fail("mode blob");
         add(req,connector,DRM_MODE_OBJECT_CONNECTOR,"CRTC_ID",crtc);
         add(req,crtc,DRM_MODE_OBJECT_CRTC,"ACTIVE",1);
@@ -197,7 +208,9 @@ static void present(const uint8_t *rgba, struct area d) {
         if (drmModeAtomicCommit(card,req,flags|DRM_MODE_ATOMIC_TEST_ONLY,NULL)) fail("test modeset");
         printf("validated native %ux%u @ %u\n",W,H,mode.vrefresh);
     }
-    if (drmModeAtomicCommit(card,req,flags|DRM_MODE_ATOMIC_NONBLOCK|DRM_MODE_PAGE_FLIP_EVENT,NULL))
+    if (!++cookie) ++cookie;
+    submitted=p;
+    if (drmModeAtomicCommit(card,req,flags|DRM_MODE_ATOMIC_NONBLOCK|DRM_MODE_PAGE_FLIP_EVENT,(void *)cookie))
         fail("commit");
     drmModeAtomicFree(req);
     if (blob) drmModeDestroyPropertyBlob(card,blob);
@@ -274,6 +287,16 @@ int rbd_capture(const unsigned char *rgb,size_t n) {
 int rbd_start(int action) {
     if (prctl(PR_SET_DUMPABLE,0) || prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)) return -1;
     setvbuf(stdout,NULL,_IONBF,0);
+    if (action==3 || action==4) {
+        int kind=0;
+        struct sockaddr_storage addr;
+        socklen_t n=sizeof addr,k=sizeof kind;
+        if (getpeername(3,(struct sockaddr *)&addr,&n) || addr.ss_family!=AF_UNIX ||
+            getsockopt(3,SOL_SOCKET,SO_TYPE,&kind,&k) || kind!=SOCK_SEQPACKET ||
+            fcntl(3,F_SETFD,FD_CLOEXEC)) return -1;
+        game_fd=3;
+        action-=2;
+    }
     if (action==2) {
         headless=1;
         W=1280; H=800;
@@ -290,6 +313,8 @@ int rbd_start(int action) {
     signal(SIGCHLD,SIG_IGN);
     pthread_t input;
     if (socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,queue)) return -1;
+    struct timeval limit={2,0};
+    if (setsockopt(queue[1],SOL_SOCKET,SO_SNDTIMEO,&limit,sizeof limit)) return -1;
     rbd_seat(queue[1],!headless,W,H);
     if (pthread_create(&input,NULL,rbd_read_input,NULL)) return -1;
     pthread_detach(input);
@@ -338,7 +363,7 @@ int rbd_show(const uint8_t *rgba,size_t len,int x,int y,int width,int height) {
     }
     // The flip handler's next call reborrows the current framebuffer (event 200).
     if (queued) d=pending;
-    if (!flips && (width!=(int)W || height!=(int)H)) return -1;
+    if (!scanning && (width!=(int)W || height!=(int)H)) return -1;
     queued=0;
     present(rgba,d);
     return 0;
@@ -360,8 +385,10 @@ static void event_notice(unsigned id,unsigned kind) {
 int rbd_stop(unsigned id) {
     if (id<APP_TRACKER || id>CLIENTS || !clients[id].front) return -1;
     struct client *c=clients+id;
-    syscall(SYS_pidfd_send_signal,c->pidfd,SIGKILL,NULL,0);
-    close(c->pidfd);
+    if (c->pidfd>=0) {
+        syscall(SYS_pidfd_send_signal,c->pidfd,SIGKILL,NULL,0);
+        close(c->pidfd);
+    }
     close(c->panel.win.sock);
     if (c->next.size) rbd_win_destroy(&c->next);
     rbd_win_destroy(&c->panel.win);
@@ -373,7 +400,7 @@ int rbd_stop(unsigned id) {
 }
 
 // Budget includes transient swapchains during a resize. Each pixel also has
-// a server snapshot and a private client raster.
+// a server snapshot plus the sealed transfer buffers.
 static int fits(unsigned w,unsigned h) {
     if (!w || !h || w>W || h>H) return 0;
     size_t bytes=w*h*4;
@@ -436,6 +463,18 @@ static int inherit_fd(int from,int to) {
 
 int rbd_launch(unsigned id,unsigned w,unsigned h) {
     if (id<APP_TRACKER || id>CLIENTS || clients[id].front || !fits(w,h)) return -1;
+    // A game is an already running peer. No path, driver or GPU fd enters the server.
+    if (id==APP_END && game_fd>=0) {
+        int sock=game_fd;
+        game_fd=-1;
+        struct client *c=clients+id;
+        c->pidfd=-1;
+        if (w!=640 || h!=480 || !(c->front=calloc(w*h,4)) || rbd_offer(&c->panel.win,sock,id,w,h)) {
+            close(sock); free(c->front); c->front=NULL; return -1;
+        }
+        c->deadline=millis()+15000;
+        return 0;
+    }
     int f[2];
     // Optional trusted toolkit clients are limited to the headless integration run.
     if (id>NATIVE_CLIENTS && (!getenv("RBD_TEST_TOOLKITS") || !headless || w!=PANEL_W || h!=PANEL_H)) return -1;
@@ -445,6 +484,10 @@ int rbd_launch(unsigned id,unsigned w,unsigned h) {
         if (prctl(PR_SET_PDEATHSIG,SIGKILL) || getppid()!=owner ||
             prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0) || inherit_fd(f[1],3) ||
             syscall(SYS_close_range,4u,~0u,0u)) _exit(126);
+        // No child exec before a pidfd and the first offer. On setup failure
+        // the parent closes its end. Never signal a possibly recycled PID.
+        char first;
+        if (TEMP_FAILURE_RETRY(recv(3,&first,1,MSG_PEEK))!=1) _exit(126);
         signal(SIGCHLD,SIG_DFL);
         int nil=open("/dev/null",O_RDWR|O_CLOEXEC);
         if (nil<0 || inherit_fd(nil,0) || inherit_fd(nil,1) || inherit_fd(nil,2)) _exit(126);
@@ -575,7 +618,7 @@ int rbd_input(unsigned id,const uint8_t *data,size_t n) {
         puts("refused");
         return -1;
     }
-    if (id>NATIVE_CLIENTS) return -1;
+    if (id>NATIVE_CLIENTS && clients[id].pidfd>=0) return -1;
     RbdWireHdr h={RBD_PROTO_MAGIC,RBD_OP_INPUT,id,w->epoch,n};
     struct iovec v[]={{&h,sizeof h},{(void *)data,n}};
     struct msghdr msg={.msg_iov=v,.msg_iovlen=2};
@@ -638,7 +681,8 @@ int rbd_next(uint8_t *data,size_t cap) {
         }
         for (unsigned i=1;i<=CLIENTS;i++) {
             struct client *c=clients+i;
-            f[i+1]=(struct pollfd){c->front?c->panel.win.sock:-1,POLLIN,0};
+            // A busy game cannot queue another composition ahead of a hardware flip.
+            f[i+1]=(struct pollfd){c->front && !(c->pidfd<0 && until)?c->panel.win.sock:-1,POLLIN,0};
             if (c->deadline) {
                 int64_t left=c->deadline-now;
                 if (left<=0) return LOST+i;
@@ -676,8 +720,7 @@ int rbd_next(uint8_t *data,size_t cap) {
         if (f[1].revents) {
             char buf[4096];
             ssize_t n=TEMP_FAILURE_RETRY(recv(linkfd,buf,sizeof buf,MSG_DONTWAIT));
-            if (n<0 && errno==EAGAIN) continue;
-            if (!n || (n<0 && errno!=ENOBUFS) || !connected()) return -1;
+            if (!n || (n<0 && errno!=ENOBUFS && errno!=EAGAIN) || !connected()) return -1;
         }
         if (f[CLIENTS+2].revents) {
             drmEventContext ctx={.version=2,.page_flip_handler=flipped};
@@ -687,11 +730,10 @@ int rbd_next(uint8_t *data,size_t cap) {
         if (f[CLIENTS+4].revents) {
             struct sample s;
             ssize_t n=TEMP_FAILURE_RETRY(recv(sensor,&s,sizeof s,MSG_DONTWAIT));
-            if (n<0 && errno==EAGAIN) continue;
-            busy=0;
-            if (n!=sizeof s) {
+            if (n>=0 || errno!=EAGAIN) busy=0;
+            if (!busy && n!=sizeof s) {
                 close(sensor); sensor=-1;
-            } else if (s.generation==generation) {
+            } else if (!busy && s.generation==generation) {
                 memcpy(data,&s.data,sizeof s.data);
                 return 205;
             }

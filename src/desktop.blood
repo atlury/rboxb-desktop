@@ -4,7 +4,7 @@ namespace rbd
 @derive(Copy)
 struct Shelf {
     night: bool=false, folded: bool=false, search: bool=false, query: [u8;16]=[0u8;16], used: u64=0, cursor: u64=0,
-    minute: i32= -1, ids: [u8;27]=[0u8;27], count: u64=0,
+    minute: i32= -1, ids: [u8;28]=[0u8;28], count: u64=0,
 }
 
 fn on_desk(m: WmManager,w: WmWindow) -> bool {
@@ -27,6 +27,7 @@ fn shelf_rows(mut s: Shelf,m: WmManager) {
         for i: u64 in 0..m.count {
             let w=m.wins[i]
             if s.search {
+                if w.id==PANEL_GAME && w.state==WIN_CLOSED { continue }
                 if search_rank(panel_name(w.id),s.query[..s.used])!=rank { continue }
             } else if rank!=0 || w.desk!=m.desk || w.state==WIN_CLOSED { continue }
             s.ids[s.count]=w.id

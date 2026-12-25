@@ -11,7 +11,11 @@ fn utility_refresh(mut app: PanelState,cmd: [u8]) needs { PanelIO } {
     if app.id==PANEL_FONTBOOK { return }
     let n=PanelIO.fetch(cmd,mut app.data)
     if n<0 || n>4096 { app.status=-1; return }
-    if (app.id==PANEL_PREFS || app.id==PANEL_KEYMAP) && n==2 { app.status=2 }
+    if app.id<=PANEL_CALENDAR && (n!=9 || app.data[8]>1 || word64(app.data[..],0)>=253402300800u64) { app.status= -1; return }
+    if app.id==PANEL_PREFS || app.id==PANEL_KEYMAP {
+        if (n!=1 && n!=2) || app.data[0]>1 || (n==2 && app.data[1]!=1) { app.status= -1; return }
+        if n==2 { app.status=2 }
+    }
     app.count=n.to_u64()
     if app.id==PANEL_ACTIVITY {
         if n!=200 { app.status= -1; return }
@@ -22,7 +26,17 @@ fn utility_refresh(mut app: PanelState,cmd: [u8]) needs { PanelIO } {
         let len=PanelIO.fetch(b"other",mut app.last.buf)
         if len<0 || len>4096 { app.status=-1; return }
         app.last.gap_start=len.to_u64()
+        app.rows=0
+        for i:u64 in 0..(if app.count>app.last.gap_start { app.count } else { app.last.gap_start }) {
+            if i>=app.count || i>=app.last.gap_start || app.data[i]!=app.last.buf[i] { app.rows+=1 }
+        }
     }
+}
+
+fn utility_next(app: PanelState) -> bool {
+    if app.id==PANEL_HEX { return (app.scroll+10)*16<app.count }
+    if app.id==PANEL_DIFF { return app.scroll+9<app.rows }
+    app.scroll<4096
 }
 
 fn utility_action(mut app: PanelState,line: [u8],height:i32) -> bool needs { PanelIO } {
@@ -60,7 +74,7 @@ fn utility_action(mut app: PanelState,line: [u8],height:i32) -> bool needs { Pan
     }
     if app.id==PANEL_CLOCK { return false }
     if std.bytes.eq(line,b"key down") || std.bytes.eq(line,b"key right") {
-        if app.scroll>=4096 { return false }
+        if !utility_next(app) { return false }
         app.scroll+=1
     } else if std.bytes.eq(line,b"key up") || std.bytes.eq(line,b"key left") {
         if app.scroll==0 { return false }
@@ -123,7 +137,9 @@ fn date_panel(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs { Pa
     let bottom=c.y2-16
     let side=rect_new(17,39,l-13,bottom)
     inset(mut fb,side,t.panel_alt,t,c)
-    caption(mut fb,31,51,text.view_of(),true,t,c)
+    let label=text.view_of()
+    let size=if label_width(label,12,true)>l-50 { 10 } else { 12 }
+    aa_draw_text(mut fb,25,51,label,size,true,t.ink,side)
     let w=(l-43)/7
     let h=if c.y2<359 { 19 } else { 22 }
     let x0=(l+4-w*7)/2
@@ -307,16 +323,14 @@ fn paint_utility(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs {
     }
     let toggle=app.id==PANEL_PREFS || app.id==PANEL_KEYMAP
     let nav=app.id==PANEL_CALENDAR || app.id>=PANEL_FONTBOOK
-    let prev: [u8]=if nav { b"Previous"[..] } else { b"x"[..0] }
-    let next: [u8]=if nav { b"Next"[..] } else { b"x"[..0] }
+    let prev: [u8]=if nav && app.scroll!=0 { b"Previous"[..] } else { b"x"[..0] }
+    let next: [u8]=if nav && utility_next(app) { b"Next"[..] } else { b"x"[..0] }
     let first: [u8]=if toggle { b"Toggle"[..] } else if app.id==PANEL_CALENDAR { b"Today"[..] } else { b"Refresh"[..] }
     ui_menubar_items(mut fb,rect_new(0,0,c.x2,28),first,b"Close",prev,next,b"",t,c)
     bind_menu(mut x,first,if toggle { b"toggle"[..] } else { b"refresh"[..] })
     bind_menu(mut x,b"Close",b"close")
-    if nav {
-        bind_menu(mut x,prev,b"key up")
-        bind_menu(mut x,next,b"key down")
-    }
+    if prev.len!=0 { bind_menu(mut x,prev,b"key up") }
+    if next.len!=0 { bind_menu(mut x,next,b"key down") }
     let label: [u8]=if app.id==PANEL_DIFF { b"Note.txt  ->  Notes.txt"[..] } else if app.id==PANEL_HEX { b"Note.txt"[..] } else { panel_name(app.id) }
     if app.status<0 { aa_draw_text(mut fb,20,52,b"Source unavailable",16,true,t.ink,c) }
     else if app.id<=PANEL_CALENDAR { date_panel(mut fb,app,t,c) }

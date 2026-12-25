@@ -25,29 +25,44 @@ static void play(void) {
     if (snd_pcm_open(&pcm,sink,SND_PCM_STREAM_PLAYBACK,SND_PCM_NONBLOCK)<0) goto end;
     if (snd_pcm_set_params(pcm,SND_PCM_FORMAT_S16_LE,SND_PCM_ACCESS_RW_INTERLEAVED,
                            2,RATE,0,40000)<0) goto end;
-    long submitted=0,shown=0;
+    snd_pcm_uframes_t capacity,period;
+    if (snd_pcm_get_params(pcm,&capacity,&period)<0 || !period || capacity<period) goto end;
+    long submitted=0,shown=0,base=0;
+    int retries=0,underruns=0;
     while (submitted<(long)total+RATE) {
         int16_t buf[960][2]={0};
-        if (!atomic_load(&running) || snd_pcm_wait(pcm,250)!=1) goto end;
+        if (!atomic_load(&running)) goto end;
+        long rc=snd_pcm_wait(pcm,250);
+        if (rc!=1) goto recover;
         if (submitted<total) {
             size_t n=total-submitted<960?total-submitted:960;
             if (TEMP_FAILURE_RETRY(pread(audio,buf,n*4,44+submitted*4))!=(ssize_t)n*4) goto end;
         }
-        long sent=snd_pcm_writei(pcm,buf,960);
-        if (sent<=0) goto end;
-        submitted+=sent;
+        rc=snd_pcm_writei(pcm,buf,960);
+        if (rc<=0) goto recover;
+        submitted+=rc;
         if (snd_pcm_state(pcm)==SND_PCM_STATE_PREPARED) {
-            if (submitted<RATE/25) continue;
-            if (snd_pcm_start(pcm)<0) goto end;
+            if ((unsigned long)(submitted-base)<capacity-period+1 && submitted<total) continue;
+            rc=snd_pcm_start(pcm);
+            if (rc<0) goto recover;
         }
         snd_pcm_sframes_t queued;
-        if (snd_pcm_delay(pcm,&queued)<0 || queued<0 || queued>submitted) goto end;
+        rc=snd_pcm_delay(pcm,&queued);
+        if (rc<0) goto recover;
+        if (queued<0 || queued>submitted-base) goto end;
+        retries=0;
         long heard=submitted-queued;
         if (heard>=total) { result=FINISHED+(total-1)/STEP; break; }
         if (heard/STEP>shown) {
             shown=heard/STEP;
             notify_frame(shown);
         }
+        continue;
+recover:
+        if ((rc==-EINTR || rc==-EAGAIN) && ++retries<=8) continue;
+        if (rc!=-EPIPE || ++underruns>3 || snd_pcm_prepare(pcm)<0) goto end;
+        base=submitted; // No queued samples survived the underrun.
+
     }
 end:
     if (pcm) { snd_pcm_drop(pcm); snd_pcm_close(pcm); }

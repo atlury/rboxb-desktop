@@ -30,8 +30,10 @@ def run_in_pty(cmd: list[str], timeout: float = 5.0) -> tuple[int, bytes]:
                 break
             if not chunk:
                 break
+            if len(out)+len(chunk)>65536:
+                raise ValueError("PTY output too long")
             out.extend(chunk)
-        return proc.wait(timeout=max(0,deadline-time.monotonic())), bytes(out)
+        return proc.wait(timeout=max(0.05,deadline-time.monotonic())), bytes(out)
     finally:
         os.close(master_fd)
         if proc is not None and proc.returncode is None:
@@ -45,12 +47,11 @@ def main():
     oracle = sys.argv[1] if len(sys.argv) > 1 else None
     cmd_name = sys.argv[2] if len(sys.argv) > 2 else "cal"
     extra = sys.argv[3:] if len(sys.argv) > 3 else []
-    target = RBOXB_BIN / cmd_name
-    if not target.exists():
-        # Fall back to /bin/echo only if testing standalone without rboxb.
-        raise SystemExit(f"rboxb binary not found: {target}")
     if cmd_name not in ALLOWED:
         raise SystemExit(f"refusing unlisted command: {cmd_name}")
+    target = RBOXB_BIN / cmd_name
+    if not target.exists():
+        raise SystemExit(f"rboxb binary not found: {target}")
     rc, raw = run_in_pty([str(target), *extra])
     assert rc == 0 and len(raw) > 0, f"PTY {cmd_name} failed rc={rc} bytes={len(raw)}"
     if oracle:

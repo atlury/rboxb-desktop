@@ -5,7 +5,8 @@
 
 int rbd_under(uint8_t *pixels,size_t len,int x,int y,int w,int h,int moving);
 int rbd_ticket(unsigned id,const uint8_t *token,size_t n);
-int rbd_trim(uint8_t *pixels,size_t len);
+int rbd_take(void);
+int rbd_trim(void);
 int rbd_cursor(int x,int y);
 int rbd_capture(const unsigned char *rgb,size_t n);
 int rbd_start(int action);
@@ -26,7 +27,7 @@ int rbd_look(void);
 int rbd_connect(void);
 int rbd_size(void);
 int rbd_button_action(const char *name,size_t n,const char *cmd,size_t len,int x,int y,int r,int b);
-int rbd_post(const uint8_t *data,size_t len,int dirty);
+int rbd_post(int dirty);
 int rbd_wait(uint8_t *data,size_t cap);
 int rbd_files(const char *cmd,size_t n,const char *filter,size_t len,unsigned page,void *out,size_t cap);
 int rbd_tool(const char *cmd,size_t n,void *out,size_t cap);

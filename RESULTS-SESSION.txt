@@ -1,3 +1,61 @@
+Pi Zero 2 W follow-up, 2026-12-25 | Blood dev 3118b9b4
+See platform/VC4.md and platform/REVIEW-c12458a.md for setup and scope.
+This section supersedes the borrowed-memory prerequisite and Viewer-only
+game experiment in the earlier comparison below.
+
+Direct native drawing
+  Blood now owns the linear shared mapping for the accepted surface and
+  pins spans for checked writes. A failed pin or store prevents publication.
+  Opaque spans use aligned pairs and single pixels at the edges. Portable
+  renderers retain owned pixels. The server keeps its private snapshots,
+  cached composition and two KMS pages. The earlier direct-to-KMS experiment
+  was slower and stays out of the normal path.
+
+  Unprivileged 1280 x 800 ARM64 headless session, four apps, eight processes.
+  Summed PSS (KiB)                Startup   Redrawn   Minimized   Restored
+  Live USB baseline                18027     18175       13143      18175
+  Blood mapped surfaces            15460     15612       13080      15612
+
+  Redrawn saving 2563 KiB (14.1%). This excludes scanout and kernel memory.
+  In a matched 16-key DeskCalc run, median command to frame and control tree
+  was 12.12 ms vs 11.05 ms. The small sample does not establish physical
+  input latency. First-frame pixel hashes matched at 639 x 441 in Tracker,
+  StyledEdit, Terminal, DeskCalc and Preferences. The earlier 1080p measurements
+  below used different instrumentation and should be compared separately.
+
+Game presentation on HDMI
+  An instrumented development build displayed the board's local ioquake3
+  through its VC4 swapchain as a separate window on the live desktop.
+  640 x 480 content, 1920 x 1080 XB24 output, 60 Hz. No Viewer bridge.
+  663 WSI presents, 635 game updates, 634 distinct image sample hashes.
+  All 641 KMS submissions had matching callbacks, strictly alternating
+  two pages with at most one pending. The GPU recovery count remained zero.
+
+  The engine reported 60.12 frames/s after the first 120 timing records.
+  Game-bearing flips spanned 40.21/s including loading. Dropping the first
+  120 game updates left 514 intervals, 477 at one refresh and 37 at two.
+  Steady delivery was 55.97/s, median 16.667 ms, p95 33.331 ms.
+  This measures callbacks. There was no optical scanout measurement.
+  These data cannot establish an absolute tear-free guarantee.
+
+  On the same board the headless engine without the desktop path reached
+  155.65 frames/s. A later headless desktop run through rbd_vc4_surface
+  recorded 64.85 engine frames/s and 614 window commits overall. Neither
+  figure measures HDMI refresh. Frame conversion and snapshot copies remain.
+
+Qualification
+  The HDMI run preceded extraction of the public surface helper and the
+  final paired pixel writes. The later ARM64 and Linux x86-64 headless
+  builds passed the 27-app suite and the separate game window test.
+  All seven Linux CTest fixtures passed, including synthetic VC4 transfers.
+  The ARM64 session used for the final headless comparison is 539000 bytes.
+  SHA-256 58181a016c40af9531e60f2ab1e714d30162a288d2bb7d81b8caca7e0b71ed09
+  The USB desktop was restored to the earlier tested 518512-byte build.
+  No boot, loader or driver installation was performed.
+
+Earlier USB comparison and disposable prototypes
+------------------------------------------------
+
 Pi Zero 2 W desktop and memory comparison, 2026-12-25
 USB build, Blood dev 3118b9b4, rboxb diagnostics f1a7361f
 rbd-session 518512 bytes 51c19ddd9971308348408c1a33bffed415b5f77a0e8e03a418ca43e0a1898f77

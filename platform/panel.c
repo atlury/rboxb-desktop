@@ -32,6 +32,11 @@ static struct counters counters;
 #include <sys/sysinfo.h>
 #include <sys/statvfs.h>
 #include <mntent.h>
+// Descriptor-only stat for Blood and the ABI. libc may implement fstat with
+// a path-taking call, which the renderer deliberately cannot make.
+int __wrap_fstat(int fd,struct stat *st);
+int __wrap_fstat(int fd,struct stat *st) { return syscall(SYS_fstat,fd,st); }
+
 static RbdClientWin win;
 #include <sys/eventfd.h>
 static int tick=-1,work=-1;
@@ -50,7 +55,7 @@ int rbd_connect(void) {
     static const char *const names[]={"",RBD_APPS(RBD_NAME)};
 #undef RBD_NAME
     prctl(PR_SET_NAME,names[win.win_id]);
-    if (prctl(PR_SET_DUMPABLE,0) || attach_service() || restrict_panel(0)) return -1;
+    if (prctl(PR_SET_DUMPABLE,0) || attach_service() || signal(SIGCHLD,SIG_IGN)==SIG_ERR || restrict_panel(0)) return -1;
     if (open("/dev/null",O_RDONLY)!=-1 || errno!=EPERM ||
         syscall(SYS_kill,getpid(),0)!=-1 || errno!=EPERM ||
         socket(AF_UNIX,SOCK_STREAM,0)!=-1 || errno!=EPERM) return -1;
@@ -77,19 +82,23 @@ int rbd_button_action(const char *name,size_t n,const char *cmd,size_t len,int x
     return 0;
 }
 
-// All native panels repaint their complete private raster before posting.
-// Discard whole pages only. The compositor keeps the committed scene.
-int rbd_trim(uint8_t *pixels,size_t len) {
-    if (!pixels || !len || len!=win.size || win.pending) return -1;
-    uintptr_t mask=(uintptr_t)getpagesize()-1;
-    uintptr_t first=((uintptr_t)pixels+mask)&~mask, end=((uintptr_t)pixels+len)&~mask;
-    if (first<end) (void)madvise((void *)first,end-first,MADV_DONTNEED);
-    (void)madvise(win.pixels[0],len,MADV_REMOVE);
+// Transfer ownership exactly once per accepted surface. Blood holds the linear
+// descriptor and mapping through the last release, including resize and exit.
+int rbd_take(void) {
+    if (win.pending || !win.size) return -1;
+    int fd=win.memfd[0];
+    win.memfd[0]=-1;
+    return fd;
+}
+
+int rbd_trim(void) {
+    if (!win.size || win.pending) return -1;
+    (void)madvise(win.pixels[0],win.size,MADV_REMOVE);
     return 0;
 }
 
-int rbd_post(const uint8_t *data,size_t len,int dirty) {
-    if (!data || !win.size || len!=win.size || win.pending) return -1;
+int rbd_post(int dirty) {
+    if (win.memfd[0]>=0 || !win.size || win.pending) return -1;
     // Native panels wait for the matching release before reuse. Leave slot 1 untouched.
     win.back=0;
     const char *names[]={"","Location","Note","Command","Expression"};
@@ -99,7 +108,6 @@ int rbd_post(const uint8_t *data,size_t len,int dirty) {
     if (preference) node.flags|=RBD_FLAG_OPTION;
     if (dirty) node.flags|=RBD_FLAG_NOTICE;
     if (dirty) strcat(node.name,dirty<0?" (attention)":" (modified)");
-    memcpy(rbd_win_back_pixels(&win),data,len);
     nodes[0]=node;
     if (rbd_win_publish_tree(&win,nodes,count+1) || rbd_win_commit(&win)) return -1;
     return rbd_win_wait_release(&win,5000);
@@ -273,6 +281,15 @@ static int64_t deadline_ms(void) {
     return t.tv_sec*1000LL+t.tv_nsec/1000000;
 }
 
+static int wait_before(struct pollfd *fd,int64_t end) {
+    for (;;) {
+        int64_t now=deadline_ms();
+        if (now<0 || now>=end) return 0;
+        int n=poll(fd,1,end-now);
+        if (n>=0 || errno!=EINTR) return n;
+    }
+}
+
 static int diagnostic(const char *cmd,size_t len,char *dst,size_t cap) {
     if (win.win_id!=APP_TERM || !cap || cap>LIMIT) return -1;
     int i=0;
@@ -281,6 +298,8 @@ static int diagnostic(const char *cmd,size_t len,char *dst,size_t cap) {
     const char *name=tools[i];
     int exe=5+i;
     int fd;
+    int64_t start=deadline_ms();
+    if (start<0) return -1;
     pid_t parent=getpid(), pid=forkpty(&fd,NULL,NULL,NULL);
     if (!pid) {
         alarm(2);
@@ -291,12 +310,11 @@ static int diagnostic(const char *cmd,size_t len,char *dst,size_t cap) {
     if (pid<0) return -1;
     int child=syscall(SYS_pidfd_open,pid,0),status,ok=0;
     if (child<0) _exit(1); // terminate the service so its child receives the parent-death signal
-    int64_t end=deadline_ms()+2500;
+    int64_t end=start+2500;
     size_t n=0;
     struct pollfd f={fd,POLLIN,0};
     for (;;) {
-        int64_t left=end-deadline_ms();
-        if (left<=0 || poll(&f,1,left)<=0) break;
+        if (wait_before(&f,end)!=1) break;
         char extra;
         ssize_t k=TEMP_FAILURE_RETRY(read(fd,n==cap?&extra:dst+n,n==cap?1:cap-n));
         if (k<=0) { ok=!k || errno==EIO; break; }
@@ -305,11 +323,11 @@ static int diagnostic(const char *cmd,size_t len,char *dst,size_t cap) {
     }
     close(fd);
     f=(struct pollfd){child,POLLIN,0};
-    int64_t left=end-deadline_ms();
-    if (!ok || left<=0 || poll(&f,1,left)!=1) {
+    if (!ok || wait_before(&f,end)!=1) {
         ok=0;
         syscall(SYS_pidfd_send_signal,child,SIGKILL,NULL,0);
-        if (poll(&f,1,250)!=1) _exit(1);
+        int64_t now=deadline_ms();
+        if (now<0 || wait_before(&f,now+250)!=1) _exit(1);
     }
     close(child);
     if (TEMP_FAILURE_RETRY(waitpid(pid,&status,WNOHANG))!=pid || !ok || !WIFEXITED(status) || WEXITSTATUS(status)) return -1;
