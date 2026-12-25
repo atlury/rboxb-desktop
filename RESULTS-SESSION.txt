@@ -1,3 +1,11 @@
+Pi Zero 2 W | Drive Setup header, 2026-12-25
+  ARM64 rbd-session     547192 bytes
+  SHA-256               02fdf5049c3bb481e28a798664170bfa7aa5802ad8066b7b2fe36e0cd2aed3ee
+  USB session           Native 1920 x 1080 at 60 Hz, tests/session_test.py passed
+  HDMI scanout          Drive Setup showed /var/lib/rboxb-desktop/store at both
+                        840 x 500 and 528 x 342. Calendar drew filled triangles
+                        and retained ^ and v as control names.
+
 Pi Zero 2 W | Desktop visual review, 2026-12-25
   ARM64 rbd-session     547192 bytes
   SHA-256               bb1135797e5a08b6a980973c453e10afe614398dd99cd1410e6db445043e0724

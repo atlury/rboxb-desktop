@@ -180,7 +180,7 @@ fn paint_volumes(mut fb:Framebuffer,app:PanelState,t:UiTheme,c:Rect) needs { Pan
         allocation_key(mut fb,app,end+11,t,c)
     } else {
         caption(mut fb,17,44,b"Mounted volumes",true,t,c)
-        caption(mut fb,156,44,volume_text(app,i,64),false,t,c)
+        caption(mut fb,156,44,volume_text(app,i,64),false,t,rect_new(156,39,r,65))
         inset(mut fb,rect_new(17,65,r,top-39),t.surface,t,c)
         let x=18i32
         for j:u64 in 0..3 {
