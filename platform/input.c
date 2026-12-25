@@ -33,6 +33,11 @@ static int key(struct device *d,int code,int value) {
     if (!value) return 0;
     if (d->alt) {
         if (value!=1) return 0;
+        if (code>=KEY_1 && code<=KEY_4) {
+            char cmd[16];
+            snprintf(cmd,sizeof cmd,"%s %d",d->shift?"send":"workspace",1+code-KEY_1);
+            return emit(cmd);
+        }
         switch (code) {
         case KEY_TAB: return emit("alttab");
         case KEY_F4: return emit("close");

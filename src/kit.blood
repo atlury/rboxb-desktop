@@ -209,6 +209,7 @@ const DBLCLICK_SLOP: i32 = 4
 
 @derive(Copy)
 struct WmWindow {
+    desk: u8 = 0,
     id: u8 = 0,
     x: i32 = 0,
     y: i32 = 0,
@@ -502,6 +503,7 @@ struct WmHit { found: bool = false, win_id: u8 = 0, zone: u8 = HIT_NONE }
 
 @derive(Copy)
 struct WmManager {
+    desk: u8 = 0,
     wins: [WmWindow; 24] = [WmWindow {}; 24],
     order: [u8; 24] = [0u8; 24], // indices into wins[], bottom -> top
     count: u64 = 0,
@@ -511,7 +513,7 @@ fn wm_mgr_raise(mut m: WmManager, win_id: u8) -> bool {
     let pos = m.count
     for i: u64 in 0..m.count {
         let wi = m.order[i].to_u64()
-        if m.wins[wi].id == win_id && wm_is_visible(m.wins[wi]) { pos = i; break }
+        if m.wins[wi].id == win_id && m.wins[wi].desk == m.desk && wm_is_visible(m.wins[wi]) { pos = i; break }
     }
     if pos == m.count { return false }
     let picked = m.order[pos]
