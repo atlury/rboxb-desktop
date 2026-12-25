@@ -48,8 +48,17 @@ static int key(struct device *d,int code,int value) {
         }
         return 0;
     }
-    if (d->ctrl) return code==KEY_S && value==1?emit("save"):0;
+    if (d->ctrl) {
+        if (value!=1) return 0;
+        if (code==KEY_S) return emit("save");
+        return code==(atomic_load(&swap_yz)?KEY_Y:KEY_Z)?emit("undo"):0;
+    }
     switch (code) {
+    case KEY_F2: return value==1?emit("deskbar"):0;
+    case KEY_HOME: return emit("key home");
+    case KEY_END: return emit("key end");
+    case KEY_PAGEUP: return emit("previous");
+    case KEY_PAGEDOWN: return emit("next");
     case KEY_F1: return value==1?emit("palette"):0;
     case KEY_BACKSPACE: return emit("key backspace");
     case KEY_LEFT: return emit("key left");

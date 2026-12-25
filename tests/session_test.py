@@ -77,7 +77,22 @@ with TemporaryDirectory() as tmp:
         send("key b")
         expect("frame 1 4")
         assert "Location" in tree(1,"1.4")
-        print("Four independent processes, kernel filters, named navigation, stale frame refusal OK")
+        send("go /usr/bin")
+        expect("frame 1 5")
+        assert "select 2" in tree(1,"1.5")
+        send("click 1.5 select 2")
+        expect("frame 1 6")
+        send("click 1.6 Next")
+        expect("frame 1 7")
+        assert "select 1" not in tree(1,"1.7")
+        send("text WHOAMI")
+        expect("frame 1 8")
+        rows=tree(1,"1.8")
+        assert "select 1" in rows and "select 2" not in rows
+        send("click 1.8 Clear filter")
+        expect("frame 1 9")
+        assert "select 2" in tree(1,"1.9")
+        print("Four processes, kernel filters, named selection, paging, case-insensitive search and stale refusal OK")
 
         send("open StyledEdit")
         send("text Preserve me")
@@ -102,7 +117,27 @@ with TemporaryDirectory() as tmp:
         send("save")
         expect("frame 2 4")
         assert (notes/"Note.txt").read_bytes() == b"Preserve me!"
-        print("Dirty close refusal, private save, reopen, stale instance refusal and second save OK")
+        for epoch,key in enumerate(("key enter","text second","key home","key up","key end","text X"),5):
+            send(key)
+            expect(f"frame 2 {epoch}")
+        send("click 5.10 Undo")
+        expect("frame 2 11")
+        assert "Redo" in tree(2,"5.11")
+        send("click 5.11 Redo")
+        expect("frame 2 12")
+        send("save")
+        expect("frame 2 13")
+        assert (notes/"Note.txt").read_bytes()==b"Preserve me!X\nsecond"
+        for epoch,key in enumerate(["key backspace","key down"]+["key backspace"]*7+["save"],14):
+            send(key)
+            expect(f"frame 2 {epoch}")
+        assert (notes/"Note.txt").read_bytes()==b"Preserve me!"
+        send("text !")
+        expect("frame 2 24")
+        send("undo")
+        expect("frame 2 25")
+        assert "Note" in tree(2,"5.25")
+        print("Dirty close refusal, private save, reopen, cursor movement and undo/redo OK")
 
         os.kill(new,signal.SIGSTOP)
         for _ in range(100):
@@ -135,9 +170,14 @@ with TemporaryDirectory() as tmp:
             send(f"click 3.{epoch} {tool}")
             expect(f"frame 3 {epoch+1}")
             assert "Command" in tree(3,f"3.{epoch+1}")
-        send("run unknown")
+        send("key up")
         expect("frame 3 8")
-        assert "Command (attention)" in tree(3,"3.8")
+        send("key enter")
+        expect("frame 3 9")
+        assert "Command" in tree(3,"3.9")
+        send("run unknown")
+        expect("frame 3 10")
+        assert "Command (attention)" in tree(3,"3.10")
         send("palette")
         send("key 4")
         assert "Expression" in tree(4,"4.6")
@@ -162,7 +202,18 @@ with TemporaryDirectory() as tmp:
         send("key c")
         send("key enter")
         assert "Expression" in tree(4,"4.12")
-        send("send 2")
+        # At 1280x800 DeskCalc starts at (694,16), then moves 48 left.
+        # The far corner folds the bar. Hidden thumbnails cannot take focus.
+        for point in ("1279 0","1210 91"):
+            send("pointer "+point)
+            send("down")
+            send("up")
+        assert "Expression" in tree(4,"4.12")
+        send("deskbar")
+        send("pointer 680 29")
+        send("down")
+        send("pointer 1210 91")
+        send("up")
         assert "Note" in tree(2,"6.2")
         send("workspace 2")
         assert "Expression" in tree(4,"4.12")
@@ -170,7 +221,7 @@ with TemporaryDirectory() as tmp:
         send("text unsaved")
         expect("frame 2 3")
         send("workspace 2")
-        send("pointer 1115 65")
+        send("pointer 1115 92")
         send("down")
         send("up")
         assert "Note (modified)" in tree(2,"6.3")
@@ -215,6 +266,11 @@ with TemporaryDirectory() as tmp:
                 assert lines.empty(),list(lines.queue)
                 send("open Clock")
                 expect("frame 5 4")
+            elif i==6:
+                assert {"day 1","day 28","Previous","Next","Today"}<=a.keys()
+                for epoch,cmd in enumerate(("day 28","Previous","Next","Today"),2):
+                    send(f"click {grant}.{epoch} {cmd}")
+                    expect(f"frame 6 {epoch+1}")
             elif i in (14,15):
                 send("text "+name)
                 expect(f"frame {i} 3")
@@ -222,7 +278,8 @@ with TemporaryDirectory() as tmp:
                 expect(f"frame {i} 4")
                 assert (notes/(name+".txt")).read_text()==name
             else:
-                action="Next" if "Next" in a else "Toggle" if "Toggle" in a else "Refresh"
+                action={11:"Night",12:"Swap Y and Z"}.get(i,"Next" if "Next" in a else "Refresh")
+                assert action in a
                 send(f"click {grant}.2 {action}")
                 expect(f"frame {i} 3")
                 assert "Content" in tree(i,f"{grant}.3")

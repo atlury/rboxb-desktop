@@ -3,7 +3,7 @@
 #include "rbd_client.h"
 
 // Private 640x400 scene, two independent panels. One trusted owner per scene.
-enum { PANEL_W=320, PANEL_H=400, PANEL_NODES=24 };
+enum { PANEL_W=320, PANEL_H=400, PANEL_NODES=48 };
 typedef struct {
     RbdClientWin win;
     RbdNode nodes[PANEL_NODES], staging[PANEL_NODES];

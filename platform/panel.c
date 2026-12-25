@@ -24,7 +24,7 @@
 #include <sys/resource.h>
 
 #include "documents.h"
-#include <time.h>
+#include "display_time.h"
 #include <sys/sysinfo.h>
 static RbdClientWin win;
 #include <sys/eventfd.h>
@@ -181,34 +181,37 @@ int rbd_wait(uint8_t *data,size_t cap) {
 
 // Public places only, including their actual file types. Report truncation explicitly.
 static int by_name(const void *a,const void *b) { return strcmp(a,b); }
-static int places_list(const char *cmd,size_t len,char *dst,size_t cap) {
+struct listing { char path[16], filter[129]; unsigned page; };
+static int places_list(const struct listing *q,char *dst) {
     const char *places[]={"/","/usr","/usr/bin","/etc","/home","/lib"};
     const char *path=NULL;
-    if (win.win_id!=TRACKER || cap!=4096) return -1;
+    if (win.win_id!=TRACKER || q->path[15] || q->filter[128] || q->page>65535) return -1;
+    unsigned skip=64*q->page;
     for (size_t i=0;i<sizeof places/sizeof *places;i++)
-        if (len==strlen(places[i]) && !memcmp(cmd,places[i],len)) path=places[i];
+        if (!strcmp(q->path,places[i])) path=places[i];
     if (!path) return -1;
     int fd=open(path,O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     if (fd<0) return -1;
     DIR *d=fdopendir(fd);
     if (!d) { close(fd); return -1; }
-    memset(dst,0,cap);
+    memset(dst,0,LIMIT);
     int count=0,more=0;
     for (;;) {
         errno=0;
         struct dirent *e=readdir(d);
         if (!e) { if (errno) count=-1; break; }
         const char *s=e->d_name;
-        if (*s=='.') continue;
-        if (count==64) { more=1; break; }
+        if (*s=='.' || !strcasestr(s,q->filter)) continue;
         size_t n=strlen(s);
-        if (n>61) { more=1; continue; }
+        if (n>61) { more|=2; continue; }
         int ok=1;
         for (size_t i=0;i<n;i++) if (s[i]<32 || s[i]>126) ok=0;
-        if (!ok) { more=1; continue; }
+        if (!ok) { more|=2; continue; }
+        if (skip) { skip--; continue; }
+        if (count==64) { more|=1; break; }
         char *p=dst+count++*64;
         memcpy(p,s,n);
-        p[62]=n; p[63]=e->d_type==DT_DIR;
+        p[62]=n; p[63]=e->d_type==DT_DIR?1:e->d_type==DT_LNK?2:e->d_type==DT_REG?3:0;
     }
     closedir(d);
     if (count<0) return -1;
@@ -324,18 +327,22 @@ static int fetch(unsigned id,const char *cmd,unsigned char *out) {
         close(d); return rc;
     }
     if (id==5 || id==6) {
-        time_t t=time(NULL);
-        if (t<0) return -1;
+        time_t t=display_time();
+        if (t<0 || t>=253402300800L) return -1;
         memcpy(out,&t,sizeof t);
-        return sizeof t;
+        out[8]=getenv("RBD_TIME_BASE")!=NULL;
+        return 9;
     }
     if (id==7 || id==10) {
         struct sysinfo s;
         if (sysinfo(&s)) return -1;
-        if (id==7) return snprintf(dst,LIMIT,"Load (1 / 5 / 15 min)   %.2f    %.2f    %.2f\n"
-            "RAM    %lu MiB free  /  %lu MiB total\nBuffers    %lu MiB\nTasks    %u\nUptime    %ld s",
-            s.loads[0]/65536.,s.loads[1]/65536.,s.loads[2]/65536.,
-            (s.freeram*s.mem_unit)>>20,(s.totalram*s.mem_unit)>>20,(s.bufferram*s.mem_unit)>>20,s.procs,s.uptime);
+        if (id==7) {
+            uint64_t stats[8]={0,0,0,(s.totalram*s.mem_unit)>>20,(s.freeram*s.mem_unit)>>20,
+                               (s.bufferram*s.mem_unit)>>20,s.procs,s.uptime};
+            for (int i=0;i<3;i++) stats[i]=(s.loads[i]*100+32768)>>16;
+            memcpy(out,stats,sizeof stats);
+            return sizeof stats;
+        }
         int d=notes_dir();
         if (d>=0) close(d);
         return snprintf(dst,LIMIT,"Private document directory    %s\nNo new privileges    %s\n"
@@ -406,10 +413,15 @@ static int serve(struct message *m,size_t n) {
         if (!name || (m->op==LOAD && n)) return -1;
         return document(name,m->op==SAVE,m->data,n);
     }
+    if (m->op==LIST) {
+        struct listing q;
+        if (n!=sizeof q) return -1;
+        memcpy(&q,m->data,n);
+        return places_list(&q,(char *)m->data);
+    }
     if (n>=sizeof cmd) return -1;
     memcpy(cmd,m->data,n);
     if (m->op==FETCH && !memchr(cmd,0,n)) return fetch(win.win_id,cmd,m->data);
-    if (m->op==LIST) return places_list(cmd,n,(char *)m->data,LIMIT);
     if (m->op==RUN) return diagnostic(cmd,n,(char *)m->data,LIMIT);
     return -1;
 }
@@ -483,8 +495,12 @@ static int request(int op,const void *input,size_t n,void *out,size_t cap) {
     return m.op;
 }
 
-int rbd_files(const char *cmd,size_t n,void *out,size_t cap) {
-    return request(LIST,cmd,n,out,cap);
+int rbd_files(const char *cmd,size_t n,const char *filter,size_t len,unsigned page,void *out,size_t cap) {
+    struct listing q={.page=page};
+    if (n>=sizeof q.path || len>=sizeof q.filter || cap!=LIMIT) return -1;
+    memcpy(q.path,cmd,n);
+    if (len) memcpy(q.filter,filter,len);
+    return request(LIST,&q,sizeof q,out,cap);
 }
 int rbd_tool(const char *cmd,size_t n,void *out,size_t cap) {
     return request(RUN,cmd,n,out,cap);

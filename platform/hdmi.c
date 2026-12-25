@@ -4,7 +4,7 @@
 #include <signal.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
-#include <time.h>
+#include "display_time.h"
 
 #include <pthread.h>
 #include <sys/resource.h>
@@ -495,6 +495,15 @@ int rbd_input(unsigned id,const uint8_t *data,size_t n) {
     return 0;
 }
 
+static int64_t minute_due;
+int rbd_minute(int visible) {
+    time_t t=display_time();
+    minute_due=0;
+    if (!visible || t<0 || t>=4102444800L) return -1;
+    if (!headless) minute_due=millis()+1000*(60-t%60);
+    return (int)(t/60);
+}
+
 // One packet per ready client. Address at most one input before the next client sweep.
 int rbd_next(uint8_t *data,size_t cap) {
     static unsigned cursor;
@@ -518,6 +527,11 @@ int rbd_next(uint8_t *data,size_t cap) {
                 if (left<=0) return LOST+i;
                 if (timeout<0 || left<timeout) timeout=left;
             }
+        }
+        if (minute_due) {
+            int64_t left=minute_due-now;
+            if (left<=0) return 204;
+            if (timeout<0 || left<timeout) timeout=left;
         }
         int rc=poll(f,CLIENTS+4,timeout);
         if (rc>0 && f[CLIENTS+3].revents) {

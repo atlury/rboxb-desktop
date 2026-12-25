@@ -134,9 +134,10 @@ fn ui_scrollbar(mut fb: Framebuffer, x1: i32, y1: i32, y2: i32, frac_pct: u64, o
 fn ui_statusbar(mut fb: Framebuffer, r: Rect, left: [u8], right: [u8], t: UiTheme, clip: Rect) {
     fb_fill_rect(mut fb, rect_new(r.x1, r.y1, r.x2, r.y1 + 1), clip, t.border)
     fb_fill_rect(mut fb, rect_new(r.x1, r.y1 + 1, r.x2, r.y2), clip, t.panel_alt)
-    aa_draw_text(mut fb, r.x1 + 12, r.y1 + 6, left, 11, false, t.muted, clip)
     let rw = aa_text_width(right, 11)
     let rx = r.x2 - rw - 24
+    let label = rect_intersect(clip,rect_new(r.x1,r.y1,rx-18,r.y2))
+    aa_draw_text(mut fb, r.x1 + 12, r.y1 + 6, left, 11, false, t.muted, label)
     aa_fill_circle_q8(mut fb, ((rx - 10).to_i64() << 8) + 128, ((r.y1 + 12).to_i64() << 8) + 128, 3 * 256 + 64, t.ok, clip)
     aa_draw_text(mut fb, rx, r.y1 + 6, right, 11, false, t.muted, clip)
     // Diagonal corner resize grip!

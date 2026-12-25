@@ -3,6 +3,7 @@ namespace rbd
 // The only Linux entrypoints exposed to the desktop. Clients receive one private socket.
 extern service SessionIO {
     fn capture(rgb: [u8]) -> i32 = "rbd_capture"
+    fn minute(visible: u32) -> i32 = "rbd_minute"
     fn setting(id: u32) -> i32 = "rbd_setting"
     fn resize(id: u32,w: u32,h: u32) -> i32 = "rbd_resize"
     fn hit(id: u32,x: i32,y: i32) -> i32 = "rbd_hit"
@@ -27,7 +28,7 @@ extern service PanelIO {
     fn frame(mut rgb: [u8]) -> i32 = "rbd_frame"
     fn extract(data: [u8]) -> i32 = "rbd_extract"
     fn fetch(cmd: [u8], mut data: [u8]) -> i32 = "rbd_fetch"
-    fn files(cmd: [u8], mut data: [u8]) -> i32 = "rbd_files"
+    fn files(cmd: [u8], filter: [u8], page: u32, mut data: [u8]) -> i32 = "rbd_files"
     fn note(save: i32, mut data: [u8], used: u64) -> i32 = "rbd_note"
     fn tool(cmd: [u8], mut data: [u8]) -> i32 = "rbd_tool"
 }
@@ -214,7 +215,7 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
     landscape(mut bg,wallpaper==1)
     let fb=fb_new(w.to_u32(),h.to_u32(),rgba_black())
     for i: u64 in 0..4 { spawn_panel(mut m.wins[i]) }
-    let shelf=Shelf { night:wallpaper==1 }
+    let shelf=Shelf { night:wallpaper==1, minute:SessionIO.minute(1) }
     shelf_rows(mut shelf,m)
     let mouse=Seat { x:w/2,y:h/2 }
     let packet: [u8; 96]=[0u8;96]
@@ -231,6 +232,12 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
             if n==201 { let _=SessionIO.input(20,b"saved") }
             else if n==202 { let _=SessionIO.input(20,b"unsynced") }
             else { let _=SessionIO.input(20,b"failed") }
+            continue
+        }
+        if n==204 {
+            shelf.minute=SessionIO.minute(1)
+            shelf_clock(mut fb,desk_theme(shelf.night),shelf.minute)
+            if SessionIO.show(fb.pixels.view_of(),w-183,41,182,29)!=0 { return 1 }
             continue
         }
         if n==200 {
@@ -283,11 +290,13 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
             if std.bytes.eq(line,b"down") {
                 mouse.target=0
                 if mouse.x>=w-184 && mouse.x<w && mouse.y>=0 {
-                    let first=if shelf.search { 96 } else { 171 }
-                    if mouse.y<41 { shelf=Shelf { search: !shelf.search } }
-                    else if !shelf.search && mouse.y>=48 && mouse.y<142 && mouse.x>=w-177 && mouse.x<w-5 {
-                        desk=1+((mouse.x-w+177)/86+2*((mouse.y-48)/47)).to_u8()
-                    } else if mouse.y>=first {
+                    let first=if shelf.search { 96 } else { APP_TOP }
+                    if mouse.y<41 && mouse.x>=w-40 { shelf=Shelf { folded:shelf.search || !shelf.folded } }
+                    else if mouse.y<41 { shelf=Shelf { folded:shelf.folded, search: !shelf.search } }
+                    else if shelf.folded && !shelf.search { continue }
+                    else if !shelf.search && mouse.y<70 { pick=if mouse.x<w-92 { 6u8 } else { 5u8 } }
+                    else if !shelf.search && mouse.y<first { desk=desk_at(w,mouse.x,mouse.y) }
+                    else if mouse.y>=first && mouse.y<first+(h-first-12)/shelf_step(h)*shelf_step(h) {
                         let step=shelf_step(h)
                         let row=((mouse.y-first)/step).to_u64()+shelf_start(shelf,h)
                         if row<shelf.count && (mouse.y-first)%step<24 && mouse.y<h-10 { pick=shelf.ids[row] }
@@ -307,7 +316,7 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                         break
                     }
                     if mouse.target==0 { pick=shortcut_at(w,h,mouse.x,mouse.y) }
-                    shelf=Shelf {}
+                    shelf=Shelf { folded:shelf.folded }
                 }
             }
             let typing=shelf.search && line.len>=4 && std.bytes.eq(line[..4],b"key ")
@@ -317,7 +326,7 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 if transfer && cur!=0 { m.wins[cur.to_u64()-1].desk=desk-1 }
                 else { m.desk=desk-1 }
                 mouse.target=0
-                shelf=Shelf {}
+                shelf=Shelf { folded:shelf.folded }
             } else if pick>0 {
                 let i=pick.to_u64()-1
                 if m.wins[i].state==WIN_CLOSED {
@@ -332,7 +341,7 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 }
                 m.wins[i].rolled=false
                 let _=wm_mgr_raise(mut m,pick)
-                shelf=Shelf {}
+                shelf=Shelf { folded:shelf.folded }
             } else if typing || std.bytes.eq(line,b"down") {}
             else if std.bytes.eq(line,b"up") {
                 let target=mouse.target
@@ -344,7 +353,9 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 let dy=mouse.y-mouse.anchor_y
                 if mouse.zone>=10 { wm_resize_by(mut m.wins[i],mouse.zone-10,dx,dy,work) }
                 else if mouse.zone==HIT_TITLEBAR {
-                    if dx==0 && dy==0 { wm_toggle_rollup(mut m.wins[i]) }
+                    let dest=desk_at(w,mouse.x,mouse.y)
+                    if dest!=0 && !shelf.folded { m.wins[i].desk=dest-1 }
+                    else if dx==0 && dy==0 { wm_toggle_rollup(mut m.wins[i]) }
                     else if !old.rolled { wm_drag_by(mut m.wins[i],dx,dy,work) }
                 } else if mouse.zone!=tab_zone(old,mouse.x,mouse.y) { continue }
                 else if mouse.zone==HIT_CLOSE { let _=SessionIO.input(target.to_u32(),b"close") }
@@ -352,7 +363,8 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 else { continue }
                 reshape(mut m.wins[i],old)
             } else if std.bytes.eq(line,b"cancel") { mouse.target=0; continue }
-            else if std.bytes.eq(line,b"palette") { shelf=Shelf { search: !shelf.search } }
+            else if std.bytes.eq(line,b"deskbar") { shelf=Shelf { folded:shelf.search || !shelf.folded } }
+            else if std.bytes.eq(line,b"palette") { shelf=Shelf { folded:shelf.folded, search: !shelf.search } }
             else if shelf.search { continue }
             else if std.bytes.eq(line,b"alttab") {
                 let cur=panel_focus(m)
@@ -409,7 +421,10 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
             if media_on { let _=SessionIO.input(21,b"hide") } else { let _=SessionIO.input(21,b"show") }
         }
         shelf.night=wallpaper==1
-        if changed==0 { shelf_rows(mut shelf,m) }
+        if changed==0 {
+            shelf.minute=SessionIO.minute(if shelf.folded || shelf.search { 0u32 } else { 1u32 })
+            shelf_rows(mut shelf,m)
+        }
         if !session_paint(mut fb,bg.pixels.view_of(),m,shelf,changed) { return 1 }
     }
     1
@@ -444,6 +459,12 @@ fn session_counterexample() -> u64 {
             if std.bytes.eq(panel_name(win.id),panel_name(j.to_u8()+1)) { return 1300+i }
         }
     }
+    for i: i32 in 0..4 {
+        let x=1280-177+86*(i%2)
+        let y=TRAY_TOP+47*(i/2)
+        if desk_at(1280,x,y)!=i.to_u8()+1 || desk_at(1280,x+85,y+46)!=i.to_u8()+1 { return 1350+i.to_u64() }
+    }
+    if desk_at(1280,1275,TRAY_TOP)!=0 || desk_at(1280,1103,TRAY_TOP+94)!=0 { return 1360 }
     for mask: u64 in 0..16 {
         let m=panel_layout(1280,800)
         let expected=0u8
@@ -475,52 +496,121 @@ struct PanelState {
     agent: DisplayServer=DisplayServer {}, pan_x: i32=0,pan_y: i32=0,
     id: u8=0, input: GapBuffer=GapBuffer {}, last: GapBuffer=GapBuffer {},
     dirty: bool=false, locked: bool=false, status: i32=0, scroll: u64=0,
+    page: u32=0, omitted: bool=false, undo: bool=false, redo: bool=false,
     data: [u8;4096]=[0u8;4096], count: u64=0, more: bool=false,
 }
 
-fn read_place(mut app: PanelState,place: [u8]) needs { PanelIO } {
-    let n=PanelIO.files(place,mut app.data)
-    if n<0 || n%256>64 { app.status=-1; return }
+fn read_place(mut app: PanelState,place: [u8],page: u32) needs { PanelIO } {
+    let n=PanelIO.files(place,app.input.buf[..app.input.gap_start],page,mut app.data)
+    if n<0 || n>832 || n%256>64 { app.status=-1; app.count=0; app.more=false; app.scroll=0; return }
     app.count=(n%256).to_u64()
-    app.more=n>=256
+    app.more=n/256%2==1
+    app.omitted=n>=512
     app.status=0
     app.scroll=0
+    app.page=page
     app.last=GapBuffer {}
     let _=gb_insert_bytes(mut app.last,place)
 }
 
+fn tracker_rows(h: i32) -> u64 {
+    let rows=(h-136)/24
+    if rows>36 { 36u64 } else if rows<1 { 1u64 } else { rows.to_u64() }
+}
+
+fn tracker_move(mut app: PanelState,forward: bool,rows: u64) needs { PanelIO } {
+    let place=app.last
+    let target=app.scroll/rows*rows
+    if forward {
+        if target+rows<app.count { app.scroll=target+rows }
+        else if app.more { read_place(mut app,place.buf[..place.gap_start],app.page+1) }
+    } else if target>0 { app.scroll=target-1 }
+    else if app.page>0 {
+        read_place(mut app,place.buf[..place.gap_start],app.page-1)
+        if app.count>0 { app.scroll=app.count-1 }
+    }
+}
+
+// Keep whole recent exchanges in the fixed terminal buffer.
 fn run_tool(mut app: PanelState,cmd: [u8]) needs { PanelIO } {
-    let n=PanelIO.tool(cmd,mut app.data)
-    app.status=if n<0 || n>4096 { -1 } else { 0 }
-    app.count=if app.status==0 { n.to_u64() } else { 0 }
+    let output: [u8;4096]=[0u8;4096]
+    let n=PanelIO.tool(cmd,mut output)
+    let row=std.bytes.Bytes.new()
+    row.push_str("rboxb  $ ")
+    row.push_bytes(cmd)
+    row.push_byte(10)
+    app.status=if n<0 || n>3968 { -1 } else { 0 }
+    if app.status<0 { row.push_str("Command unavailable\n") }
+    else { row.push_bytes(output[..n.to_u64()]) }
+    row.push_byte(10)
+    if app.count+row.len()>GB_CAP { app.count=0 }
+    let data=row.view_of()
+    for j: u64 in 0..data.len { app.data[app.count+j]=data[j] }
+    app.count+=data.len
     app.last=GapBuffer {}
     let _=gb_insert_bytes(mut app.last,cmd)
     app.input=GapBuffer {}
 }
 
-fn panel_action(mut app: PanelState,line: [u8]) -> bool needs { PanelIO } {
+fn document_changed(app: PanelState) -> bool {
+    let g=app.input
+    if gb_len(g)!=app.count { return true }
+    !std.bytes.eq(g.buf[..g.gap_start],app.data[..g.gap_start]) ||
+        !std.bytes.eq(g.buf[g.gap_end..],app.data[g.gap_start..app.count])
+}
+
+fn document_move(mut g: GapBuffer,line: [u8]) -> bool {
+    let up=std.bytes.eq(line,b"key up")
+    let down=std.bytes.eq(line,b"key down")
+    let start=g.gap_start
+    let col=0u64
+    while col<start && g.buf[start-1-col]!=10 { col+=1 }
+    if up || std.bytes.eq(line,b"key home") {
+        if up && col==start { return false }
+        for _: u64 in 0..col { let _=gb_move_left(mut g) }
+        if up {
+            let _=gb_move_left(mut g)
+            while g.gap_start>0 && g.buf[g.gap_start-1]!=10 { let _=gb_move_left(mut g) }
+        }
+    } else if down || std.bytes.eq(line,b"key end") {
+        let stop=g.gap_end
+        while stop<GB_CAP && g.buf[stop]!=10 { stop+=1 }
+        if down && stop==GB_CAP { return false }
+        while g.gap_end<stop { let _=gb_move_right(mut g) }
+        if down { let _=gb_move_right(mut g) }
+    } else { return false }
+    if up || down {
+        for _: u64 in 0..col {
+            if g.gap_end==GB_CAP || g.buf[g.gap_end]==10 { break }
+            let _=gb_move_right(mut g)
+        }
+    }
+    start!=g.gap_start
+}
+
+fn panel_action(mut app: PanelState,line: [u8],height: i32) -> bool needs { PanelIO } {
     if app.id==1 {
-        if line.len>3 && std.bytes.eq(line[..3],b"go ") { read_place(mut app,line[3..]); return true }
+        if line.len>3 && std.bytes.eq(line[..3],b"go ") {
+            app.input=GapBuffer {}
+            read_place(mut app,line[3..],0)
+            return true
+        }
+        if line.len>7 && std.bytes.eq(line[..7],b"select ") {
+            let row=coord(line[7..])
+            if row<1 || row>app.count.to_i32() { return false }
+            app.scroll=row.to_u64()-1
+            return true
+        }
         if std.bytes.eq(line,b"refresh") {
             let old=app.last
-            read_place(mut app,old.buf[..old.gap_start])
+            read_place(mut app,old.buf[..old.gap_start],app.page)
             return true
         }
-        if std.bytes.eq(line,b"key down") {
-            let matches=0u64
-            for i: u64 in 0..app.count {
-                let j=i*64
-                if two_way_find(app.data[j..j+app.data[j+62].to_u64()],app.input.buf[..app.input.gap_start])>=0 {
-                    matches+=1
-                }
-            }
-            if app.scroll+1>=matches { return false }
-            app.scroll+=1
-            return true
-        }
-        if std.bytes.eq(line,b"key up") {
-            if app.scroll==0 { return false }
-            app.scroll-=1
+        let down=std.bytes.eq(line,b"key down")
+        let up=std.bytes.eq(line,b"key up")
+        let next=std.bytes.eq(line,b"next")
+        if down || up || next || std.bytes.eq(line,b"previous") {
+            tracker_move(mut app,down || next,if down || up { 1u64 } else { tracker_rows(height) })
             return true
         }
     } else if is_document(app.id) {
@@ -531,12 +621,28 @@ fn panel_action(mut app: PanelState,line: [u8]) -> bool needs { PanelIO } {
             let rescue=std.bytes.eq(line,b"recover")
             app.status=PanelIO.note(if rescue { 2 } else { 1 },mut data,len)
             app.dirty=app.status!=0
+            if !app.dirty { app.count=len; app.data=data; app.status=1 }
             if rescue && !app.dirty { app.status=2; app.locked=true }
             return true
         }
         if std.bytes.eq(line,b"close") { app.status=-3; return true }
+        if std.bytes.eq(line,b"undo") && app.undo {
+            let old=app.input
+            app.input=app.last
+            app.last=old
+            app.redo= !app.redo
+            app.dirty=document_changed(app)
+            app.status=0
+            return true
+        }
+        if document_move(mut app.input,line) { return true }
         if std.bytes.eq(line,b"key left") { return gb_move_left(mut app.input) }
         if std.bytes.eq(line,b"key right") { return gb_move_right(mut app.input) }
+    }
+    if (app.id==3 || app.id==4) && std.bytes.eq(line,b"key up") && app.last.gap_start>0 {
+        app.input=app.last
+        app.status=0
+        return true
     }
     if app.id==3 && line.len>4 && std.bytes.eq(line[..4],b"run ") {
         run_tool(mut app,line[4..])
@@ -548,13 +654,17 @@ fn panel_action(mut app: PanelState,line: [u8]) -> bool needs { PanelIO } {
         if app.id==3 { run_tool(mut app,g.buf[..g.gap_start]) }
         else {
             let result=eval_expr(g.buf[..g.gap_start])
-            if result.err!=CALC_OK { return false }
+            if result.err!=CALC_OK { app.status=-1; return true }
             app.last=g
+            app.status=1
             app.input=GapBuffer {}
             let _=gb_insert_bytes(mut app.input,rat_format(result).view_of())
         }
         return true
     }
+    let before=app.input
+    if app.id==4 && app.status==1 && line.len==5 && std.bytes.eq(line[..4],b"key ") &&
+        ((line[4]>=48 && line[4]<=57) || line[4]==40) { app.input=GapBuffer {} }
     if std.bytes.eq(line,b"key backspace") {
         if !gb_backspace(mut app.input) { return false }
     } else if !is_document(app.id) && std.bytes.eq(line,b"key esc") {
@@ -568,8 +678,17 @@ fn panel_action(mut app: PanelState,line: [u8]) -> bool needs { PanelIO } {
         if text.len==0 { return false }
         if (!is_document(app.id) && gb_len(app.input)+text.len>128) || !gb_insert_bytes(mut app.input,text) { app.status=-4; return true }
     }
-    if app.id==1 { app.scroll=0 }
-    if is_document(app.id) { app.dirty=true }
+    if app.id==1 {
+        let old=app.last
+        read_place(mut app,old.buf[..old.gap_start],0)
+        return true
+    }
+    if is_document(app.id) {
+        app.last=before
+        app.undo=true
+        app.redo=false
+        app.dirty=document_changed(app)
+    }
     app.status=0
     true
 }
@@ -587,8 +706,10 @@ fn bind_menu(mut x: i32,label: [u8],cmd: [u8]) needs { PanelIO } {
 fn paint_tracker(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs { PanelIO } {
     let place=app.last.buf[..app.last.gap_start]
     let query=app.input.buf[..app.input.gap_start]
-    ui_menubar_items(mut fb,rect_new(0,0,c.x2,28),b"Places",b"Refresh",b"Clear filter",b"",b"",t,c)
-    let menu=34+aa_text_width(b"Places",12)
+    ui_menubar_items(mut fb,rect_new(0,0,c.x2,28),b"Previous",b"Next",b"Refresh",b"Clear filter",b"",t,c)
+    let menu=14i32
+    bind_menu(mut menu,b"Previous",b"previous")
+    bind_menu(mut menu,b"Next",b"next")
     bind_menu(mut menu,b"Refresh",b"refresh")
     bind_menu(mut menu,b"Clear filter",b"key esc")
     let side=rect_new(8,36,154,c.y2-32)
@@ -609,25 +730,55 @@ fn paint_tracker(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs {
     let list=rect_new(166,74,c.x2-8,c.y2-32)
     aa_fill_rrect(mut fb,list,3,t.surface,c)
     aa_stroke_rrect(mut fb,list,3,t.border,c)
-    let count=0u64
-    let shown=0u64
-    for i: u64 in 0..app.count {
+    let col=list.x2-108
+    aa_draw_text(mut fb,180,81,b"Name",12,true,t.muted,list)
+    aa_draw_text(mut fb,col,81,b"Kind",12,true,t.muted,list)
+    fb_fill_rect(mut fb,rect_new(167,99,list.x2-1,100),list,t.border)
+    let rows=tracker_rows(c.y2)
+    let first=app.scroll/rows*rows
+    for i: u64 in first..first+rows {
+        if i>=app.count { break }
         let off=i*64
         let name=app.data[off..off+app.data[off+62].to_u64()]
-        if two_way_find(name,query)<0 { continue }
-        count+=1
-        let y=82+shown.to_i32()*27
-        if count<=app.scroll || y+24>=list.y2 { continue }
-        if shown==0 { fb_fill_rect(mut fb,rect_new(169,y,list.x2-16,y+24),c,t.sel_bg) }
-        draw_icon16(mut fb,178,y+4,if app.data[off+63]==1 { IC_FOLDER } else { IC_DOC },c)
-        aa_draw_text(mut fb,204,y+4,name,14,shown==0,if shown==0 { t.sel_fg } else { t.ink },rect_new(204,y,list.x2-20,y+24))
-        shown+=1
+        let kind=app.data[off+63]
+        let label: [u8]=if kind==1 { b"Folder"[..] } else if kind==2 { b"Link"[..] } else if kind==3 { b"File"[..] } else { b"Other"[..] }
+        let y=102+(i-first).to_i32()*24
+        let box=rect_new(169,y,list.x2-16,y+24)
+        let selected=i==app.scroll
+        let item=std.bytes.Bytes.new()
+        item.push_str("select "); item.push_u64(i+1)
+        bind_action(item.view_of(),item.view_of(),box)
+        if selected { fb_fill_rect(mut fb,box,list,t.sel_bg) }
+        else if i%2==1 { fb_fill_rect(mut fb,box,list,c_mix(t.surface,t.panel_alt,26)) }
+        draw_icon16(mut fb,178,y+4,if kind==1 { IC_FOLDER } else { IC_DOC },list)
+        aa_draw_text(mut fb,204,y+4,name,14,selected,if selected { t.sel_fg } else { t.ink },rect_new(204,y,col-12,y+24))
+        aa_draw_text(mut fb,col,y+5,label,12,false,if selected { t.sel_fg } else { t.muted },box)
     }
-    if count>shown { ui_scrollbar(mut fb,list.x2-15,list.y1+1,list.y2-1,100*shown/count,100*app.scroll/count,t,c) }
+    if app.count==0 {
+        aa_draw_text(mut fb,182,124,if app.status<0 { b"Cannot read this place"[..] } else if query.len>0 { b"No matches. Esc clears the filter."[..] } else { b"No visible items"[..] },13,false,t.muted,list)
+    }
+    if app.count>rows {
+        let mid=(101+list.y2)/2
+        bind_action(b"Page up",b"previous",rect_new(list.x2-15,101,list.x2-1,mid))
+        bind_action(b"Page down",b"next",rect_new(list.x2-15,mid,list.x2-1,list.y2-1))
+        ui_scrollbar(mut fb,list.x2-15,101,list.y2-1,100*rows/app.count,100*(first/rows)/((app.count-1)/rows),t,list)
+    }
     let total=std.bytes.Bytes.new()
-    total.push_u64(count)
-    total.push_str(if app.more { " matches in partial list" } else { " matches" })
-    ui_statusbar(mut fb,rect_new(0,c.y2-24,c.x2,c.y2),place,
+    if app.count>0 {
+        total.push_u64(app.page.to_u64()*64+app.scroll+1)
+        total.push_str(" of ")
+    }
+    total.push_u64(app.page.to_u64()*64+app.count)
+    if app.more { total.push_byte(43) }
+    if app.omitted { total.push_str("   Some names omitted") }
+    let path=std.bytes.Bytes.new()
+    path.push_bytes(place)
+    if app.scroll<app.count {
+        if place.len>1 { path.push_byte(47) }
+        let off=app.scroll*64
+        path.push_bytes(app.data[off..off+app.data[off+62].to_u64()])
+    }
+    ui_statusbar(mut fb,rect_new(0,c.y2-24,c.x2,c.y2),path.view_of(),
         if app.status<0 { b"Cannot open location"[..] } else { total.view_of() },t,c)
 }
 
@@ -635,9 +786,14 @@ fn paint_calc(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs { Pa
     let expr=app.input.buf[..app.input.gap_start]
     let display=rect_new(10,8,c.x2-10,84)
     aa_fill_rrect(mut fb,display,4,c_hex(0x162f45),c)
-    let result=rat_format(eval_expr(expr))
-    let value: [u8]=if expr.len==0 { b"0"[..] } else { result.view_of() }
-    aa_draw_text(mut fb,c.x2-22-aa_text_width(expr,14),19,expr,14,false,c_hex(0x9bc5e4),display)
+    let calculation=eval_expr(expr)
+    let result=rat_format(calculation)
+    let value: [u8]=if expr.len==0 { b"0"[..] }
+        else if calculation.err==CALC_ERR_DIV_ZERO { b"Cannot divide by zero"[..] }
+        else if calculation.err!=CALC_OK && app.status<0 { b"Check expression"[..] }
+        else if calculation.err!=CALC_OK { b"..."[..] } else { result.view_of() }
+    let top: [u8]=if app.status==1 { app.last.buf[..app.last.gap_start] } else { expr }
+    aa_draw_text(mut fb,c.x2-22-aa_text_width(top,14),19,top,14,false,c_hex(0x9bc5e4),display)
     aa_draw_text(mut fb,c.x2-22-aa_text_width(value,24),46,value,24,true,c_hex(0xf9fbff),display)
     let keys=b"C()/789*456-123+0 <="
     let w=(c.x2-16)/4
@@ -664,8 +820,9 @@ fn paint_document(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs 
     let bg=if term { c_hex(0x142739) } else { t.surface }
     let ink=if term { c_hex(0xdcf0f3) } else { t.ink }
     let menu=rect_new(0,0,c.x2,28)
+    let undo: [u8]=if !app.undo || app.locked { b"x"[..0] } else if app.redo { b"Redo"[..] } else { b"Undo"[..] }
     if term { ui_menubar_items(mut fb,menu,b"uname",b"date",b"id",b"uptime",b"whoami",t,c) }
-    else { ui_menubar_items(mut fb,menu,document_name(app.id),b"Save",b"Close",if app.id==2 { b"Recover"[..] } else { b"x"[..0] },b"",t,c) }
+    else { ui_menubar_items(mut fb,menu,document_name(app.id),b"Save",b"Close",if app.id==2 { b"Recover"[..] } else { b"x"[..0] },undo,t,c) }
     let mx=14i32
     if term {
         bind_menu(mut mx,b"uname",b"run uname")
@@ -679,6 +836,7 @@ fn paint_document(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs 
         else { mx+=aa_text_width(b"Save",12)+20 }
         bind_menu(mut mx,b"Close",b"close")
         if !app.locked && app.id==2 { bind_menu(mut mx,b"Recover",b"recover") }
+        if undo.len>0 { bind_menu(mut mx,undo,b"undo") }
     }
     let area=rect_new(4,34,c.x2-4,c.y2-28)
     aa_fill_rrect(mut fb,area,3,bg,c)
@@ -686,22 +844,21 @@ fn paint_document(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs 
     let n=gb_snapshot(app.input,mut buf)
     let body=std.bytes.Bytes.new()
     if term {
+        body.push_bytes(app.data[..app.count])
         body.push_str("rboxb  $ ")
-        body.push_bytes(app.last.buf[..app.last.gap_start])
-        body.push_byte(10)
-        if app.status==-1 { body.push_str("Command unavailable\n") }
-        else { body.push_bytes(app.data[..app.count]) }
-        body.push_str("\nrboxb  $ ")
     }
     let cursor=body.len()+app.input.gap_start
     body.push_bytes(buf[..n])
     let text=body.view_of()
+    let line=1u64
+    let col=1u64
     let x=22i32
     let y=54i32
     for i: u64 in 0..cursor {
         let ch=text[i]
         if ch==10 || x+aa_char_adv(ch,16)>area.x2-16 { x=22; y+=23 }
-        if ch>=32 && ch<=126 { x+=aa_char_adv(ch,16) }
+        if ch==10 { line+=1; col=1 }
+        if ch>=32 && ch<=126 { x+=aa_char_adv(ch,16); col+=1 }
     }
     x=22
     y=if y+19>area.y2 { 54+area.y2-y-19 } else { 54 }
@@ -716,16 +873,25 @@ fn paint_document(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs 
             x+=aa_char_adv(ch,16)
         }
     }
+    let right=std.bytes.Bytes.new()
+    if term { right.push_str("Up recalls last command") }
+    else {
+        right.push_str("Ln "); right.push_u64(line)
+        right.push_str("    Col "); right.push_u64(col)
+        right.push_str("    "); right.push_u64(n); right.push_str(" / 4096 B")
+    }
     let msg: [u8]=if app.status==2 { b"Saved to Recovered.txt. Reopen to edit."[..] }
         else if app.locked { b"Cannot load note. Editing disabled."[..] }
         else if app.status==-4 { b"Input limit reached"[..] }
         else if app.status==-5 { b"Changed on disk. Save refused."[..] }
+        else if term && (std.bytes.eq(app.last.buf[..app.last.gap_start],b"date") || std.bytes.eq(app.last.buf[..app.last.gap_start],b"uptime")) { b"rboxb    System clock"[..] }
         else if term { b"rboxb diagnostics"[..] }
         else if app.status==-3 { b"Save changes before closing"[..] }
         else if app.status==-2 { b"Published. Sync failed."[..] }
         else if app.status==-1 { b"Save failed"[..] }
-        else if app.dirty { b"Modified"[..] } else { document_name(app.id) }
-    ui_statusbar(mut fb,rect_new(0,c.y2-24,c.x2,c.y2),msg,if term { b"PTY"[..] } else { b"Private"[..] },t,c)
+        else if app.status==1 { b"Saved privately"[..] }
+        else if app.dirty { b"Modified    Ctrl+S to save"[..] } else { document_name(app.id) }
+    ui_statusbar(mut fb,rect_new(0,c.y2-24,c.x2,c.y2),msg,right.view_of(),t,c)
 }
 
 fn run_panel() -> u8 needs { PanelIO } {
@@ -733,10 +899,10 @@ fn run_panel() -> u8 needs { PanelIO } {
     if id<1 || id>APPS.to_i32() { return 1 }
     let size=PanelIO.size()
     let app=PanelState { id:id.to_u8() }
-    if id==1 { read_place(mut app,b"/usr") }
+    if id==1 { read_place(mut app,b"/usr",0) }
     if is_document(app.id) {
         let n=PanelIO.note(0,mut app.input.buf,GB_CAP)
-        if n<0 || n>4096 { app.locked=true } else { app.input.gap_start=n.to_u64() }
+        if n<0 || n>4096 { app.locked=true } else { app.input.gap_start=n.to_u64(); app.count=n.to_u64(); app.data=app.input.buf }
     }
     if id>=18 { accessory_start(mut app) }
     else if id>4 && !is_document(app.id) { utility_refresh(mut app,b"refresh") }
@@ -784,7 +950,7 @@ fn run_panel() -> u8 needs { PanelIO } {
                 if utility_action(mut app,line) { break }
                 continue
             }
-            if panel_action(mut app,line) { break }
+            if panel_action(mut app,line,c.y2) { break }
         }
     }
     1

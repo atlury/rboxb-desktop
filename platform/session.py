@@ -6,8 +6,8 @@ from arm64 import build, TARGET, compile_shard
 
 # Expected parameter lists for the Linux C ABI. Blood slices lower to pointer AND length.
 ABI = {
-    "capture":"s", "frame":"s", "extract":"s", "setting":"i", "fetch":"ss", "resize":"iii", "hit":"iii", "cursor":"ii", "start":"i", "launch":"iii", "stop":"i", "next":"s", "input":"is", "copy":"isii",
-    "show":"siiii", "connect":"", "look":"", "size":"", "wait":"s", "post":"si", "files":"ss",
+    "capture":"s", "frame":"s", "extract":"s", "minute":"i", "setting":"i", "fetch":"ss", "resize":"iii", "hit":"iii", "cursor":"ii", "start":"i", "launch":"iii", "stop":"i", "next":"s", "input":"is", "copy":"isii",
+    "show":"siiii", "connect":"", "look":"", "size":"", "wait":"s", "post":"si", "files":"ssis",
     "note":"isl", "tool":"ss", "button_action":"ssiiii", "tree":"i",
 }
 
@@ -48,7 +48,7 @@ cat app"""
             with tarfile.open(fileobj=buf,mode="w") as tar:
                 for obj in objs:
                     tar.add(obj,obj.name)
-                for src in ["hdmi.c","documents.h","input.c","panel.c","playback.c","client-abi/rbd_scene.c","client-abi/rbd_client.c",
+                for src in ["hdmi.c","display_time.h","documents.h","input.c","panel.c","playback.c","client-abi/rbd_scene.c","client-abi/rbd_client.c",
                             "client-abi/rbd_scene.h","client-abi/rbd_client.h"]:
                     tar.add(build.ROOT/"platform"/src,"platform/"+src)
             buf.seek(0)

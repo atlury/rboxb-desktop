@@ -20,11 +20,19 @@ fn utility_refresh(mut app: PanelState,cmd: [u8]) needs { PanelIO } {
 }
 
 fn utility_action(mut app: PanelState,line: [u8]) -> bool needs { PanelIO } {
+    if app.id==6 && line.len>4 && std.bytes.eq(line[..4],b"day ") {
+        let day=coord(line[4..])
+        if day<1 || day>31 { return false }
+        app.page=day.to_u32()
+        return true
+    }
     if std.bytes.eq(line,b"refresh") || std.bytes.eq(line,b"toggle") {
+        app.page=0
         utility_refresh(mut app,line)
         app.scroll=if app.id<=6 { 2048 } else { 0 }
         return true
     }
+    if app.id==5 { return false }
     if std.bytes.eq(line,b"key down") || std.bytes.eq(line,b"key right") {
         if app.scroll>=4096 { return false }
         app.scroll+=1
@@ -32,6 +40,7 @@ fn utility_action(mut app: PanelState,line: [u8]) -> bool needs { PanelIO } {
         if app.scroll==0 { return false }
         app.scroll-=1
     } else { return false }
+    app.page=0
     true
 }
 
@@ -40,9 +49,21 @@ fn two_digits(mut out: std.bytes.Bytes,n: u8) {
     out.push_byte(48+n%10)
 }
 
-fn date_panel(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) {
-    let now=0u64
-    for i: u64 in 0..8 { now=(now<<8)|app.data[7-i].to_u64() }
+fn month_name(n: u8) -> [u8] {
+    if n==1 { b"January" } else if n==2 { b"February" } else if n==3 { b"March" }
+    else if n==4 { b"April" } else if n==5 { b"May" } else if n==6 { b"June" }
+    else if n==7 { b"July" } else if n==8 { b"August" } else if n==9 { b"September" }
+    else if n==10 { b"October" } else if n==11 { b"November" } else { b"December" }
+}
+
+fn sample(app: PanelState,index: u64) -> u64 {
+    let n=0u64
+    for i: u64 in 0..8 { n=(n<<8)|app.data[8*index+7-i].to_u64() }
+    n
+}
+
+fn date_panel(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs { PanelIO } {
+    let now=sample(app,0)
     let days=(now/86400).to_i64()
     let current=civil_from_days(days)
     let index=current.year*12+current.month.to_i64()-1+app.scroll.to_i64()-2048
@@ -50,38 +71,104 @@ fn date_panel(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) {
     let start=days_from_civil(index/12,month,1)
     let first=weekday_from_days(start).to_i32()
     let text=std.bytes.Bytes.new()
+    text.push_bytes(month_name(month))
+    text.push_byte(32)
     text.push_u64((index/12).to_u64())
-    text.push_byte(45)
-    two_digits(mut text,month)
     if app.id==5 {
-        text.push_byte(45)
-        two_digits(mut text,current.day)
         let clock=clock_from_unix(now)
         let time=std.bytes.Bytes.new()
-        two_digits(mut time,clock.hour)
-        time.push_byte(58)
-        two_digits(mut time,clock.min)
-        time.push_byte(58)
+        two_digits(mut time,clock.hour); time.push_byte(58)
+        two_digits(mut time,clock.min); time.push_byte(58)
         two_digits(mut time,clock.sec)
-        time.push_str(" UTC")
-        aa_draw_text(mut fb,28,106,time.view_of(),32,true,t.ink,c)
-    } else {
-        let week=b"SuMoTuWeThFrSa"
-        let step=(c.x2-40)/7
-        for i: u64 in 0..7 { aa_draw_text(mut fb,24+i.to_i32()*step,83,week[2*i..2*i+2],13,true,t.muted,c) }
-        for i: i32 in 0..31 {
-            let day=start+i.to_i64()
-            if civil_from_days(day).month!=month { break }
-            let n=std.bytes.Bytes.new()
-            n.push_u64(i.to_u64()+1)
-            let x=22+step*((i+first)%7)
-            let y=110+26*((i+first)/7)
-            if day==days { aa_fill_rrect(mut fb,rect_new(x-6,y-4,x+28,y+18),4,t.sel_bg,c) }
-            aa_draw_text(mut fb,x,y,n.view_of(),14,day==days,t.ink,c)
-        }
+        let face=rect_new(16,46,c.x2-16,c.y2-42)
+        aa_fill_rrect(mut fb,face,5,c_hex(0x142739),c)
+        let mid=c.y2/2
+        let title=std.bytes.Bytes.new()
+        title.push_u64(current.day.to_u64()); title.push_byte(32); title.push_bytes(text.view_of())
+        aa_draw_text(mut fb,(c.x2-aa_text_width(title.view_of(),17))/2,mid-60,title.view_of(),17,false,c_hex(0xa9c8e5),c)
+        aa_draw_text(mut fb,(c.x2-aa_text_width(time.view_of(),36))/2,mid-18,time.view_of(),36,true,c_hex(0xffffff),c)
+        ui_progress_bar(mut fb,rect_new(c.x2/2-112,mid+44,c.x2/2+112,mid+51),clock.sec.to_i32()*100/59,t.tab_bot,t,c)
+        return
     }
-    aa_draw_text(mut fb,22,45,text.view_of(),20,true,t.ink,c)
-    if current.year<2020 { aa_draw_text(mut fb,210,49,b"Check system time",14,true,t.accent,c) }
+    let body=rect_new(10,38,c.x2-10,c.y2-34)
+    aa_fill_rrect(mut fb,body,4,t.surface,c)
+    aa_stroke_rrect(mut fb,body,4,t.border,c)
+    let step=(c.x2-177)/7
+    let h=(body.y2-102)/6
+    let x0=c.x2-22-7*step
+    let selected=if app.page>0 && civil_from_days(start+app.page.to_i64()-1).month==month { app.page.to_i32() }
+        else if app.scroll==2048 { current.day.to_i32() } else { 1 }
+    let offset=start+selected.to_i64()-1-days
+    let weekday=weekday_from_days(days+offset).to_u64()
+    let side=rect_new(11,39,x0-12,body.y2-1)
+    fb_fill_rect(mut fb,side,c,t.panel_alt)
+    let days_of_week=b"SunMonTueWedThuFriSat"
+    let number=std.bytes.Bytes.new()
+    number.push_u64(selected.to_u64())
+    let diff=std.bytes.Bytes.new()
+    if offset==0 { diff.push_str("Today") }
+    else {
+        diff.push_u64(if offset>0 { offset.to_u64() } else { (-offset).to_u64() })
+        diff.push_str(if offset==1 || offset== -1 { " day" } else { " days" })
+        diff.push_str(if offset>0 { " ahead" } else { " ago" })
+    }
+    let mid=(side.x1+side.x2)/2
+    shelf_icon(mut fb,mid-22,56,6,side)
+    aa_draw_text(mut fb,mid-13,116,days_of_week[weekday*3..weekday*3+3],14,true,t.muted,side)
+    aa_draw_text(mut fb,mid-aa_text_width(number.view_of(),32)/2,140,number.view_of(),32,true,t.ink,side)
+    aa_draw_text(mut fb,mid-aa_text_width(diff.view_of(),12)/2,190,diff.view_of(),12,false,t.ink,side)
+    aa_draw_text(mut fb,x0+7,47,text.view_of(),18,true,t.ink,c)
+    for i: u64 in 0..7 {
+        let x=x0+i.to_i32()*step
+        let label=days_of_week[i*3..i*3+3]
+        aa_draw_text(mut fb,x+(step-aa_text_width(label,12))/2,78,label,12,true,t.muted,c)
+    }
+    for i: i32 in 0..31 {
+        let day=start+i.to_i64()
+        if civil_from_days(day).month!=month { break }
+        let n=std.bytes.Bytes.new()
+        n.push_u64(i.to_u64()+1)
+        let x=x0+step*((i+first)%7)
+        let y=96+h*((i+first)/7)
+        let cell=rect_new(x,y,x+step,y+h)
+        let cmd=std.bytes.Bytes.new()
+        cmd.push_str("day "); cmd.push_bytes(n.view_of())
+        bind_action(cmd.view_of(),cmd.view_of(),cell)
+        let active=i+1==selected
+        if active { aa_fill_rrect(mut fb,cell,4,t.sel_bg,c) }
+        else if (i+first)%7==0 || (i+first)%7==6 { fb_fill_rect(mut fb,cell,c,c_mix(t.surface,t.panel_alt,38)) }
+        if day==days { aa_stroke_rrect(mut fb,cell,4,t.accent,c) }
+        aa_draw_text(mut fb,x+(step-aa_text_width(n.view_of(),14))/2,y+(h-14)/2,n.view_of(),14,active || day==days,if active { t.sel_fg } else { t.ink },cell)
+    }
+}
+
+fn activity_panel(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) {
+    let title=std.bytes.Bytes.new()
+    title.push_u64(sample(app,6)); title.push_str(" tasks     /     Up ")
+    let time=sample(app,7)
+    title.push_u64(time/3600); title.push_str(" h "); title.push_u64(time/60%60); title.push_str(" min")
+    aa_draw_text(mut fb,20,46,title.view_of(),16,true,t.ink,c)
+    let total=sample(app,3)
+    let free=sample(app,4)
+    let label=std.bytes.Bytes.new()
+    label.push_str("Memory     "); label.push_u64(free); label.push_str(" MiB free of "); label.push_u64(total)
+    label.push_str(" MiB      /      "); label.push_u64(sample(app,5)); label.push_str(" MiB buffers")
+    aa_draw_text(mut fb,20,88,label.view_of(),13,true,t.ink,c)
+    if total>0 && total>=free { ui_progress_bar(mut fb,rect_new(20,112,c.x2-20,127),((total-free)*100/total).to_i32(),t.accent,t,c) }
+    aa_draw_text(mut fb,20,149,b"Load average",13,true,t.muted,c)
+    let width=(c.x2-30)/3
+    for i: i32 in 0..3 {
+        let x=20+i*width
+        let cell=rect_new(x,174,x+width-10,258)
+        aa_fill_rrect(mut fb,cell,4,t.surface,c)
+        aa_stroke_rrect(mut fb,cell,4,t.border,c)
+        let period: [u8]=if i==0 { b"1 minute"[..] } else if i==1 { b"5 minutes"[..] } else { b"15 minutes"[..] }
+        aa_draw_text(mut fb,x+14,186,period,12,false,t.muted,c)
+        let load=sample(app,i.to_u64())
+        let value=std.bytes.Bytes.new()
+        value.push_u64(load/100); value.push_byte(46); two_digits(mut value,(load%100).to_u8())
+        aa_draw_text(mut fb,x+14,212,value.view_of(),22,true,t.ink,c)
+    }
 }
 
 fn compare_rows(app: PanelState) -> std.bytes.Bytes {
@@ -156,11 +243,44 @@ fn paint_utility(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs {
     let label: [u8]=if app.id==16 { b"Note.txt  ->  Notes.txt"[..] } else if app.id==17 { b"Note.txt"[..] } else { panel_name(app.id) }
     if app.status<0 { aa_draw_text(mut fb,20,52,b"Source unavailable",16,true,t.ink,c) }
     else if app.id<=6 { date_panel(mut fb,app,t,c) }
+    else if app.id==7 { activity_panel(mut fb,app,t,c) }
     else if toggle {
-        let msg: [u8]=if app.id==11 {
-            if app.data[0]==1 { b"Wallpaper     Deep blue"[..] } else { b"Wallpaper     Classic"[..] }
-        } else if app.data[0]==1 { b"Physical input     QWERTZ"[..] } else { b"Physical input     QWERTY"[..] }
-        aa_draw_text(mut fb,24,52,msg,18,true,t.ink,c)
+        let look=app.id==11
+        let title: [u8]=if look { b"Desktop appearance"[..] } else { b"Physical keyboard"[..] }
+        aa_draw_text(mut fb,22,45,title,17,true,t.ink,c)
+        let w=(c.x2-54)/2
+        let h=if c.y2<360 { 114 } else { 152 }
+        for i: i32 in 0..2 {
+            let x=20+i*(w+14)
+            let active=app.data[0]==i.to_u8()
+            let box=rect_new(x,78,x+w,120+h)
+            let name: [u8]=if look { if i==0 { b"Day"[..] } else { b"Night"[..] } }
+                else if i==0 { b"Standard"[..] } else { b"Swap Y and Z"[..] }
+            aa_fill_rrect(mut fb,box,4,if active { t.sel_bg } else { t.surface },c)
+            aa_stroke_rrect(mut fb,box,4,if active { t.accent } else { t.border },c)
+            let mid=x+w/2
+            if look {
+                let theme=desk_theme(i==1)
+                let preview=rect_new(x+5,83,x+w-5,83+h)
+                paint_sky(mut fb,i==1,preview)
+                let area=rect_new(mid-78,83+(h-88)/2,mid+78,83+(h+88)/2)
+                ui_window(mut fb,area,b"Tracker",IC_FOLDER,theme,true,preview)
+                draw_icon16(mut fb,mid-58,area.y1+47,IC_FOLDER,preview)
+                aa_draw_text(mut fb,mid-34,area.y1+48,b"Documents",13,false,theme.ink,preview)
+            } else {
+                let keys: [u8]=if i==0 { b"TYU"[..] } else { b"TZU"[..] }
+                let bottom: [u8]=if i==0 { b"ZXC"[..] } else { b"YXC"[..] }
+                for j: u64 in 0..3 {
+                    let left=mid-74+49*j.to_i32()
+                    ui_button(mut fb,rect_new(left,94,left+43,135),keys[j..j+1],j==1,t,c)
+                    ui_button(mut fb,rect_new(left+9,141,left+52,182),bottom[j..j+1],j==0,t,c)
+                }
+            }
+            aa_draw_text(mut fb,x+14,94+h,name,13,true,if active { t.sel_fg } else { t.ink },box)
+            if active { aa_draw_text(mut fb,x+w-63,95+h,b"Active",12,false,t.sel_fg,box) }
+            else { bind_action(name,b"toggle",box) }
+        }
+        aa_draw_text(mut fb,22,135+h,b"Select a preview to apply and save.",13,false,t.muted,c)
     } else if app.id==13 {
         let size=12+(app.scroll%9).to_i32()*3
         let info=std.bytes.Bytes.new()
@@ -175,5 +295,11 @@ fn paint_utility(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs {
         let out=compare_rows(app)
         listing(mut fb,out.view_of(),0,t,c)
     } else { listing(mut fb,app.data[..app.count],app.scroll,t,c) }
-    ui_statusbar(mut fb,rect_new(0,c.y2-24,c.x2,c.y2),label,b"",t,c)
+    let detail: [u8]=if app.status<0 { b"Check source"[..] }
+        else if app.id<=6 && app.data[8]==1 { b"UTC    USB time estimate"[..] }
+        else if app.id<=6 && sample(app,0)<1577836800 { b"Check system time"[..] }
+        else if app.id<=6 { b"UTC"[..] }
+        else if app.id==7 { b"Snapshot    Refresh to update"[..] }
+        else { b"x"[..0] }
+    ui_statusbar(mut fb,rect_new(0,c.y2-24,c.x2,c.y2),label,detail,t,c)
 }

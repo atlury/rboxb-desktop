@@ -56,7 +56,7 @@ for i in $(seq 1 15); do
             if test "$duration" -gt 0; then timeout -k 2 "$duration" "$@"; else "$@"; fi
         }
         run setpriv --nnp /usr/bin/python3 -IS -c '
-import os, pwd, grp, stat, sys
+import os, pwd, grp, stat, sys, time
 uid=pwd.getpwnam("nobody").pw_uid
 groups=[grp.getgrnam(g).gr_gid for g in ("video","input","audio")]
 home=sys.argv[1]
@@ -78,6 +78,11 @@ os.setgroups(groups)
 os.setgid(groups[0])
 os.setuid(uid)
 os.chdir(home)
+# Optional host UTC for display only on boards without a set clock.
+stamp=os.environ.pop("RBD_USB_UTC","")
+os.environ.pop("RBD_TIME_BASE",None)
+if time.time()<1577836800 and stamp.isdecimal() and len(stamp)==10 and 1577836800<=int(stamp)<4102444800:
+    os.environ["RBD_TIME_BASE"]=str(int(stamp)-int(time.clock_gettime(time.CLOCK_BOOTTIME)))
 os.execv(app,["rbd-session","--trial"])
 ' "$home" 9>&- <>private/control
         exit 0
