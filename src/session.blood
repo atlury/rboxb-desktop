@@ -19,6 +19,7 @@ extern service SessionIO {
 
 extern service PanelIO {
     fn connect() -> i32 = "rbd_connect"
+    fn look() -> i32 = "rbd_look"
     fn size() -> i32 = "rbd_size"
     fn wait(mut data: [u8]) -> i32 = "rbd_wait"
     fn button(name: [u8],command: [u8],x: i32,y: i32,r: i32,b: i32) -> i32 = "rbd_button_action"
@@ -106,7 +107,7 @@ fn panel_copy(mut fb: Framebuffer,win: WmWindow,t: UiTheme) -> bool needs { Sess
 }
 
 fn session_paint(mut fb: Framebuffer,bg: [u8],m: WmManager,shelf: Shelf,changed: u8) -> bool needs { SessionIO } {
-    let t=ui_get_theme(0)
+    let t=desk_theme(shelf.night)
     let clip=fb_bounds(fb)
     let focused=panel_focus(m)
     let area=clip
@@ -210,10 +211,10 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
     let bg=fb_new(w.to_u32(),h.to_u32(),rgba_black())
     let wallpaper=SessionIO.setting(11)
     let _=SessionIO.setting(12)
-    coast(mut bg,wallpaper==1)
+    landscape(mut bg,wallpaper==1)
     let fb=fb_new(w.to_u32(),h.to_u32(),rgba_black())
     for i: u64 in 0..4 { spawn_panel(mut m.wins[i]) }
-    let shelf=Shelf {}
+    let shelf=Shelf { night:wallpaper==1 }
     shelf_rows(mut shelf,m)
     let mouse=Seat { x:w/2,y:h/2 }
     let packet: [u8; 96]=[0u8;96]
@@ -241,7 +242,12 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
             if changed==12 { let _=SessionIO.setting(12) }
             if changed==11 && wallpaper!=SessionIO.setting(11) {
                 wallpaper=SessionIO.setting(11)
-                coast(mut bg,wallpaper==1)
+                landscape(mut bg,wallpaper==1)
+                for i: u64 in 0..m.count {
+                    if m.wins[i].state!=WIN_CLOSED && i!=10 {
+                        let _=SessionIO.input(m.wins[i].id.to_u32(),if wallpaper==1 { b"night"[..] } else { b"day"[..] })
+                    }
+                }
                 changed=0
             }
             let win=m.wins[(n-101).to_u64()]
@@ -276,11 +282,11 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
             }
             if std.bytes.eq(line,b"down") {
                 mouse.target=0
-                if mouse.x>=w-184 && mouse.x<w-12 && mouse.y>=12 {
-                    let first=if shelf.search { 96 } else { 134 }
-                    if mouse.y<57 { shelf=Shelf { search: !shelf.search } }
-                    else if !shelf.search && mouse.y>=83 && mouse.y<108 && mouse.x>=w-176 && mouse.x<w-20 {
-                        desk=1+((mouse.x-w+176)/39).to_u8()
+                if mouse.x>=w-184 && mouse.x<w && mouse.y>=0 {
+                    let first=if shelf.search { 96 } else { 171 }
+                    if mouse.y<41 { shelf=Shelf { search: !shelf.search } }
+                    else if !shelf.search && mouse.y>=48 && mouse.y<142 && mouse.x>=w-177 && mouse.x<w-5 {
+                        desk=1+((mouse.x-w+177)/86+2*((mouse.y-48)/47)).to_u8()
                     } else if mouse.y>=first {
                         let step=shelf_step(h)
                         let row=((mouse.y-first)/step).to_u64()+shelf_start(shelf,h)
@@ -300,6 +306,7 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                         if zone==HIT_CLIENT { let _=SessionIO.hit(win.id.to_u32(),mouse.x,mouse.y) }
                         break
                     }
+                    if mouse.target==0 { pick=shortcut_at(w,h,mouse.x,mouse.y) }
                     shelf=Shelf {}
                 }
             }
@@ -401,6 +408,7 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
         if media_present && m.wins[20].state!=WIN_CLOSED && media_on!=(on_desk(m,m.wins[20]) && !m.wins[20].rolled) {
             if media_on { let _=SessionIO.input(21,b"hide") } else { let _=SessionIO.input(21,b"show") }
         }
+        shelf.night=wallpaper==1
         if changed==0 { shelf_rows(mut shelf,m) }
         if !session_paint(mut fb,bg.pixels.view_of(),m,shelf,changed) { return 1 }
     }
@@ -647,7 +655,7 @@ fn paint_calc(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs { Pa
         let op=i%4==3
         ui_button(mut fb,button,b"",i==19,t,c)
         if op && i!=19 { aa_fill_rrect(mut fb,rect_new(x+1,y+1,button.x2-1,button.y2-1),3,c_hex(0xffdf85),c) }
-        aa_draw_text(mut fb,(x+button.x2-aa_text_width(key,17))/2,(y+button.y2-17)/2,key,17,op,t.ink,c)
+        aa_draw_text(mut fb,(x+button.x2-aa_text_width(key,17))/2,(y+button.y2-17)/2,key,17,op,if op { c_hex(0x10203c) } else { t.ink },c)
     }
 }
 
@@ -733,7 +741,7 @@ fn run_panel() -> u8 needs { PanelIO } {
     if id>=18 { accessory_start(mut app) }
     else if id>4 && !is_document(app.id) { utility_refresh(mut app,b"refresh") }
     if id==3 { run_tool(mut app,b"uname") }
-    let t=ui_get_theme(0)
+    let t=desk_theme(PanelIO.look()==1)
     let fb=fb_new((size%65536).to_u32(),(size/65536).to_u32(),t.panel)
     let c=fb_bounds(fb)
     let image=std.bytes.Bytes.new()
@@ -743,6 +751,7 @@ fn run_panel() -> u8 needs { PanelIO } {
     }
     let data: [u8;96]=[0u8;96]
     loop {
+        if id==11 && app.status==0 { t=desk_theme(app.data[0]==1) }
         bind_action(b"",b"",Rect {})
         fb_fill_rect(mut fb,c,c,t.panel)
         if id==1 { paint_tracker(mut fb,app,t,c) }
@@ -762,6 +771,10 @@ fn run_panel() -> u8 needs { PanelIO } {
             }
             if n<0 || n>96 { return 1 }
             let line=data[..n.to_u64()]
+            if std.bytes.eq(line,b"night") || std.bytes.eq(line,b"day") {
+                t=desk_theme(std.bytes.eq(line,b"night"))
+                break
+            }
             if std.bytes.eq(line,b"close") && !app.dirty { return 0 }
             if id>=18 {
                 if accessory_action(mut app,line) { break }

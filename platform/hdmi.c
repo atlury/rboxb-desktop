@@ -333,12 +333,14 @@ static int fits(unsigned w,unsigned h) {
     return bytes<=24*1024*1024;
 }
 
+static unsigned night;
 void rbd_keymap(int);
 int rbd_setting(unsigned id) {
     if (id!=11 && id!=12) return 0;
     const RbdPanel *p=&clients[id].panel;
     int value=p->count?!!(p->nodes[0].flags&RBD_FLAG_OPTION):saved_setting(id);
     if (id==12) rbd_keymap(value);
+    else night=value;
     return value;
 }
 
@@ -406,7 +408,7 @@ int rbd_launch(unsigned id,unsigned w,unsigned h) {
     if (pid<0) { close(f[0]); return -1; }
     struct client *c=clients+id;
     c->pidfd=syscall(SYS_pidfd_open,pid,0);
-    uint32_t size=w+h*65536;
+    uint32_t size[2]={w+h*65536,night};
     if (c->pidfd<0 || !(c->front=calloc(w*h,4)) ||
         (id<=22 && send(f[0],&size,sizeof size,MSG_DONTWAIT|MSG_NOSIGNAL)!=sizeof size) ||
         rbd_offer(&c->panel.win,f[0],id,w,h)) {

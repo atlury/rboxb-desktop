@@ -74,10 +74,13 @@ static int restrict_panel(int broker) {
     return prctl(PR_SET_SECCOMP,SECCOMP_MODE_FILTER,&program);
 }
 
+static int night;
+int rbd_look(void) { return night; }
 int rbd_connect(void) {
-    uint32_t size;
-    if (recv(3,&size,sizeof size,MSG_TRUNC)!=sizeof size || fcntl(3,F_SETFD,FD_CLOEXEC) ||
-        rbd_accept(&win,3,size&65535,size>>16) || win.win_id>22) return -1;
+    uint32_t size[2];
+    if (recv(3,&size,sizeof size,MSG_TRUNC)!=sizeof size || size[1]>1 || fcntl(3,F_SETFD,FD_CLOEXEC) ||
+        rbd_accept(&win,3,size[0]&65535,size[0]>>16) || win.win_id>22) return -1;
+    night=size[1];
     const char *names[]={"","Tracker","StyledEdit","Terminal","DeskCalc",
         "Clock","Calendar","Activity","Tasks","Power","Doctor","Preferences","Keymap",
         "FontBook","Notes","People","Diff","HexView","Expander","Viewer","Screenshot","Media","AgentScreens"};

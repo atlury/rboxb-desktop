@@ -7,7 +7,7 @@ from arm64 import build, TARGET, compile_shard
 # Expected parameter lists for the Linux C ABI. Blood slices lower to pointer AND length.
 ABI = {
     "capture":"s", "frame":"s", "extract":"s", "setting":"i", "fetch":"ss", "resize":"iii", "hit":"iii", "cursor":"ii", "start":"i", "launch":"iii", "stop":"i", "next":"s", "input":"is", "copy":"isii",
-    "show":"siiii", "connect":"", "size":"", "wait":"s", "post":"si", "files":"ss",
+    "show":"siiii", "connect":"", "look":"", "size":"", "wait":"s", "post":"si", "files":"ss",
     "note":"isl", "tool":"ss", "button_action":"ssiiii", "tree":"i",
 }
 

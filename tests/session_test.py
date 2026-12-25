@@ -170,7 +170,7 @@ with TemporaryDirectory() as tmp:
         send("text unsaved")
         expect("frame 2 3")
         send("workspace 2")
-        send("pointer 1115 95")
+        send("pointer 1115 65")
         send("down")
         send("up")
         assert "Note (modified)" in tree(2,"6.3")
