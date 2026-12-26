@@ -80,14 +80,14 @@ int rbd_display(const char *value,size_t len,int x,int y,int r,int b) {
 
 int rbd_button_action(const char *name,size_t n,const char *cmd,size_t len,unsigned role,unsigned state,int x,int y,int r,int b) {
     if (!n && !len) { count=0; nodes[0]=(RbdNode){0}; memset(display,0,sizeof display); return 0; }
-    if (count>=PANEL_NODES-1 || !n || n>=32 || !len || len>=96 || x<0 || y<0 ||
+    if (count>=PANEL_NODES-1 || !n || n>=32 || (len!=0)!=!!(state&RBD_FLAG_ENABLED) || len>=96 || x<0 || y<0 ||
         x>=r || y>=b || r>(int)win.width || b>(int)win.height) return -1;
     RbdNode *a=&nodes[++count];
-    *a=(RbdNode){.role=role,.flags=RBD_FLAG_VISIBLE|RBD_FLAG_ENABLED|state,
+    *a=(RbdNode){.role=role,.flags=RBD_FLAG_VISIBLE|state,
                  .subtree_len=1,.x1=x,.y1=y,.x2=r,.y2=b};
     if (len==6 && !memcmp(cmd,"switch",6)) a->flags|=RBD_FLAG_SWITCH;
     memcpy(a->name,name,n);
-    memcpy(commands[count],cmd,len);
+    if (len) memcpy(commands[count],cmd,len);
     commands[count][len]=0;
     return 0;
 }

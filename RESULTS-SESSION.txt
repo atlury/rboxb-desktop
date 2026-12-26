@@ -1,3 +1,42 @@
+Pi Zero 2 W and Apple silicon | Local control views and interactive app audio, 2026-12-26
+  Mac rbd-present       158088 bytes
+  SHA-256               fa26c13035ea9733aee9612fc347c876a4ae6c28920d000fc7d89d7c2b255452
+  Mac rbd-stream        552263 bytes
+  SHA-256               c00faf35aa9226c3701dbb69d2e047fa906d93a58046efd561396bc99350fd07
+  ARM64 rbd-present     129048 bytes
+  SHA-256               5db15070eaf5dfa3b0795415c31b032423a45dd6ade45c1f6935c433bca9c0ba
+  ARM64 rbd-stream      710760 bytes
+  SHA-256               4aa798ca70e4d5658c22abd538494b6e3dd2d33c9e6ebcd251645e2d5d4e8789
+  ARM64 rbd-session     539000 bytes
+  SHA-256               76101c179199b1952df4d8680879d2a0833faccac44611286665942ef5acf57d
+  Local controls        All 27 apps opened in each of two unprivileged sessions.
+                        tests/control_test.py checked controls, on-screen bounds,
+                        focus routes, pointer targets, tickets and a refused click
+                        on the disabled Update button. Default app trees contained
+                        233 nodes in --headless and 232 in --virtual. Both had
+                        9 fields, 24 rows, 8 tabs, 18 labels and 7 checkboxes.
+                        Virtual Media omits Play. Counts depend on live data.
+                        Names can be positional. No guarantee of stable item IDs.
+  Drawing regression    tests/session_test.py passed. All 27 default views replayed.
+                        10 of 11 reference images matched native pixels, including
+                        a 29,397 byte workspace vs 4,096,000 RGBA bytes. Activity
+                        differed across live samples. No physical seat acquired.
+  Pi to Mac             Private virtual session and two dedicated producer pipes.
+                        DeskCalc entered 7 + 5, result 12 visible in the live tree.
+                        Verified all 76,800 stereo frames against expected bytes.
+                        Two inputs for 20 blocks, one for 20 more. Checked signed
+                        clipping in both directions. Only silence sent to speakers.
+                        Separate silent repeat submitted 6 pictures, 0 skipped,
+                        76,800 device clock frames and 0 restarts. Also tested
+                        input without audio and view-only media over USB.
+  Regression            52 Blood tests passed in the stream package. Mac loopback
+                        tested single and paired feeds, an idle image and input.
+                        Pi headless presenter and Mac view-only playback each
+                        submitted 6 pictures with 28,800 silent frames, no skips
+                        or restarts. Pi boot and active HDMI session unchanged.
+  Limits                Explicit producer pipes only. No system sound capture,
+                        drift correction or physical A/V offset measurement.
+
 Pi Zero 2 W and Apple silicon | Native windows and multiplexed PCM, 2026-12-26
   Mac rbd-present       158088 bytes
   SHA-256               39e8facc4a9b07b4ed76ba0812aa469942ca8c61dead946b161ce91a1b790bfb

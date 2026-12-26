@@ -121,13 +121,12 @@ fn paint_accessory(mut fb: Framebuffer,mut app: PanelState,t: UiTheme,c: Rect,mu
     let x=14i32
     let action: [u8]=if app.id==PANEL_EXPANDER { b"Extract"[..] } else if app.id==PANEL_VIEWER { b"Zoom"[..] }
         else if app.id==PANEL_MEDIA && !fb.recording { b"Play"[..] } else if app.id==PANEL_AGENTS { b"Switch"[..] } else { b"x"[..0] }
-    ui_menubar_items(mut fb,rect_new(0,0,c.x2,28),b"Reset",b"Close",action,b"",b"",t,c)
-    bind_menu(mut x,b"Reset",b"refresh")
-    bind_menu(mut x,b"Close",b"close")
-    if app.id==PANEL_EXPANDER { bind_menu(mut x,action,b"expand") }
-    if app.id==PANEL_VIEWER { bind_menu(mut x,action,b"zoom") }
-    if app.id==PANEL_MEDIA && !fb.recording { bind_menu(mut x,action,b"play") }
-    if app.id==PANEL_AGENTS { bind_menu(mut x,action,b"next") }
+    panel_menu(mut fb,mut x,b"Reset",b"refresh",t,c)
+    panel_menu(mut fb,mut x,b"Close",b"close",t,c)
+    if app.id==PANEL_EXPANDER { panel_menu(mut fb,mut x,action,b"expand",t,c) }
+    if app.id==PANEL_VIEWER { panel_menu(mut fb,mut x,action,b"zoom",t,c) }
+    if app.id==PANEL_MEDIA && !fb.recording { panel_menu(mut fb,mut x,action,b"play",t,c) }
+    if app.id==PANEL_AGENTS { panel_menu(mut fb,mut x,action,b"next",t,c) }
     if app.id==PANEL_EXPANDER || app.id==PANEL_SCREENSHOT {
         let msg: [u8]=if app.status==-2 { b"File published. Directory sync failed."[..] }
             else if app.id==PANEL_EXPANDER {

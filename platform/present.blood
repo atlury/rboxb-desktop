@@ -128,7 +128,7 @@ fn events(app:u64,mode:u64) needs { Device } {
     }
     send(app,b"updateWindows\0")
 }
-fn present(av:bool,hold:bool,report:bool) needs { Device,std.os.Libc } fails { std.os.Errno } {
+fn present(av:bool,live:bool,hold:bool,report:bool) needs { Device,std.os.Libc } fails { std.os.Errno } {
     let pool=checked(get(Device.cls(b"NSAutoreleasePool\0"),b"new\0"))?
     defer send(pool,b"drain\0")
     let app=checked(get(Device.cls(b"NSApplication\0"),b"sharedApplication\0"))?
@@ -153,7 +153,7 @@ fn present(av:bool,hold:bool,report:bool) needs { Device,std.os.Libc } fails { s
     defer send(arrived,b"release\0")
     let _=Device.four(notifications,Device.sel(b"addObserver:selector:name:object:\0"),arrived,Device.sel(b"addObject:\0"),text(b"NSFileHandleDataAvailableNotification\0"),input)
     defer set(notifications,b"removeObserver:\0",arrived)
-    let p=Player { out:Sink { view,rgb } }
+    let p=Player { live,out:Sink { view,rgb } }
     defer finish(p)
     let r=Reader { data:std.bytes.Bytes.new() }
     let visible=false

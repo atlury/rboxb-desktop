@@ -65,7 +65,8 @@ fn native_button(mut fb:Framebuffer,r:Rect,s:[u8],cmd:[u8],t:UiTheme,c:Rect) nee
     bevel(mut fb,r,edge,edge,c)
     bevel(mut fb,rect_new(r.x1+1,r.y1+1,r.x2-1,r.y2-1),t.border_hi,c_mix(t.panel_alt,t.border,48),c)
     let palette=t
-    if live { bind_action(s,cmd,r) } else { palette.ink=t.muted }
+    bind_action(s,cmd,r)
+    if !live { palette.ink=t.muted }
     // Keep the original button names for keyboard and agent clients.
     if std.bytes.eq(cmd,b"earlier") || std.bytes.eq(cmd,b"later") {
         direction_mark(mut fb,(r.x1+r.x2)/2,(r.y1+r.y2)/2,std.bytes.eq(cmd,b"earlier"),palette.ink,c)
@@ -91,7 +92,8 @@ fn table_head(mut fb:Framebuffer,r:Rect,t:UiTheme,c:Rect) {
     fb_fill_rect(mut fb,rect_new(r.x1+1,r.y1+18,r.x2-1,r.y1+19),r,t.border)
 }
 
-fn field_search(mut fb:Framebuffer,r:Rect,s:[u8],t:UiTheme,c:Rect) {
+fn field_search(mut fb:Framebuffer,r:Rect,s:[u8],t:UiTheme,c:Rect) needs { PanelIO } {
+    input_field(r,b"")
     inset(mut fb,r,t.surface,t,c)
     draw_icon16(mut fb,r.x1+4,r.y1+4,IC_SEARCH,r)
     aa_draw_text(mut fb,r.x1+26,r.y1+5,s,12,false,t.muted,r)
@@ -133,4 +135,60 @@ fn terminal_tabs(mut fb:Framebuffer,app:PanelState,t:UiTheme,c:Rect) needs { Pan
         native_tab(mut fb,r,k,cmd.view_of(),std.bytes.eq(app.last.buf[..app.last.gap_start],k),t,c)
         if step>=108 { draw_icon16(mut fb,r.x1+13,r.y1+5,34,r) }
     }
+}
+
+// Live widgets register roles and bounds during the same paint as their pixels.
+// Pure drawing primitives remain usable for previews with no input authority.
+fn bind_action(name: [u8],command: [u8],box: Rect) needs { PanelIO } {
+    bind_control(name,command,box,CTRL_BUTTON,0)
+}
+
+const CTRL_BUTTON:u32=1
+const CTRL_TAB:u32=3
+const CTRL_ROW:u32=4
+const CTRL_CHECK:u32=5
+const CTRL_ENABLED:u32=2
+const CTRL_SELECTED:u32=32
+const CTRL_CHECKED:u32=64
+
+fn bind_control(name:[u8],cmd:[u8],box:Rect,role:u32,state:u32) needs { PanelIO } {
+    let flags=if cmd.len>0 { state|CTRL_ENABLED } else { state }
+    let _=PanelIO.button(name,cmd,role,flags,box.x1,box.y1,box.x2,box.y2)
+}
+
+fn input_field(r:Rect,visible_value:[u8]) needs { PanelIO } {
+    let _=PanelIO.display(visible_value,r.x1,r.y1,r.x2,r.y2)
+}
+
+fn panel_menu(mut fb:Framebuffer,mut x:i32,label:[u8],cmd:[u8],t:UiTheme,c:Rect) needs { PanelIO } {
+    if x==14 {
+        fb_fill_rect(mut fb,rect_new(0,0,c.x2,27),c,t.panel_alt)
+        fb_fill_rect(mut fb,rect_new(0,27,c.x2,28),c,t.border)
+    }
+    if label.len==0 { return }
+    caption(mut fb,x,7,label,false,t,c)
+    let end=x+aa_text_width(label,12)
+    if cmd.len!=0 && end<=c.x2 { bind_action(label,cmd,rect_new(x,0,end,28)) }
+    x=end+20
+}
+
+fn table_row(mut fb:Framebuffer,r:Rect,i:u64,selected:bool,check:Option<bool>,t:UiTheme,c:Rect) needs { PanelIO } {
+    if selected { fb_fill_rect(mut fb,r,c,c_mix(t.surface,t.accent,22)) }
+    let cmd=std.bytes.Bytes.new()
+    cmd.push_str("row ");cmd.push_u64(i)
+    let state=if selected { CTRL_SELECTED } else { 0u32 }
+    let role=CTRL_ROW
+    if check is .Some(on) {
+        role=CTRL_CHECK
+        let box=rect_new(r.x1+7,r.y1+3,r.x1+21,r.y1+17)
+        if on {
+            state+=CTRL_CHECKED
+            aa_fill_rrect(mut fb,box,2,c_hex(0x2765c5),c)
+            let x=(r.x1+10).to_i64()*256
+            let mid=(r.y1+10).to_i64()*256
+            aa_fb_line_q8(mut fb,x,mid,x+640,mid+640,208,c_hex(0xffffff),c)
+            aa_fb_line_q8(mut fb,x+640,mid+640,x+2048,mid-768,208,c_hex(0xffffff),c)
+        } else { aa_stroke_rrect(mut fb,box,2,t.border,c) }
+    }
+    bind_control(cmd.view_of(),cmd.view_of(),r,role,state)
 }

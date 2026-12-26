@@ -102,12 +102,11 @@ fn document_move(mut g: GapBuffer,line: [u8]) -> bool {
 fn paint_tracker(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs { PanelIO } {
     let place=app.last.buf[..app.last.gap_start]
     let query=app.input.buf[..app.input.gap_start]
-    ui_menubar_items(mut fb,rect_new(0,0,c.x2,28),b"Previous",b"Next",b"Refresh",b"Clear filter",b"",t,c)
     let menu=14i32
-    bind_menu(mut menu,b"Previous",b"previous")
-    bind_menu(mut menu,b"Next",b"next")
-    bind_menu(mut menu,b"Refresh",b"refresh")
-    bind_menu(mut menu,b"Clear filter",b"key esc")
+    panel_menu(mut fb,mut menu,b"Previous",b"previous",t,c)
+    panel_menu(mut fb,mut menu,b"Next",b"next",t,c)
+    panel_menu(mut fb,mut menu,b"Refresh",b"refresh",t,c)
+    panel_menu(mut fb,mut menu,b"Clear filter",b"key esc",t,c)
     let side=rect_new(8,36,154,c.y2-32)
     ui_field(mut fb,side,t.panel_alt,t,c)
     aa_draw_text(mut fb,20,49,b"PLACES",12,true,t.muted,c)
@@ -120,6 +119,7 @@ fn paint_tracker(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs {
         ui_sidebar_row(mut fb,8,74+i*29,146,IC_FOLDER,s,b"",std.bytes.eq(s,place),t,c)
     }
     let search=rect_new(166,36,c.x2-8,64)
+    input_field(search,b"")
     if query.len==0 { ui_search_box(mut fb,search,b"Find in this folder...",t,c) }
     else { ui_search_box(mut fb,search,query,t,search) }
     let list=rect_new(166,74,c.x2-8,c.y2-32)
@@ -185,26 +185,22 @@ fn paint_document(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs 
     let term=app.id==PANEL_TERM
     let bg=if term { t.term_bg } else { t.surface }
     let ink=if term { t.term_fg } else { t.ink }
-    let menu=rect_new(0,0,c.x2,28)
     let undo: [u8]=if !app.undo || app.locked { b"x"[..0] } else if app.redo { b"Redo"[..] } else { b"Undo"[..] }
     let mx=14i32
     if term { terminal_tabs(mut fb,app,t,c) }
     else {
-        ui_menubar_items(mut fb,menu,document_name(app.id),b"Save",b"Close",b"Recover",undo,t,c)
-        mx+=aa_text_width(document_name(app.id),12)+20
-        if !app.locked { bind_menu(mut mx,b"Save",b"save") }
-        else { mx+=aa_text_width(b"Save",12)+20 }
-        bind_menu(mut mx,b"Close",b"close")
-        if !app.locked { bind_menu(mut mx,b"Recover",b"recover") }
-        if undo.len>0 { bind_menu(mut mx,undo,b"undo") }
+        panel_menu(mut fb,mut mx,document_name(app.id),b"",t,c)
+        panel_menu(mut fb,mut mx,b"Save",if app.locked { b"x"[..0] } else { b"save"[..] },t,c)
+        panel_menu(mut fb,mut mx,b"Close",b"close",t,c)
+        panel_menu(mut fb,mut mx,b"Recover",if app.locked { b"x"[..0] } else { b"recover"[..] },t,c)
+        if undo.len>0 { panel_menu(mut fb,mut mx,undo,b"undo",t,c) }
         if app.dirty && app.status<0 {
             let label:[u8]=if app.status== -6 { b"Confirm discard"[..] } else { b"Discard"[..] }
-            caption(mut fb,mx,7,label,false,t,c)
-            bind_menu(mut mx,label,b"discard")
+            panel_menu(mut fb,mut mx,label,b"discard",t,c)
         }
     }
     let area=if term { rect_new(0,61,c.x2,c.y2-24) } else { rect_new(8,36,c.x2-8,c.y2-32) }
-    if !app.locked { let _=PanelIO.display(b"",area.x1,area.y1,area.x2,area.y2) }
+    if !app.locked { input_field(area,b"") }
     if term { fb_fill_rect(mut fb,area,c,bg) } else { inset(mut fb,area,bg,t,c) }
     let buf: [u8;4096]=[0u8;4096]
     let n=gb_snapshot(app.input,mut buf)

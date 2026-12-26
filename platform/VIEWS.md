@@ -12,6 +12,34 @@ belong to the optional user program. None belong to the display server.
 Separate Linux accounts provide separate file permissions. Two sessions under
 the same account still share that account's authority.
 
+## Local controls
+
+The three views describe the same session. A client can request them in either
+native or virtual mode. Each request is a new observation. Focus or layout can
+change between replies.
+
+| Owner | Responsibility |
+|---|---|
+| [Blood widgets](../src/native.blood) | Emit role, bounds and relevant state as they draw. For example, one boolean drives both a checkmark and its checked flag. A disabled native button is visible but accepts no click. |
+| Application | Supply labels, current data, allowed commands and the meaning of a selection. Choose which values to disclose. Custom drawings need explicit bindings. |
+| Session | Attach the current window, generation and frame, translate to screen coordinates, validate input and report pointer capture and keyboard focus. |
+| Controller | Choose goals, refresh stale observations and verify outcomes. Keep any history and automation outside the session. |
+
+The GUI list describes the focused window. The mouse view adds titlebar and
+resize targets. The keyboard view reports the current destination and shell
+shortcuts. Neither input view is a recording or a complete list of application
+key bindings. A control name can change with its label. The protocol does not
+yet carry a persistent application item key across reordering.
+
+Run the [local checks](../tests/control_test.py) on the Pi as an ordinary user
+from the session directory containing the diagnostic tools. Supply paths to
+the binary and app table. The checks open all 27 apps in both test modes
+without acquiring the physical display.
+
+```sh
+python3 -B tests/control_test.py bin/arm64/rbd-session platform/apps.h
+```
+
 ## Implementation order
 
 1. Add an opt-in virtual session with explicit, versioned window snapshots.

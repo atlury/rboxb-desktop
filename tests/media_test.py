@@ -53,6 +53,43 @@ def connection(data,av=True,client=True,policy='exact',valid=True):
                 p.kill()
                 p.wait()
 
+def live(pair):
+    # A minimal 1280 x 800 workspace with a solid background.
+    w,h=1280,800
+    rgba=bytes([11,22,33,255])
+    edge=1048576
+    rect=struct.pack('<B4I4H4sIH',1,edge,edge,edge+w,edge+h,0,0,w,h,rgba,0,0)
+    sky=b'\x0a'+rect[1:]
+    drawing=b'RBS1'+pack(b'RBV1'+struct.pack('<HH',w,h)+sky+rect+b'\0')
+    image=pack(b'RBA1'+struct.pack('<HH',w,h)+rgba*(w*h))
+    pcm=struct.pack('<hh',32767,-32768) if pair else struct.pack('<hh',24000,-30000)
+    want=image+media(0,pcm+bytes(7676),b'')
+    with socket.socket() as s:
+        s.bind(('127.0.0.1',0))
+        port=str(s.getsockname()[1])
+    args='--mix 5<a 6<b' if pair else '--live 5<a'
+    host=sp.Popen(['sh','-ec','exec "$1" desk 127.0.0.1 "$2" share 3<host.seed 4<view.pub '+args,'sh',stream,port],
+                  stdin=sp.PIPE,stdout=sp.PIPE)
+    client=None
+    try:
+        time.sleep(.2)
+        with open('frames','wb') as out:
+            client=sp.Popen(['sh','-ec','exec "$1" drive 127.0.0.1 "$2" draw --live 3<view.seed 4<host.pub',
+                             'sh',stream,port],stdin=sp.PIPE,stdout=out)
+        host.stdin.write(b'screen rbs1 %d\n'%len(drawing)+drawing+b'end\n')
+        host.stdin.flush()
+        until=time.monotonic()+8
+        while Path('frames').stat().st_size<len(want):
+            assert client.poll() is host.poll() is None and time.monotonic()<until
+            time.sleep(.02)
+        client.communicate(b'key 7\ndetach\n',timeout=5)
+        assert client.returncode==host.wait(5)==0
+        assert host.stdout.read()==b'snapshot\nkey 7\nreturn\n'
+        assert Path('frames').read_bytes()==want
+    finally:
+        for p in (host,client):
+            if p and p.poll() is None: p.kill();p.wait()
+
 if __name__=='__main__':
     os.umask(0o077)
     with tempfile.TemporaryDirectory() as tmp:
@@ -82,6 +119,13 @@ if __name__=='__main__':
         for server in [True,False]:
             assert connection(pair,server,not server,valid=False)[0]==b''
         print("media mux, exact, hold, edge, video-only, truncation, clock, idle disconnect and negotiation OK")
+        os.mkfifo('a');os.mkfifo('b')
+        with open('a','r+b',buffering=0) as left,open('b','r+b',buffering=0) as right:
+            for pair in (False,True):
+                left.write(struct.pack('<hh',24000,-30000))
+                if pair: right.write(struct.pack('<hh',15000,-9000))
+                live(pair)
+        print("interactive input and one- and two-source audio on an idle workspace OK")
         if len(sys.argv)>2:
             presenter=stream.with_name('rbd-present')
             silence=bytes(19200)

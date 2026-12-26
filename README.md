@@ -4,11 +4,15 @@ A BeOS-inspired desktop and private agent screens built in Blood. The interactiv
 
 The core uses integer rendering and standalone executables with limited Blood effects. Optional platform code connects to AppKit, Linux input, shared memory and DRM/KMS. Local operation has no dependency on an enterprise directory, Samba or AD.
 
+## Local control
+
+Each session exposes three [views of its current state](platform/VIEWS.md#local-controls). Use `ui tree` to inspect a focused window, `mouse tree` for pointer and window geometry, and `keyboard tree` for input routing and shortcuts. The same native controls draw and report their interaction state. The caller owns any routines or history.
+
 ## Client-side drawing
 
 [Private virtual sessions](platform/VIEWS.md) can send a complete workspace or a focused window as Blood drawing commands. The endpoint redraws locally with the same fonts and icons. A matching window version lets the controller reuse a drawing after a move. The [Pi and Mac comparison](RESULTS-SESSION.txt) measures the payload and checks output pixels.
 
-[Native Blood streaming](platform/STREAM.md) lets a server retain drawings or authorize endpoint rendering up to 3840 × 2160. Exact transfer, adaptive pixel compression and optional client-side 2× reconstruction share one frame protocol. A separate opt-in mode connects a private virtual session to named input. [Native windows](platform/STREAM.md#native-presentation-windows) display the result on Apple silicon and the Pi desktop. The view-only workload stream can [carry synchronized stereo audio](platform/STREAM.md#picture-and-sound). Audio is opt-in at both peers and the presenter.
+[Native Blood streaming](platform/STREAM.md) lets a server retain drawings or authorize endpoint rendering up to 3840 × 2160. Exact transfer, adaptive pixel compression and optional client-side 2× reconstruction share one frame protocol. A separate opt-in mode connects a private virtual session to named input. [Native windows](platform/STREAM.md#native-presentation-windows) display the result on Apple silicon and the Pi desktop. Both modes support [opt-in stereo audio](platform/STREAM.md#picture-and-sound). A private interactive session can mix two app pipes. The desktop never starts recording sound.
 
 **Deferred work** includes client-side NPU acceleration, independent cryptographic review and cloud GPU benchmarking. The optional 2× filter currently runs on the client CPU. No NPU is required.
 

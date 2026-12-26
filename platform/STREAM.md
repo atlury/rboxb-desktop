@@ -138,7 +138,7 @@ Each later click needs the updated frame. The console also accepts `key`,
 versioned `type`, `pointer`, `down`, `up`, `cancel`, `workspace` and selected
 desktop shortcuts. A transport acknowledgement confirms forwarding only.
 Check the next tree for the result. In shared drawing mode stderr carries the
-tree or an empty object for each output frame. Errors also use stderr. Keep
+tree or an empty object for each picture update. Errors also use stderr. Keep
 both outputs private. Use `detach` or EOF to end the session after saving.
 There is one in-flight input and one in-flight frame. A quiet session waits on
 events. No application commands are sent to the physical desktop.
@@ -189,9 +189,49 @@ mode can capture input or ask for direct scanout.
 ## Picture and sound
 
 The **host/view** pair can opt into `rbd-media-v1`. Select `--av` on both
-peers and on the presenter. A mismatch ends negotiation. The independent
-**desk/drive** path carries workspace pictures and controls only. There is
-no implicit microphone, desktop audio capture or upload of local media.
+peers and on the presenter. A mismatch ends negotiation. The interactive
+**desk/drive** pair uses a separate opt-in protocol described below. Neither
+path captures the microphone or system audio.
+
+### Interactive app audio
+
+Start from the same private working directory and control pipe as the
+[interactive example](#interactive-virtual-session). Have a trusted launcher
+connect two dedicated, read-only audio pipes on file descriptors 5 and 6.
+For named pipes, create them under the private directory with mode 0600 and
+start the two producers alongside the session. Opening a FIFO waits for
+a writer. Each writer supplies interleaved stereo signed 16-bit little-endian
+PCM at 48 kHz. A producer can close its pipe when finished.
+
+```sh
+HOME="$PWD" RBD_NOTIFY=1 "$BIN/rbd-session" --virtual <control |
+  "$BIN/rbd-stream" desk "$IP" 9028 share --mix 3<../seed 4<../peer.pub 5<first.pcm 6<second.pcm >control
+```
+
+For one producer use `--live` on the server and omit fd 6. On the client
+use `--live` for either case.
+
+```sh
+rbd-stream drive "$IP" 9028 draw --live 3<seed 4<peer.pub 2>controls.jsonl |
+  rbd-present --live
+```
+
+The [mixer](mixer.blood) adds corresponding left and right samples separately
+with saturation. It collects up to 1,920 stereo frames per pipe in each 40 ms
+interval. It allows 8 ms for initial alignment, pads a short input with silence
+and carries incomplete stereo frames to the next interval. An incomplete
+sample frame at EOF stops the session. There is no resampling or drift
+correction. Use producers sharing the same clock when relative timing matters.
+
+The `rbd-seat-media-v1` session can update the picture without audio, carry
+audio with an update or hold the previous picture while playing sound. When
+both inputs are idle the audio clock pauses and input remains available.
+No history, microphone or local speaker feed is forwarded. Only explicitly
+connected producers are audible. Virtual Media playback remains disabled.
+The same acknowledgement and session limits apply to live and view-only
+streams. A slow consumer can interrupt playback.
+
+### View-only media
 
 Prepare a fixed-rate clip from an existing frame stream and headerless,
 interleaved, signed 16-bit little-endian stereo samples at 48 kHz. At 30
@@ -236,7 +276,12 @@ of scheduled sound. Late pictures can be skipped. The device plays previously
 queued audio independently of drawing. A long stall can still exhaust that
 queue. The presenter reports submitted pictures, skipped pictures, sample
 clock progress and restarts after starvation. These counters do not measure
-physical scanout or speaker latency. PCM uses 192,000 bytes per second before
+physical scanout or speaker latency. To measure actual skew, show a series
+of isolated flashes paired with short clicks at known sample indices. Record
+the display with a light sensor and the speakers with a microphone on one
+calibrated clock. Compare each audio onset against the corresponding light
+onset, report the sign, median and worst offset and repeat under load.
+Such a measurement has yet to be made. PCM uses 192,000 bytes per second before
 framing. Each interval waits for an acknowledgement, so choose intervals long
 enough for the link and rendering time.
 

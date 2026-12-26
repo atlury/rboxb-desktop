@@ -19,7 +19,7 @@ int rbd_actionable(const RbdNode *n) {
 static int valid_node(const RbdNode *n) {
     if (n->role==RBD_ROLE_LABEL || n->role==RBD_ROLE_FIELD)
         return (n->flags&~(RBD_FLAG_OPTION|RBD_FLAG_NOTICE|RBD_FLAG_ENABLED))==RBD_FLAG_VISIBLE;
-    return rbd_actionable(n);
+    return (n->role==RBD_ROLE_BUTTON && n->flags==RBD_FLAG_VISIBLE) || rbd_actionable(n);
 }
 
 // Consume at most one packet per ready panel. Disconnect the panel on a negative result.

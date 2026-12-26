@@ -144,8 +144,8 @@ fn wait_pair(input:bool,ms:i32)->i32 needs { std.os.Libc } fails { std.os.Errno 
     if poll.items[0].revents!=0 { return 3 }
     1
 }
-fn present(av:bool,hold:bool,report:bool) needs { Device,std.os.Libc } fails { std.os.Errno } {
-    let p=Player { out:Sink { pixels:std.bytes.Bytes.new() } }
+fn present(av:bool,live:bool,hold:bool,report:bool) needs { Device,std.os.Libc } fails { std.os.Errno } {
+    let p=Player { live,out:Sink { pixels:std.bytes.Bytes.new() } }
     if wait_pair(false,15000)?!=3 || Device.attach(mut p.out.win,3,WIDTH.to_u32(),HEIGHT.to_u32())!=0 { fail bad() }
     defer finish(mut p)
     std.os.fcntl_nonblocking(3,true)?

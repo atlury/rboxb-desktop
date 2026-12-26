@@ -329,11 +329,10 @@ fn paint_utility(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs {
     let prev: [u8]=if nav && app.scroll!=0 { b"Previous"[..] } else { b"x"[..0] }
     let next: [u8]=if nav && utility_next(app) { b"Next"[..] } else { b"x"[..0] }
     let first: [u8]=if toggle { b"Toggle"[..] } else if app.id==PANEL_CALENDAR { b"Today"[..] } else { b"Refresh"[..] }
-    ui_menubar_items(mut fb,rect_new(0,0,c.x2,28),first,b"Close",prev,next,b"",t,c)
-    bind_menu(mut x,first,if toggle { b"toggle"[..] } else { b"refresh"[..] })
-    bind_menu(mut x,b"Close",b"close")
-    if prev.len!=0 { bind_menu(mut x,prev,b"key up") }
-    if next.len!=0 { bind_menu(mut x,next,b"key down") }
+    panel_menu(mut fb,mut x,first,if toggle { b"toggle"[..] } else { b"refresh"[..] },t,c)
+    panel_menu(mut fb,mut x,b"Close",b"close",t,c)
+    if prev.len!=0 { panel_menu(mut fb,mut x,prev,b"key up",t,c) }
+    if next.len!=0 { panel_menu(mut fb,mut x,next,b"key down",t,c) }
     let label: [u8]=if app.id==PANEL_DIFF { b"Note.txt  ->  Notes.txt"[..] } else if app.id==PANEL_HEX { b"Note.txt"[..] } else { panel_name(app.id) }
     if app.status<0 { aa_draw_text(mut fb,20,52,b"Source unavailable",16,true,t.ink,c) }
     else if app.id<=PANEL_CALENDAR { date_panel(mut fb,app,t,c) }

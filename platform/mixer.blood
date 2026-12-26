@@ -1,0 +1,105 @@
+namespace rb
+
+// Private, dedicated pipes supplied by the session owner. Each writer speaks
+// stereo S16LE at 48 kHz. Never discover or open system audio devices here.
+const QUANTUM:u64=1920
+const PERIOD:u64=40000000
+const BLOCK:u64=7680
+struct Feed { fd:i32= -1,used:u64=0,data:[u8;7680]=[0u8;7680] }
+struct Mixer { a:Feed=Feed {},b:Feed=Feed {},due:u64=0 }
+
+fn feed_file(fd:i32) needs { std.os.Libc } fails { std.os.Errno } {
+    let st=std.sys.zero_stat()
+    let _=std.os.Libc.fstat(fd,mut st)?
+    if std.sys.stat_mode(st)&0xf000!=0x1000 || std.os.Libc.fcntl(fd,std.os.F_GETFL,0)?&3!=0 { fail invalid() }
+    for other:i32 in 0..fd {
+        let ref=std.sys.zero_stat()
+        let _=std.os.Libc.fstat(other,mut ref)?
+        if std.sys.stat_ino(ref)==std.sys.stat_ino(st) && std.sys.stat_dev(ref)==std.sys.stat_dev(st) { fail invalid() }
+    }
+}
+fn fill_feed(mut f:Feed) needs { std.os.Libc } fails { std.os.Errno } {
+    let n=try { std.os.Libc.read(f.fd,mut f.data[f.used..])? } catch {
+        std.os.Errno { code }=>{
+            if code==std.os.EAGAIN || code==std.os.EINTR { return }
+            fail std.os.Errno { code }
+        },
+    }
+    f.used+=n.to_u64()
+    if n==0 {
+        if f.used%4!=0 { fail invalid() }
+        f.fd= -1
+    }
+}
+fn sample16(u:u16)->i32 {
+    if u<32768 { u.to_i32() } else { u.to_i32()-65536 }
+}
+fn mix16(a:u16,b:u16)->u16 {
+    let v=sample16(a)+sample16(b)
+    if v< -32768 { return 32768 }
+    if v>32767 { return 32767 }
+    if v<0 { (65536+v).to_u16() } else { v.to_u16() }
+}
+fn mix_counterexample()->u64 {
+    if QUANTUM*4!=BLOCK || PERIOD*RATE!=QUANTUM*1000000000 { return 1 }
+    if BLOCK+AUDIO_HEADER>AUDIO_LIMIT || HEADER+BLOCK+AUDIO_HEADER>CHUNK.to_u64() { return 2 }
+    if mix16(32767,1)!=32767 || mix16(32768,65535)!=32768 || mix16(65535,1)!=0 { return 3 }
+    0
+}
+const MIX_OK:MediaProof=MediaProof(mix_counterexample())
+fn finish_block(mut f:Feed) {
+    let full=f.used/4*4
+    f.used-=full
+    for i:u64 in 0..f.used { f.data[i]=f.data[full+i] }
+}
+fn mix(mut m:Mixer,mut sound:Track) {
+    sound.audio.clear()
+    sound.audio.reserve(AUDIO_HEADER+BLOCK)
+    sound.audio.push_bytes(b"RBM1")
+    sound.audio.push_u32_le(sound.next.to_u32())
+    sound.audio.push_u32_le(QUANTUM.to_u32())
+    for i:u64 in 0..QUANTUM*2 {
+        let a=if i/2<m.a.used/4 { std.bytes.load_u16_le(m.a.data,i*2) } else { 0u16 }
+        let b=if i/2<m.b.used/4 { std.bytes.load_u16_le(m.b.data,i*2) } else { 0u16 }
+        sound.audio.push_u16_le(mix16(a,b))
+    }
+    finish_block(mut m.a);finish_block(mut m.b)
+    sound.next+=QUANTUM
+}
+
+const LOCAL_EVENT:u8=0
+const NET_EVENT:u8=1
+const AUDIO_EVENT:u8=2
+fn watch(f:Feed)->std.os.PollFd {
+    std.os.PollFd { fd:if f.used==BLOCK { -1 } else { f.fd },events:std.os.POLLIN,revents:0 }
+}
+// During a snapshot, only collect available samples. Between snapshots sleep
+// until input, damage or the next queued block. A quiet writer never stalls a peer.
+fn live_event(net:i32,mut m:Mixer,mut sound:Track,snapshot:bool)->u8
+    needs { Stream,std.os.Libc } fails { std.os.Errno } {
+    loop {
+        let p=std.os.poll_batch(if snapshot { -1 } else { net },std.os.POLLIN)
+        p.items[1]=std.os.PollFd { fd:if snapshot { -1 } else { 0 },events:std.os.POLLIN,revents:0 }
+        p.items[2]=watch(m.a);p.items[3]=watch(m.b)
+        let idle=m.a.used<4 && m.b.used<4
+        let ms=if snapshot { 0i32 } else if idle { -1i32 }
+            else { std.os.remaining_ms(m.due,monotonic()?) }
+        try { let _=std.os.Libc.poll(mut p,std.ffi.CNfds.from_u64(4),ms)? } catch {
+            std.os.Errno { code }=>{ if code==std.os.EINTR { continue };fail std.os.Errno { code } },
+        }
+        if p.items[2].revents!=0 { fill_feed(mut m.a)? }
+        if p.items[3].revents!=0 { fill_feed(mut m.b)? }
+        let now=monotonic()?
+        if m.a.used>=4 || m.b.used>=4 {
+            // Give independent producers a short initial alignment interval.
+            if m.due==0 || (idle && now>m.due+PERIOD) { m.due=now+8000000 }
+            if now>=m.due {
+                mix(mut m,mut sound)
+                m.due=if now>m.due+PERIOD { now+PERIOD } else { m.due+PERIOD }
+                return AUDIO_EVENT
+            }
+        }
+        if p.items[0].revents!=0 { return NET_EVENT }
+        if snapshot || p.items[1].revents!=0 { return LOCAL_EVENT }
+    }
+}

@@ -137,26 +137,6 @@ fn panel_action(mut app: PanelState,line: [u8],height: i32) -> bool needs { Pane
     true
 }
 
-fn bind_action(name: [u8],command: [u8],box: Rect) needs { PanelIO } {
-    bind_control(name,command,box,1,0)
-}
-
-const CTRL_TAB:u32=3
-const CTRL_ROW:u32=4
-const CTRL_CHECK:u32=5
-const CTRL_SELECTED:u32=32
-const CTRL_CHECKED:u32=64
-
-fn bind_control(name:[u8],cmd:[u8],box:Rect,role:u32,state:u32) needs { PanelIO } {
-    let _=PanelIO.button(name,cmd,role,state,box.x1,box.y1,box.x2,box.y2)
-}
-
-fn bind_menu(mut x: i32,label: [u8],cmd: [u8]) needs { PanelIO } {
-    let w=aa_text_width(label,12)
-    bind_action(label,cmd,rect_new(x,0,x+w,28))
-    x+=w+20
-}
-
 fn calc_number(r: Rational) -> std.bytes.Bytes {
     if r.err!=0 || r.den<=1 { return rat_format(r) }
     let scale=1i64
@@ -174,10 +154,14 @@ fn calc_number(r: Rational) -> std.bytes.Bytes {
     out
 }
 
-fn calc_key(mut fb: Framebuffer,key: [u8],r: Rect,t: UiTheme,c: Rect) {
+fn calc_key(mut fb: Framebuffer,key: [u8],r: Rect,t: UiTheme,c: Rect) needs { PanelIO } {
     ui_button(mut fb,r,b"",false,t,c)
     let x=(r.x1+r.x2)/2
     let y=(r.y1+r.y2)/2
+    let cmd=std.bytes.Bytes.new()
+    if key[0]==67 { cmd.push_str("key esc") } else if key[0]==60 { cmd.push_str("key backspace") }
+    else { cmd.push_str("key "); cmd.push_bytes(key) }
+    bind_action(key,cmd.view_of(),r)
     let k=key[0]
     if k==42 || k==60 {
         let u=(if k==60 { x+2 } else { x }).to_i64()*256
@@ -212,7 +196,7 @@ fn paint_calc(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs { Pa
         else if error==CALC_ERR_OVERFLOW { b"Number too large"[..] }
         else if error!=CALC_OK { b"Check expression"[..] }
         else if expr.len==0 { b"0"[..] } else { expr }
-    let _=PanelIO.display(value,display.x1,display.y1,display.x2,display.y2)
+    input_field(display,value)
     let size=if aa_text_width(value,21)>c.x2-56 { 14 } else { 21 }
     let left=display.x2-12-aa_text_width(value,size)
     let past=app.last.buf[..app.last.gap_start]
@@ -229,10 +213,6 @@ fn paint_calc(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs { Pa
         let y=i/5
         let button=rect_new(16+x*w/5,80+y*h/4,8+(x+1)*w/5,72+(y+1)*h/4)
         let key=keys[i.to_u64()..i.to_u64()+1]
-        let cmd=std.bytes.Bytes.new()
-        if key[0]==67 { cmd.push_str("key esc") } else if key[0]==60 { cmd.push_str("key backspace") }
-        else { cmd.push_str("key "); cmd.push_bytes(key) }
-        bind_action(key,cmd.view_of(),button)
         calc_key(mut fb,key,button,t,c)
     }
 }

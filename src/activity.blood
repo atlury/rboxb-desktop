@@ -266,12 +266,11 @@ fn paint_monitor(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs {
     let third: [u8]=if tasks { b"Activity"[..] } else if app.paused { b"Resume"[..] } else { b"Pause"[..] }
     let prev: [u8]=if tasks { b"Previous"[..] } else { b"x"[..0] }
     let next: [u8]=if tasks { b"Next"[..] } else { b"x"[..0] }
-    ui_menubar_items(mut fb,rect_new(0,0,c.x2,28),b"Refresh",b"Close",third,prev,next,t,c)
     let x=14i32
-    bind_menu(mut x,b"Refresh",b"refresh")
-    bind_menu(mut x,b"Close",b"close")
-    bind_menu(mut x,third,if tasks { b"switch"[..] } else if app.paused { b"resume"[..] } else { b"pause"[..] })
-    if tasks { bind_menu(mut x,prev,b"key up"); bind_menu(mut x,next,b"key down") }
+    panel_menu(mut fb,mut x,b"Refresh",b"refresh",t,c)
+    panel_menu(mut fb,mut x,b"Close",b"close",t,c)
+    panel_menu(mut fb,mut x,third,if tasks { b"switch"[..] } else if app.paused { b"resume"[..] } else { b"pause"[..] },t,c)
+    if tasks { panel_menu(mut fb,mut x,prev,b"key up",t,c); panel_menu(mut fb,mut x,next,b"key down",t,c) }
     if app.status<0 { aa_draw_text(mut fb,20,52,b"Reading unavailable. Try Refresh.",14,true,t.ink,c); return }
     let status=std.bytes.Bytes.new()
     if tasks { task_table(mut fb,app,t,c,mut status) }

@@ -52,12 +52,17 @@ fn forward(mut t:Transport,packet:[u8],mut s:Seat) needs { Stream,KeyOS,std.os.L
     stream_write(1,b.view_of(),t.end)?
     send_packet(mut t,credit(cmd.len).view_of())?
 }
-fn capture(mut t:Transport,mut s:Seat,mut f:Frame) -> bool needs { Stream,KeyOS,std.os.Libc } fails { std.os.Errno } {
+fn capture(mut t:Transport,mut s:Seat,mut f:Frame,mut mixer:Mixer,mut sound:Track,first:bool) -> bool needs { Stream,KeyOS,std.os.Libc } fails { std.os.Errno } {
     let record=std.bytes.Bytes.new()
+    sound.audio.clear()
     loop {
         if s.closing { stream_write(1,b"return\n",monotonic()?+FRAME_LIMIT)?;return false }
         if !s.dirty {
-            if s.at==s.end && wait_event(t.fd,true,false)? {
+            let event=if s.at!=s.end { LOCAL_EVENT }
+                else if sound.av && !first { live_event(t.fd,mut mixer,mut sound,false)? }
+                else if wait_event(t.fd,true,false)? { NET_EVENT } else { LOCAL_EVENT }
+            if event==AUDIO_EVENT { return true }
+            if event==NET_EVENT {
                 t.end=monotonic()?+FRAME_LIMIT
                 let cmd=receive(mut t)?
                 forward(mut t,cmd.view_of(),mut s)?
@@ -89,6 +94,7 @@ fn capture(mut t:Transport,mut s:Seat,mut f:Frame) -> bool needs { Stream,KeyOS,
             }
         }
         if f.bytes.len()!=0 {
+            if sound.av { let _=live_event(t.fd,mut mixer,mut sound,true)? }
             f.drawing=true;f.w=1280;f.h=800
             return true
         }

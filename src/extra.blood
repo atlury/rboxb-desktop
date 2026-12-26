@@ -41,17 +41,7 @@ fn extra_action(mut app:PanelState,line:[u8]) -> bool needs { PanelIO } {
     true
 }
 
-fn table_row(mut fb:Framebuffer,r:Rect,i:u64,app:PanelState,t:UiTheme,c:Rect) needs { PanelIO } {
-    if app.scroll==i { fb_fill_rect(mut fb,r,c,c_mix(t.surface,t.accent,22)) }
-    let cmd=std.bytes.Bytes.new()
-    cmd.push_str("row "); cmd.push_u64(i)
-    let check=app.id==PANEL_UPDATES
-    let state=if app.scroll==i { CTRL_SELECTED } else { 0u32 }
-    if check && app.data[i]==0 { state+=CTRL_CHECKED }
-    bind_control(cmd.view_of(),cmd.view_of(),r,if check { CTRL_CHECK } else { CTRL_ROW },state)
-}
-
-fn query_box(mut fb:Framebuffer,r:Rect,app:PanelState,hint:[u8],t:UiTheme,c:Rect) {
+fn query_box(mut fb:Framebuffer,r:Rect,app:PanelState,hint:[u8],t:UiTheme,c:Rect) needs { PanelIO } {
     field_search(mut fb,r,if app.input.gap_start==0 { hint } else { app.input.buf[..app.input.gap_start] },t,c)
 }
 
@@ -190,7 +180,7 @@ fn paint_volumes(mut fb:Framebuffer,app:PanelState,t:UiTheme,c:Rect) needs { Pan
         if y+20>=end { break }
         let k=j*12
         let row=rect_new(l+1,y,r-1,y+20)
-        table_row(mut fb,row,j,app,t,c)
+        table_row(mut fb,row,j,app.scroll==j,.None,t,c)
         kit_icon(mut fb,l+8,y+2,7,16,row)
         caption(mut fb,l+30,y+3,volume_text(app,j,32),i==j,t,rect_new(l+30,y,l+122,y+20))
         if !disk && wide { caption(mut fb,l+132,y+3,volume_text(app,j,48),false,t,row) }
@@ -288,7 +278,7 @@ fn paint_todo(mut fb:Framebuffer,app:PanelState,t:UiTheme,c:Rect) needs { PanelI
     for i:u64 in 0..4 {
         let y=if i==0 { 139 } else { 176+i.to_i32()*30 }
         let row=rect_new(l+1,y,r-1,y+30)
-        table_row(mut fb,row,i,app,t,c)
+        table_row(mut fb,row,i,app.scroll==i,.None,t,c)
         let color=task_color(i)
         aa_stroke_rrect(mut fb,rect_new(l+17,y+6,l+35,y+24),9,color,c)
         caption(mut fb,l+44,y+8,example_task(i),false,t,c)
@@ -351,15 +341,7 @@ fn paint_updates(mut fb:Framebuffer,app:PanelState,t:UiTheme,c:Rect) needs { Pan
     for i:u64 in first..10 {
         let name=if i==0 { b"rboxb-desktop"[..] } else { panel_name(i.to_u8()) }
         if search_rank(name,app.input.buf[..app.input.gap_start])==2 || y+20>end { continue }
-        table_row(mut fb,rect_new(l+1,y,r-1,y+20),i,app,t,c)
-        let box=rect_new(l+8,y+3,l+22,y+17)
-        if app.data[i]==0 {
-            aa_fill_rrect(mut fb,box,2,c_hex(0x2765c5),c)
-            let x=(l+11).to_i64()*256
-            let mid=(y+10).to_i64()*256
-            aa_fb_line_q8(mut fb,x,mid,x+640,mid+640,208,c_hex(0xffffff),c)
-            aa_fb_line_q8(mut fb,x+640,mid+640,x+2048,mid-768,208,c_hex(0xffffff),c)
-        } else { aa_stroke_rrect(mut fb,box,2,t.border,c) }
+        table_row(mut fb,rect_new(l+1,y,r-1,y+20),i,app.scroll==i,.Some(app.data[i]==0),t,c)
         caption(mut fb,l+34,y+3,name,false,t,c)
         caption(mut fb,l+167,y+3,b"0.1",false,t,c)
         caption(mut fb,l+272,y+3,b"0.2",false,t,c)
