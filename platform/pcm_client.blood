@@ -1,0 +1,70 @@
+namespace rb
+// Private ARM64 audio worker on 4. Only bounded PCM writes and clock management.
+@repr(C)
+struct Handle { active:bool=false }
+const ASYNC_SEND:i32=16448 // MSG_NOSIGNAL | MSG_DONTWAIT
+const EXACT_PACKET:i32=96 // MSG_TRUNC | MSG_DONTWAIT
+@repr(C)
+struct AudioWait { fd:i32=4,events:i16=1,revents:i16=0 }
+@repr(C)
+struct AudioWord { value:i32=0 }
+extern service Pcm {
+    fn option(fd:i32,level:i32,opt:i32,mut value:AudioWord,mut size:AudioWord)->i32 = "getsockopt"
+    fn send(fd:i32,data:[u8],flags:i32)->i64 fails { std.os.Errno } = "send"
+    fn wait(mut p:AudioWait,n:u64,ms:i32)->i32 fails { std.os.Errno } = "poll"
+    fn receive(fd:i32,mut data:[u8],flags:i32)->i64 fails { std.os.Errno } = "recv"
+    fn finish(fd:i32,how:i32)->i32 = "shutdown"
+}
+fn audio_request(data:[u8],max:u64)->u64 needs { Device,Pcm } fails { std.os.Errno } {
+    let start=now()
+    if start==0 { fail bad() }
+    let end=start+500000000
+    loop {
+        let n=try { Pcm.send(4,data,ASYNC_SEND)? } catch {
+            std.os.Errno { code }=>{ if code==std.os.EINTR && now()<end { continue };fail bad() },
+        }
+        if n!=data.len.to_i64() { fail bad() }
+        break
+    }
+    let reply=[0u8;4]
+    loop {
+        let at=now()
+        if at<start || at>=end { fail bad() }
+        let f=AudioWait {}
+        let n=try { Pcm.wait(mut f,1,std.os.remaining_ms(end,at))? } catch {
+            std.os.Errno { code }=>{ if code==std.os.EINTR { continue };fail bad() },
+        }
+        if n!=1 || now()>=end { fail bad() }
+        let size=try { Pcm.receive(4,mut reply,EXACT_PACKET)? } catch {
+            std.os.Errno { code }=>{ if code==std.os.EINTR || code==std.os.EAGAIN { continue };fail bad() },
+        }
+        if size!=4 { fail bad() }
+        let frames=std.bytes.load_u32_le(reply,0).to_u64()
+        if frames>max { fail bad() }
+        return frames
+    }
+}
+fn open_audio(mut out:Sink) needs { Pcm } fails { std.os.Errno } {
+    let kind=AudioWord {};let size=AudioWord { value:4 }
+    if Pcm.option(4,1,3,mut kind,mut size)!=0 || size.value!=4 || kind.value!=5 { fail bad() }
+    out.audio.active=true
+}
+fn schedule(mut out:Sink,pcm:[u8]) needs { Device,Pcm } fails { std.os.Errno } {
+    if !out.audio.active || pcm.len<960 || pcm.len>19200 || pcm.len%4!=0 { fail bad() }
+    let _=audio_request(pcm,0)?
+}
+fn play(out:Sink) needs { Device,Pcm } fails { std.os.Errno } {
+    if !out.audio.active { fail bad() }
+    let _=audio_request(b"\x01",0)?
+}
+fn elapsed(out:Sink,sent:u64)->u64 needs { Device,Pcm } fails { std.os.Errno } {
+    if !out.audio.active { fail bad() }
+    audio_request(b"\x02",sent)?
+}
+fn stop(out:Sink) needs { Device,Pcm } fails { std.os.Errno } {
+    if !out.audio.active { fail bad() }
+    let _=audio_request(b"\x03",0)?
+}
+fn finish_audio(out:Sink) needs { Pcm } {
+    if out.audio.active { let _=Pcm.finish(4,2) }
+}

@@ -2,6 +2,11 @@ namespace rb
 
 // Apple silicon only. The system ABI passes NSRect and NSSize in d0..d3.
 // All selector names are fixed, NUL-terminated literals. No network or keys.
+extern service Pcm {
+    fn format(o:u64,s:u64,hz:f64,channels:u32)->u64 = "objc_msgSend"
+    fn latency(o:u64,s:u64)->f64 = "objc_msgSend"
+    fn read(o:u64,s:u64,mut dst:[u8])->() = "objc_msgSend"
+}
 extern service Device {
     fn cls(@ptr name:[u8])->u64 = "objc_getClass"
     fn sel(@ptr name:[u8])->u64 = "sel_registerName"
@@ -13,10 +18,7 @@ extern service Device {
     fn string(o:u64,s:u64,@ptr text:[u8])->u64 = "objc_msgSend"
     fn rect(o:u64,s:u64,x:f64,y:f64,w:f64,h:f64,style:u64,backing:u64,later:u64)->u64 = "objc_msgSend"
     fn image(o:u64,s:u64,cg:u64,w:f64,h:f64)->u64 = "objc_msgSend"
-    fn format(o:u64,s:u64,hz:f64,channels:u32)->u64 = "objc_msgSend"
     fn date(o:u64,s:u64,seconds:f64)->u64 = "objc_msgSend"
-    fn latency(o:u64,s:u64)->f64 = "objc_msgSend"
-    fn read(o:u64,s:u64,mut dst:[u8])->() = "objc_msgSend"
     fn copy(to:u64,src:[u8])->u64 = "memcpy"
     fn data(allocator:u64,src:[u8])->u64 = "CFDataCreate"
     fn provider(data:u64)->u64 = "CGDataProviderCreateWithCFData"
@@ -57,20 +59,20 @@ fn finish(p:Player) needs { Device } {
     for obj in [p.out.node,p.out.engine,p.out.format] { send(obj,b"release\0") }
     for obj in p.images { send(obj,b"release\0") }
 }
-fn open_audio(mut p:Sink) needs { Device } fails { std.os.Errno } {
+fn open_audio(mut p:Sink) needs { Pcm,Device } fails { std.os.Errno } {
     p.engine=checked(get(Device.cls(b"AVAudioEngine\0"),b"new\0"))?
     p.node=checked(get(Device.cls(b"AVAudioPlayerNode\0"),b"new\0"))?
-    p.format=checked(Device.format(alloc(b"AVAudioFormat\0"),Device.sel(b"initStandardFormatWithSampleRate:channels:\0"),48000.0,2))?
+    p.format=checked(Pcm.format(alloc(b"AVAudioFormat\0"),Device.sel(b"initStandardFormatWithSampleRate:channels:\0"),48000.0,2))?
     set(p.engine,b"attachNode:\0",p.node)
     let mixer=checked(get(p.engine,b"mainMixerNode\0"))?
     let _=Device.three(p.engine,Device.sel(b"connect:to:format:\0"),p.node,mixer,p.format)
     send(p.engine,b"prepare\0")
     if Device.one(p.engine,Device.sel(b"startAndReturnError:\0"),0)&1==0 { fail bad() }
-    let delay=Device.latency(p.node,Device.sel(b"outputPresentationLatency\0"))
+    let delay=Pcm.latency(p.node,Device.sel(b"outputPresentationLatency\0"))
     if !(delay>=0.0 && delay<=2.0) { fail bad() }
     p.latency=(delay*48000.0).to_u64()
 }
-fn schedule(mut p:Sink,pcm:[u8]) needs { Device } fails { std.os.Errno } {
+fn schedule(mut p:Sink,pcm:[u8]) needs { Pcm,Device } fails { std.os.Errno } {
     if get(p.engine,b"isRunning\0")&1==0 && Device.one(p.engine,Device.sel(b"startAndReturnError:\0"),0)&1==0 { fail bad() }
     let frames=pcm.len/4
     let buf=checked(Device.two(alloc(b"AVAudioPCMBuffer\0"),Device.sel(b"initWithPCMFormat:frameCapacity:\0"),p.format,frames))?
@@ -81,7 +83,7 @@ fn schedule(mut p:Sink,pcm:[u8]) needs { Device } fails { std.os.Errno } {
     let ptr=checked(get(buf,b"floatChannelData\0"))?
     let table=checked(Device.two(Device.cls(b"NSData\0"),Device.sel(b"dataWithBytes:length:\0"),ptr,16))?
     let planes:[u8;16]=[0u8;16]
-    Device.read(table,Device.sel(b"getBytes:length:\0"),mut planes)
+    Pcm.read(table,Device.sel(b"getBytes:length:\0"),mut planes)
     let row=std.bytes.Bytes.new()
     row.reserve(pcm.len)
     for c:u64 in 0..2 {
@@ -103,7 +105,7 @@ fn ready(mut out:Sink)->bool needs { Device } fails { std.os.Errno } {
     true
 }
 fn play(out:Sink) needs { Device } fails { std.os.Errno } { send(out.node,b"play\0") }
-fn stop(out:Sink) needs { Device } { send(out.node,b"stop\0");send(out.engine,b"pause\0") }
+fn stop(out:Sink) needs { Device } fails { std.os.Errno } { send(out.node,b"stop\0");send(out.engine,b"pause\0") }
 fn elapsed(out:Sink,sent:u64)->u64 needs { Device } fails { std.os.Errno } {
     let stamp=get(out.node,b"lastRenderTime\0")
     if stamp==0 { return 0 }
@@ -128,7 +130,7 @@ fn events(app:u64,mode:u64) needs { Device } {
     }
     send(app,b"updateWindows\0")
 }
-fn present(av:bool,live:bool,hold:bool,report:bool) needs { Device,std.os.Libc } fails { std.os.Errno } {
+fn present(av:bool,live:bool,hold:bool,report:bool) needs { Pcm,Device,std.os.Libc } fails { std.os.Errno } {
     let pool=checked(get(Device.cls(b"NSAutoreleasePool\0"),b"new\0"))?
     defer send(pool,b"drain\0")
     let app=checked(get(Device.cls(b"NSApplication\0"),b"sharedApplication\0"))?

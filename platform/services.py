@@ -1,27 +1,24 @@
-"""Build the optional, per-window OS adapter separately from the renderer."""
+"""Cross-build the optional worker from the separate pinned OS project."""
 from pathlib import Path
-import shutil, sys, tempfile
+import runpy, sys
 from arm64 import program
-import build
+from rboxb import CLI, sources
 
-def package(p,name):
-    shutil.copyfile(Path(__file__).with_suffix(".blood"),p/"main.blood")
-    (p/"package.blood").write_text('Package { name:"actions",entry:"actions.main",caps:[.Env,.Fs,.Stdio,.Process],ffi:Ffi { symbols:["recv","send","geteuid","fcntl"] } }\n')
-    print(build.blood(p,"test").strip())
+SERVICES=CLI.with_name("rboxb-services")
+REVISION="a9004fd9dd77b85e8e7ca7c5f9a369d781e18ef9"
+
+def service_sources(*paths):
+    return sources(*paths,repository=SERVICES,revision=REVISION)
 
 if __name__=="__main__":
+    if len(sys.argv)!=3 or sys.argv[2] not in ("--linux","--pi"):
+        raise SystemExit("usage: services.py OUT --pi|--linux")
     out=Path(sys.argv[1]).resolve()
     out.mkdir(parents=True,exist_ok=True)
-    if sys.argv[2:]==["--pi"]:
-        program("rbd-services",out,package,help_only=True)
-    elif sys.argv[2:]==["--linux"]:
-        with tempfile.TemporaryDirectory() as tmp:
-            p=Path(tmp)
-            package(p,"rbd-services")
-            build.blood(p,"build","--target","x86_64-unknown-linux-gnu","--release","--opt","z","-o","rbd-services")
-            with tempfile.NamedTemporaryFile(dir=out,delete=False) as f:
-                f.write((p/"rbd-services").read_bytes())
-            Path(f.name).chmod(0o755)
-            Path(f.name).replace(out/"rbd-services")
-    else:
-        raise SystemExit("usage: services.py OUT --pi|--linux")
+    with service_sources("build.py","src") as root:
+        builder=runpy.run_path(str(root/"build.py"))
+        if sys.argv[2]=="--pi":
+            for name in ("rbd-services","rbd-seat","rbd-audio"):
+                program(name,out,lambda p,n:builder["package"](p,n,True),help_only=True)
+        else:
+            for name in ("rbd-services","rbd-seat"):builder["linux"](out,name)

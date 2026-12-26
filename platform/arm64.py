@@ -92,8 +92,9 @@ def program(name, output, prepare=None, shim=None, *, help_only=False, compiler=
         import build
         compiler=build.blood
         if prepare is None: prepare=build.package
-    audio=name=="rbd-present"
-    expect=int(audio or name=="rbd-view")
+    audio=name in ("rbd-present","rbd-audio")
+    presenter=name in ("rbd-present","rbd-present-ipc")
+    expect=int(presenter or name=="rbd-view")
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile() as buf:
         pkg = Path(tmp)
         prepare(pkg, name)
@@ -104,9 +105,11 @@ def program(name, output, prepare=None, shim=None, *, help_only=False, compiler=
                 tar.add(obj,obj.name)
             if shim:
                 tar.add(shim,"bridge.c")
-                if audio:
+                if presenter:
                     tar.add(shim.with_suffix(".h"),"rbd_client.h")
         flags="libs=-lasound\n" if audio else "libs=\n"
+        if name in ("tar","zip","unzip"):
+            flags+="libs=-Wl,--wrap=openat,--wrap=open\n"
         flags+=f"expected={expect}\nargs="+("--help" if help_only else "")+"\n"
         data=link_app(buf,flags+LINK,audio=audio)
         with tempfile.NamedTemporaryFile(dir=output, delete=False) as f:

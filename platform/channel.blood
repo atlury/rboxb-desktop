@@ -20,43 +20,8 @@ extern service KeyOS {
 fn invalid() -> std.os.Errno { std.os.Errno { code:std.os.EINVAL } }
 fn equal(a:[u8],b:[u8]) -> bool { std.bytes.eq(a,b) }
 fn starts(a:[u8],b:[u8]) -> bool { a.len>=b.len && equal(a[..b.len],b) }
-fn key_header() -> [u8;20] { b"\x00\x00\x00\x0cssh-mldsa-65\x00\x00\x07\xa0" }
-fn monotonic() -> u64 needs { Stream } fails { std.os.Errno } {
-    let ts=std.os.Timespec { sec:0,nsec:0 }
-    let _=Stream.time(std.os.CLOCK_MONOTONIC,mut ts)?
-    if ts.sec<0 || ts.sec>8589934591 || ts.nsec<0 || ts.nsec>=1000000000 { fail invalid() }
-    ts.sec.to_u64()*1000000000+ts.nsec.to_u64()
-}
-fn ready_until(fd:i32,events:i16,end:u64) needs { Stream,std.os.Libc } fails { std.os.Errno } {
-    while end!=0 {
-        let now=monotonic()?
-        if now>=end { fail std.os.Errno { code:std.os.ETIMEDOUT } }
-        let f=std.os.poll_batch(fd,events)
-        let n=try { std.os.Libc.poll(mut f,std.ffi.CNfds.from_u64(1),std.os.remaining_ms(end,now))? } catch {
-            std.os.Errno { code }=>{ if code==std.os.EINTR || (end!=0 && code==std.os.EAGAIN) { continue }; fail std.os.Errno { code } },
-        }
-        if n>0 { return }
-    }
-}
-fn stream_read(fd:i32,mut data:[u8],end:u64) -> u64 needs { Stream,std.os.Libc } fails { std.os.Errno } {
-    loop {
-        ready_until(fd,std.os.POLLIN,end)?
-        let n=try { std.os.Libc.read(fd,mut data)? } catch {
-            std.os.Errno { code }=>{ if code==std.os.EINTR || (end!=0 && code==std.os.EAGAIN) { continue }; fail std.os.Errno { code } },
-        }
-        return n.to_u64()
-    }
-}
-fn stream_write(fd:i32,data:[u8],end:u64) needs { Stream,std.os.Libc } fails { std.os.Errno } {
-    let i=0u64
-    while i<data.len {
-        ready_until(fd,std.os.POLLOUT,end)?
-        let n=try { std.os.Libc.write(fd,data[i..])? } catch {
-            std.os.Errno { code }=>{ if code==std.os.EINTR || (end!=0 && code==std.os.EAGAIN) { continue }; fail std.os.Errno { code } },
-        }
-        if n<=0 { fail invalid() }
-        i+=n.to_u64()
-    }
+fn write_chunk(fd:i32,data:[u8]) -> i64 needs { std.os.Libc } fails { std.os.Errno } {
+    std.os.Libc.write(fd,data)?
 }
 
 fn serve(mut t:Transport,pin:[u8;1952],seed:[u8;32]) needs { KeyOS,Stream,std.os.Libc } fails { std.os.Errno } {

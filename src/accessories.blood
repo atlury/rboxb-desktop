@@ -127,7 +127,10 @@ fn paint_accessory(mut fb: Framebuffer,mut app: PanelState,t: UiTheme,c: Rect,mu
         else if app.id==PANEL_MEDIA && !fb.recording { b"Play"[..] } else if app.id==PANEL_AGENTS { b"Switch"[..] } else { b"x"[..0] }
     panel_menu(mut fb,mut x,b"Reset",b"refresh",t,c)
     panel_menu(mut fb,mut x,b"Close",b"close",t,c)
-    if app.id==PANEL_EXPANDER { panel_menu(mut fb,mut x,action,b"expand",t,c) }
+    if app.id==PANEL_EXPANDER {
+        panel_menu(mut fb,mut x,action,b"expand",t,c)
+        panel_menu(mut fb,mut x,b"Archives",b"manage",t,c)
+    }
     if app.id==PANEL_VIEWER { panel_menu(mut fb,mut x,action,b"zoom",t,c) }
     if app.id==PANEL_MEDIA && !fb.recording {
         panel_menu(mut fb,mut x,action,b"play",t,c)

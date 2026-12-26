@@ -11,10 +11,12 @@
 #include <string.h>
 #include <sys/inotify.h>
 #include <sys/prctl.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
-enum { LINE=96, DEVICES=16 };
+enum { LINE=96, DEVICES=SEAT_DEVICES };
 struct device {
     int shift,alt,ctrl,skip,dx,dy,wheel,primary;
     unsigned generation;
@@ -170,11 +172,42 @@ static int translate(struct device *d,struct input_event e) {
     return 0;
 }
 
+// Snapshot the granted slots before opening any session descriptors. A missing
+// input is allowed. Never reopen a device by path on a delegated seat.
+static int inherited;
+static unsigned granted;
+int seat_inherit(void) {
+    unsigned mask=0;
+    for (int i=-1;i<DEVICES;i++) {
+        int fd=SEAT_INPUT+i;
+        struct stat st;
+        if (fstat(fd,&st)) {
+            if (i>=0 && errno==EBADF) continue;
+            return -1;
+        }
+        int flags=fcntl(fd,F_GETFL);
+        if (!S_ISCHR(st.st_mode) || st.st_rdev!=(i<0?makedev(226,0):makedev(13,64+i)) ||
+            flags<0 || (flags&O_ACCMODE)!=(i<0?O_RDWR:O_RDONLY) ||
+            (i>=0 && !(flags&O_NONBLOCK)) || fcntl(fd,F_SETFD,FD_CLOEXEC)) return -1;
+        if (i>=0) mask|=1u<<i;
+    }
+    granted=mask;
+    inherited=1;
+    return 0;
+}
+
 static void devices(struct pollfd *f) {
     for (int i=0;i<DEVICES;i++) if (f[i].fd<0) {
         char path[40];
-        snprintf(path,sizeof path,"/dev/input/event%d",i);
-        int fd=open(path,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
+        int fd;
+        if (inherited) {
+            if (!(granted&(1u<<i))) continue;
+            granted&=~(1u<<i);
+            fd=SEAT_INPUT+i;
+        } else {
+            snprintf(path,sizeof path,"/dev/input/event%d",i);
+            fd=open(path,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
+        }
         if (fd<0) continue;
         unsigned long types=0;
         if (ioctl(fd,EVIOCGBIT(0,sizeof types),&types)<0 || !(types&(1UL<<EV_KEY))) {
@@ -196,7 +229,7 @@ void *rbd_read_input(void *unused) {
     struct pollfd f[DEVICES+2]={{0,POLLIN,0},{-1,POLLIN,0}};
     for (int i=2;i<DEVICES+2;i++) f[i].fd=-1;
     if (seat.keyboard) {
-        f[1].fd=inotify_init1(IN_NONBLOCK|IN_CLOEXEC);
+        if (!inherited) f[1].fd=inotify_init1(IN_NONBLOCK|IN_CLOEXEC);
         if (f[1].fd>=0 && inotify_add_watch(f[1].fd,"/dev/input",IN_CREATE|IN_ATTRIB|IN_MOVED_TO)<0) {
             close(f[1].fd); f[1].fd=-1;
         }

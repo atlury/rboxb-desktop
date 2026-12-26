@@ -5,7 +5,8 @@ from arm64 import program, builder
 from rboxb import sources
 
 TERMINAL=("uname","id","whoami","date","uptime")
-TOOLS=TERMINAL+("ps","lsblk","findmnt","free","vmstat","iostat","lsusb","ip","ss","rfkill","ntpdig","ssh","ssh-keygen","gpgv","zpk")
+ARCHIVES=("tar","zip","unzip")
+TOOLS=TERMINAL+ARCHIVES+("rb-seal",)+("ps","lsblk","findmnt","free","vmstat","iostat","lsusb","ip","ss","rfkill","ntpdig","ssh","ssh-keygen","gpgv","zpk")
 
 def probe(*args,data):
     cmd="""set -eu
@@ -26,7 +27,7 @@ def prepare(folder,name):
             sys.path.pop(0)
     else:
         v.prepare(folder,name)
-    if name not in TERMINAL:
+    if name not in TERMINAL+ARCHIVES:
         target_flags=Path(os.environ["RBOX_ABI"]).read_text().splitlines()
         flags=[line.replace("const O_","const ") for line in target_flags if line.startswith(("const O_DIRECTORY:","const O_NOFOLLOW:"))]
         if len(flags)!=2: raise ValueError("Missing ARM64 open flags")
@@ -56,8 +57,18 @@ def build_tools(out,tools):
         abi=Path(temp)/"target-abi"
         abi.write_text(target.constants(probe))
         previous=os.environ.get("RBOX_ABI")
-        # Reuse the account shims only. No x86-64 file wrappers.
+        # Pull the private path wrappers and account shims from the same CLI revision.
         src=(ROOT/"linux/abi.c").read_text()
+        if set(tools).intersection(ARCHIVES):
+            target.dependencies(Path(temp),v.REV)
+        if "rb-seal" in tools:
+            from linux.seal_check import register
+            register()
+        archive=Path(temp)/"archive.c"
+        archive.write_text(src[src.index("#define _GNU_SOURCE"):src.index("_Static_assert")]+
+            src[src.index("static int error("):src.index("/* Preserve byte lengths")]+
+            src[src.index("/* Private flags"):src.index("int __wrap_fchmod")]+
+            src[src.index("int __real_open("):src.index("#include <sys/xattr.h>")])
         bridge=Path(temp)/"bridge.c"
         bridge.write_text(src[src.index("#define _GNU_SOURCE"):src.index("_Static_assert")]+
             src[src.index("_Static_assert(sizeof(struct passwd)"):src.index("_Static_assert(sizeof(struct utmp)")]+
@@ -77,7 +88,7 @@ _Static_assert(sizeof(struct utmp)==400 && offsetof(struct utmp,ut_type)==0 &&
         try:
             os.environ["RBOX_ABI"]=str(abi)
             for name in tools:
-                program(name,out,prepare,bridge if name in TERMINAL else None,help_only=name not in TERMINAL,compiler=v.build.blood)
+                program(name,out,prepare,bridge if name in TERMINAL else archive if name in ARCHIVES else None,help_only=name not in TERMINAL,compiler=v.build.blood)
         finally:
             if previous is None:
                 os.environ.pop("RBOX_ABI",None)

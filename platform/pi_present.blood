@@ -1,6 +1,6 @@
 namespace rb
 
-// ARM64 Linux. Reuse the private desktop client ABI and ALSA device.
+// ARM64 Linux. Reuse the private desktop client ABI and selected audio backend.
 // The receiver can only commit a 640x480 back buffer, never a DRM plane.
 const WIDTH:u64=640
 const HEIGHT:u64=480
@@ -13,10 +13,6 @@ struct Label {
     left:i16=0,top:i16=0,right:i16=640,bottom:i16=480,
     name:[u8;32]=[0u8;32]
 }
-@repr(C)
-struct Handle { ptr:u64=0 }
-@repr(C)
-struct Delay { value:i64=0 }
 extern service Device {
     fn attach(mut w:Window,fd:i32,width:u32,height:u32)->i32 = "rbd_accept"
     fn back(mut w:Window)->u64 = "rbd_win_back_pixels"
@@ -26,15 +22,6 @@ extern service Device {
     fn destroy(mut w:Window)->() = "rbd_win_destroy"
     fn copy(to:u64,data:[u8])->u64 = "memcpy"
     fn time(clock:i32,mut ts:std.os.Timespec)->i32 = "clock_gettime"
-    fn open(mut handle:Handle,@ptr name:[u8],playback:i32,flags:i32)->i32 = "snd_pcm_open"
-    fn setup(pcm:u64,format:i32,access:i32,channels:u32,rate:u32,soft:i32,us:u32)->i32 = "snd_pcm_set_params"
-    fn wait(pcm:u64,ms:i32)->i32 = "snd_pcm_wait"
-    fn write(pcm:u64,@ptr data:[u8],frames:u64)->i64 = "snd_pcm_writei"
-    fn delay(pcm:u64,mut d:Delay)->i32 = "snd_pcm_delay"
-    fn prepare(pcm:u64)->i32 = "snd_pcm_prepare"
-    fn start(pcm:u64)->i32 = "snd_pcm_start"
-    fn drop(pcm:u64)->i32 = "snd_pcm_drop"
-    fn close(pcm:u64)->i32 = "snd_pcm_close"
 }
 struct Sink { release_by:u64=0,win:Window=Window {},audio:Handle=Handle {},pixels:std.bytes.Bytes }
 fn now()->u64 needs { Device } {
@@ -91,47 +78,8 @@ fn ready(mut out:Sink)->bool needs { Device } fails { std.os.Errno } {
     true
 }
 
-fn open_audio(mut out:Sink) needs { Device } fails { std.os.Errno } {
-    let handle=Handle {}
-    if Device.open(mut handle,b"hdmi:CARD=vc4hdmi,DEV=0\0",0,1)<0 { fail bad() }
-    out.audio=handle
-    let s16le=2i32;let interleaved=3i32
-    if Device.setup(out.audio.ptr,s16le,interleaved,2,RATE.to_u32(),0,350000)<0 { fail bad() }
-}
-fn schedule(mut out:Sink,pcm:[u8]) needs { Device } fails { std.os.Errno } {
-    let at=0u64
-    let end=now()+250000000
-    while at<pcm.len {
-        let n=Device.write(out.audio.ptr,pcm[at..],(pcm.len-at)/4)
-        if n== -std.os.EINTR.to_i64() && now()<end { continue }
-        if n== -std.os.EAGAIN.to_i64() && now()<end {
-            let rc=Device.wait(out.audio.ptr,10)
-            if rc>=0 || rc== -std.os.EINTR { continue }
-        }
-        if n<=0 || n.to_u64()>(pcm.len-at)/4 { fail bad() }
-        at+=n.to_u64()*4
-    }
-}
-fn play(out:Sink) needs { Device } fails { std.os.Errno } {
-    if Device.start(out.audio.ptr)<0 { fail bad() }
-}
-fn stop(out:Sink) needs { Device } {
-    let _=Device.drop(out.audio.ptr)
-    let _=Device.prepare(out.audio.ptr)
-}
-fn elapsed(out:Sink,sent:u64)->u64 needs { Device } fails { std.os.Errno } {
-    let delay=Delay {}
-    let r=Device.delay(out.audio.ptr,mut delay)
-    // ALSA reports EPIPE once an unpadded stream runs out. This is
-    // the end of the device timeline, not proof of audible delivery.
-    if r== -std.os.EPIPE { return sent }
-    if r<0 { fail bad() }
-    if delay.value<=0 { return sent }
-    if delay.value.to_u64()>=sent { return 0 }
-    sent-delay.value.to_u64()
-}
-fn finish(mut p:Player) needs { Device } {
-    if p.out.audio.ptr!=0 { let _=Device.close(p.out.audio.ptr) }
+fn finish(mut p:Player) needs { Pcm,Device } {
+    finish_audio(p.out)
     Device.destroy(mut p.out.win)
 }
 fn wait_pair(input:bool,ms:i32)->i32 needs { std.os.Libc } fails { std.os.Errno } {
@@ -144,7 +92,7 @@ fn wait_pair(input:bool,ms:i32)->i32 needs { std.os.Libc } fails { std.os.Errno 
     if poll.items[0].revents!=0 { return 3 }
     1
 }
-fn present(av:bool,live:bool,hold:bool,report:bool) needs { Device,std.os.Libc } fails { std.os.Errno } {
+fn present(av:bool,live:bool,hold:bool,report:bool) needs { Pcm,Device,std.os.Libc } fails { std.os.Errno } {
     let p=Player { live,out:Sink { pixels:std.bytes.Bytes.new() } }
     if wait_pair(false,15000)?!=3 || Device.attach(mut p.out.win,3,WIDTH.to_u32(),HEIGHT.to_u32())!=0 { fail bad() }
     defer finish(mut p)

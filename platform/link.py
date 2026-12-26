@@ -12,11 +12,11 @@ def prepare(pkg,name):
         build.package(pkg,"rbd-view")
         (pkg/"view_main.blood").unlink()
         (pkg/"stream_test.blood").write_bytes((build.ROOT/"tests/stream_test.blood").read_bytes())
-    include(pkg,"SSH_PEER")
+    include(pkg,"DESKTOP_CHANNEL")
     files=["channel","stream","seat","scanlines","edge","media","mixer"] if streaming else ["channel","link"]
     for mod in files:
         (pkg/(mod+".blood")).write_bytes((build.ROOT/"platform"/(mod+".blood")).read_bytes())
-    extra=',"setrlimit"' if streaming else ""
+    extra=',"setrlimit","close"' if streaming else ""
     (pkg/"package.blood").write_text('Package { name: "rb", entry: "rb.main", caps: [.Env,.Stdio], ffi: Ffi { symbols: ["getentropy","poll","clock_gettime"'+extra+'] } }\n')
 
 if __name__=="__main__":

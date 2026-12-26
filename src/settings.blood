@@ -4,7 +4,7 @@ namespace rbd
 // validates arguments and starts tools. Each page belongs to one window.
 @derive(Copy)
 struct PanelJob {
-    available:bool=false, busy:bool=false, confirm:bool=false, index:u64=0,
+    available:bool=false, files:bool=false, busy:bool=false, confirm:bool=false, index:u64=0,
 }
 const NETWORK:u32=1
 const RADIOS:u32=2
@@ -12,19 +12,22 @@ const PORTS:u32=3
 const PAPER:u32=4
 const VOLUMES:u32=5
 const PACKAGES:u32=6
-const FIRST:[u64;7]=[0,0,6,11,14,19,24]
-const OPS:[str;28]=["wifi","profiles","current","activate","dhcp","static",
+const ARCHIVES:u32=7
+const FIRST:[u64;9]=[0,0,6,11,14,19,24,28,32]
+const OPS:[str;35]=["wifi","profiles","current","activate","dhcp","static",
     "radios","discover","pair","connect","disconnect","usb","allow","block",
     "printers","queue","scanners","print","scan","volumes","mount","unmount","format","repair",
-    "review","restore","audit","apply"]
-const LABELS:[str;28]=["Nearby","Profiles","Status","Connect","DHCP","Static IP",
+    "review","restore","audit","apply",
+    "packtar","packzip","untar","unzip","sample","seal","unseal"]
+const LABELS:[str;35]=["Nearby","Profiles","Status","Connect","DHCP","Static IP",
     "Devices","Discover","Pair","Connect","Disconnect","List","Allow","Block",
     "Printers","Queue","Scanners","Print PDF","Scan","Devices","Mount","Unmount","New ext4","Repair copy",
-    "Check","Review rollback","Audit","Update"]
+    "Check","Review rollback","Audit","Update",
+    "Pack tar","Pack ZIP","Open tar","Open ZIP","Local time","Seal file","Open file"]
 fn mutating(i:u64) -> bool {
-    (i>=3 && i<=5) || (i>=8 && i<=10) || i==12 || i==13 || i==17 || i==18 || (i>=20 && i<=23) || i==27
+    (i>=3 && i<=5) || (i>=8 && i<=10) || i==12 || i==13 || i==17 || i==18 || (i>=20 && i<=23) || (i>=27 && i<32)
 }
-fn target_arg(i:u64) -> bool { mutating(i) && i!=18 && i!=22 && i!=23 && i!=27 }
+fn target_arg(i:u64) -> bool { mutating(i) && i!=18 && i!=22 && i!=23 && i<27 }
 fn settings_note(mut app:PanelState,text:[u8]) {
     app.last=GapBuffer {}
     let _=gb_insert_bytes(mut app.last,text)
@@ -33,8 +36,10 @@ fn settings_note(mut app:PanelState,text:[u8]) {
 fn settings_open(mut app:PanelState,page:u32) needs { PanelIO } {
     app.page=page;app.input=GapBuffer {};app.job=PanelJob {}
     app.job.available=PanelIO.operation(b"?",mut app.last.buf)==0
+    app.job.files=page==ARCHIVES && app.job.available && PanelIO.operation(b"+",mut app.last.buf)==0
     if !app.job.available { settings_note(mut app,b"Service unavailable in this session.") }
     else if page==PACKAGES { settings_note(mut app,b"Check the signed repository for changes to your private app tree.") }
+    else if page==ARCHIVES { settings_note(mut app,b"Pack Source into Outbox.tar or Outbox.zip.\nExtract Inbox.tar or Inbox.zip to FromTar or FromZip.\nExisting outputs are kept.") }
     else if page==VOLUMES { settings_note(mut app,b"New ext4 creates a 32 MiB Volume.img.\nRepair writes a separate Repaired.img.") }
     else { settings_note(mut app,b"Choose a query or enter a target.") }
 }
@@ -82,11 +87,12 @@ fn settings_action(mut app:PanelState,line:[u8]) -> bool needs { PanelIO } {
         else { return false }
         return true
     }
-    if app.id==PANEL_PREFS || app.id==PANEL_DRIVE {
+    if app.id==PANEL_PREFS || app.id==PANEL_DRIVE || app.id==PANEL_EXPANDER {
         if std.bytes.eq(line,b"back") {
             let _=PanelIO.operation(b"-",mut app.last.buf)
             app.page=0;app.scroll=0
             if app.id==PANEL_DRIVE { extra_start(mut app) }
+            if app.id==PANEL_EXPANDER { accessory_start(mut app) }
             return true
         }
         if app.id==PANEL_PREFS && line.len==5 && std.bytes.eq(line[..4],b"tab ") && line[4]>=49 && line[4]<=52 {
@@ -98,7 +104,15 @@ fn settings_action(mut app:PanelState,line:[u8]) -> bool needs { PanelIO } {
     if std.bytes.eq(line,b"key down") && app.scroll+1<app.rows { app.scroll+=1;return true }
     if !app.job.available { return false }
     let page=app.page.to_u64()
-    for i:u64 in FIRST[page]..(if page==6 { 28u64 } else { FIRST[page+1] }) {
+    if app.page==NETWORK && std.bytes.eq(line,b"sample") { request_job(mut app,32);return true }
+    if app.page==ARCHIVES && app.job.files && (std.bytes.eq(line,b"seal") || std.bytes.eq(line,b"unseal")) {
+        app.job.index=if std.bytes.eq(line,b"seal") { 33 } else { 34 }
+        settings_note(mut app,if app.job.index==33 { b"Sign Message and encrypt for Peer.pub as Outbox.rbs."[..] }
+            else { b"Verify Inbox.rbs against Peer.pub and decrypt to Received."[..] })
+        app.job.confirm=true
+        return true
+    }
+    for i:u64 in FIRST[page]..FIRST[page+1] {
         if !std.bytes.eq(line,OPS[i]) { continue }
         if !mutating(i) { request_job(mut app,i);return true }
         if i==27 && !review_ready(app) { return false }
@@ -109,7 +123,7 @@ fn settings_action(mut app:PanelState,line:[u8]) -> bool needs { PanelIO } {
         }
         app.job.confirm=true;return true
     }
-    if app.page==PACKAGES { return false }
+    if app.page>=PACKAGES { return false }
     if std.bytes.eq(line,b"key esc") { app.input=GapBuffer {};return true }
     if std.bytes.eq(line,b"key backspace") { return gb_backspace(mut app.input) }
     if std.bytes.eq(line,b"key space") { return app.input.gap_start<128 && gb_insert_bytes(mut app.input,b" ") }
@@ -130,9 +144,9 @@ fn paint_settings(mut fb:Framebuffer,mut app:PanelState,t:UiTheme,c:Rect) needs 
     strip(mut fb,t,c)
     let x=16i32;let r=c.x2-16
     let page=app.page.to_u64()
-    if page!=6 { menu_item(mut fb,mut x,if page==5 { b"Volumes"[..] } else { b"Appearance"[..] },b"back",t,c) }
+    if page!=6 { menu_item(mut fb,mut x,if page==7 { b"Expander"[..] } else if page==5 { b"Volumes"[..] } else { b"Appearance"[..] },b"back",t,c) }
     menu_item(mut fb,mut x,b"Close",b"close",t,c)
-    monitor_right(mut fb,r,7,if app.job.busy { b"Working"[..] } else if page==6 { b"Private packages"[..] } else { b"Device settings"[..] },false,t,c)
+    monitor_right(mut fb,r,7,if app.job.busy { b"Working"[..] } else if page==6 { b"Private packages"[..] } else if page==7 { b"Archives"[..] } else { b"Device settings"[..] },false,t,c)
     let y=39i32
     if page<=4 {
         let names:[str;4]=["Network","Bluetooth","USB","Print and scan"]
@@ -144,7 +158,7 @@ fn paint_settings(mut fb:Framebuffer,mut app:PanelState,t:UiTheme,c:Rect) needs 
         }
         y+=32
     }
-    if page!=6 {
+    if page<6 {
         let box=rect_new(16,y,r,y+25)
         let q=app.input.buf[..app.input.gap_start]
         inset(mut fb,box,t.surface,t,c)
@@ -222,6 +236,13 @@ fn paint_settings(mut fb:Framebuffer,mut app:PanelState,t:UiTheme,c:Rect) needs 
     } else {
         native_button(mut fb,rect_new(16,b,59,b+24),b"Up",if app.scroll>0 { b"key up"[..] } else { b"x"[..0] },t,c)
         native_button(mut fb,rect_new(64,b,119,b+24),b"Down",if app.scroll+1<rows { b"key down"[..] } else { b"x"[..0] },t,c)
+        if app.job.files && !app.job.busy {
+            native_button(mut fb,rect_new(r-176,b,r-91,b+24),LABELS[33],OPS[33],t,c)
+            native_button(mut fb,rect_new(r-85,b,r,b+24),LABELS[34],OPS[34],t,c)
+        }
+        if page==1 {
+            native_button(mut fb,rect_new(r-100,b,r,b+24),LABELS[32],if app.job.available && !app.job.busy { OPS[32] } else { "" },t,c)
+        }
         if page==6 {
             if prior {
                 let id=std.text.from_utf8_lossy(s[7..19])

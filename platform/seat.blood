@@ -56,23 +56,23 @@ fn capture(mut t:Transport,mut s:Seat,mut f:Frame,mut mixer:Mixer,mut sound:Trac
     let record=std.bytes.Bytes.new()
     sound.audio.clear()
     loop {
-        if s.closing { stream_write(1,b"return\n",monotonic()?+FRAME_LIMIT)?;return false }
+        if s.closing { stream_write(1,b"return\n",stream_time()?+FRAME_LIMIT)?;return false }
         if !s.dirty {
             let event=if s.at!=s.end { LOCAL_EVENT }
                 else if sound.av && !first { live_event(t.fd,mut mixer,mut sound,false)? }
                 else if wait_event(t.fd,true,false)? { NET_EVENT } else { LOCAL_EVENT }
             if event==AUDIO_EVENT { return true }
             if event==NET_EVENT {
-                t.end=monotonic()?+FRAME_LIMIT
+                t.end=stream_time()?+FRAME_LIMIT
                 let cmd=receive(mut t)?
                 forward(mut t,cmd.view_of(),mut s)?
             } else {
-                if !line(mut s,mut record,32768,monotonic()?+FRAME_LIMIT)? { fail invalid() }
+                if !line(mut s,mut record,32768,stream_time()?+FRAME_LIMIT)? { fail invalid() }
                 s.dirty=equal(record.view_of(),b"changed")
             }
             continue
         }
-        let end=monotonic()?+FRAME_LIMIT
+        let end=stream_time()?+FRAME_LIMIT
         s.dirty=false;s.tree.clear()
         stream_write(1,b"snapshot\n",end)?
         loop {

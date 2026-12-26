@@ -83,13 +83,13 @@ fn live_event(net:i32,mut m:Mixer,mut sound:Track,snapshot:bool)->u8
         p.items[2]=watch(m.a);p.items[3]=watch(m.b)
         let idle=m.a.used<4 && m.b.used<4
         let ms=if snapshot { 0i32 } else if idle { -1i32 }
-            else { std.os.remaining_ms(m.due,monotonic()?) }
+            else { std.os.remaining_ms(m.due,stream_time()?) }
         try { let _=std.os.Libc.poll(mut p,std.ffi.CNfds.from_u64(4),ms)? } catch {
             std.os.Errno { code }=>{ if code==std.os.EINTR { continue };fail std.os.Errno { code } },
         }
         if p.items[2].revents!=0 { fill_feed(mut m.a)? }
         if p.items[3].revents!=0 { fill_feed(mut m.b)? }
-        let now=monotonic()?
+        let now=stream_time()?
         if m.a.used>=4 || m.b.used>=4 {
             // Give independent producers a short initial alignment interval.
             if m.due==0 || (idle && now>m.due+PERIOD) { m.due=now+8000000 }

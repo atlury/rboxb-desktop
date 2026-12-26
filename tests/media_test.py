@@ -53,6 +53,33 @@ def connection(data,av=True,client=True,policy='exact',valid=True):
                 p.kill()
                 p.wait()
 
+def handed_off(data,wrong_pin=False,kind=socket.SOCK_STREAM):
+    # Exercise the identical mutually authenticated session over a provider FD.
+    a,b=socket.socketpair(type=kind)
+    procs=[]
+    try:
+        Path("handoff").write_bytes(data)
+        for side,peer,sock,mode in (("host","view",a,"private"),("view","view" if wrong_pin else "host",b,"exact")):
+            with open("handoff","rb") as src:
+                fd=sock.fileno()
+                script=f'exec "$@" 7<&{fd} 3<{side}.seed 4<{peer}.pub'
+                procs.append(sp.Popen(["sh","-ec",script,"sh",stream,side,"fd","7",mode],
+                             pass_fds=[fd],stdin=src,stdout=sp.PIPE,stderr=sp.PIPE))
+        a.close()
+        b.close()
+        out,err=procs[1].communicate(timeout=8)
+        _,log=procs[0].communicate(timeout=4)
+        valid=not wrong_pin and kind==socket.SOCK_STREAM
+        assert all(p.returncode==(0 if valid else 1) for p in procs),(log,err)
+        assert out==(data if valid else b"")
+    finally:
+        a.close()
+        b.close()
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+
 def live(pair):
     # A minimal 1280 x 800 workspace with a solid background.
     w,h=1280,800
@@ -114,6 +141,9 @@ if __name__=='__main__':
         out,log=connection(source)
         assert out==source and b'mode=hold' in log
         assert connection(raw,False,False)[0]==raw
+        handed_off(raw)
+        handed_off(raw,True)
+        handed_off(raw,kind=socket.SOCK_DGRAM)
         assert connection(source,policy='edge')[0]==source
         connection(None,False,False)
         for server in [True,False]:

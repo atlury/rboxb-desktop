@@ -69,8 +69,8 @@ static uint32_t property(uint32_t obj,uint32_t type,const char *name,uint64_t *v
     return id;
 }
 
-static void discover(void) {
-    card=open("/dev/dri/card0",O_RDWR|O_CLOEXEC);
+static void discover(int inherited) {
+    card=inherited?SEAT_CARD:open("/dev/dri/card0",O_RDWR|O_CLOEXEC);
     if (card<0 || drmSetClientCap(card,DRM_CLIENT_CAP_ATOMIC,1)) fail("atomic KMS");
     uint64_t identified=0;
     if (drmGetCap(card,DRM_CAP_CRTC_IN_VBLANK_EVENT,&identified) || !identified)
@@ -375,6 +375,8 @@ int rbd_capture(const unsigned char *rgb,size_t n) {
 int rbd_start(int action) {
     if (prctl(PR_SET_DUMPABLE,0) || prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)) return -1;
     setvbuf(stdout,NULL,_IONBF,0);
+    int inherited=action==9;
+    if (inherited && seat_inherit()) return -1;
     virtual_view=action==6;
     if (virtual_view) action=2;
     direct=action==5;
@@ -399,7 +401,7 @@ int rbd_start(int action) {
             linkfd=link_watch();
             if (!connected()) return -1;
         }
-        discover();
+        discover(inherited);
         if (!action) return 0;
         if (drmIsMaster(card)!=1) return -1;
         allocate(&pages[0]); allocate(&pages[1]);

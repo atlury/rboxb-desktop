@@ -4,11 +4,11 @@ from pathlib import Path
 import io, runpy, shutil, subprocess, tarfile, tempfile
 
 CLI=Path(__file__).resolve().parents[2]/"rboxb"
-REVISION="b0102cf5380d3c34c660dd6a9b07f1bbd6b0c734"
+REVISION="b1792859e9a660383ebff212717296084564f1d2"
 
 @contextmanager
-def sources(*paths):
-    archive=subprocess.check_output(["git","--no-replace-objects","-C",CLI,"archive",REVISION,*paths],timeout=30)
+def sources(*paths,repository=CLI,revision=REVISION):
+    archive=subprocess.check_output(["git","--no-replace-objects","-C",repository,"archive",revision,*paths],timeout=30)
     with tempfile.TemporaryDirectory() as tmp, tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         root=Path(tmp).resolve()
         for entry in tar:

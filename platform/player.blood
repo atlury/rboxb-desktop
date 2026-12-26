@@ -9,7 +9,7 @@ struct Player {
 }
 // A limited amount of lookahead smooths arrival jitter. Video consumes
 // player time. Each platform reads its device clock.
-fn queue(mut p:Player,record:[u8],av:bool) needs { Device } fails { std.os.Errno } {
+fn queue(mut p:Player,record:[u8],av:bool) needs { Pcm,Device } fails { std.os.Errno } {
     let with_audio=av && !(p.live && record.len>=4 && std.bytes.eq(record[..4],b"RBA1"))
     let size=if with_audio { audio_size(record,p.next) } else { 0u64 }
     if (with_audio && size==0) || size>record.len || p.count>=4 { fail bad() }
@@ -27,7 +27,7 @@ fn queue(mut p:Player,record:[u8],av:bool) needs { Device } fails { std.os.Errno
     }
 }
 fn can_read(p:Player)->bool { p.count<4 && (p.next!=0 || p.count==0) && p.next-p.heard<9600 }
-fn refresh(mut p:Player,flush:bool) needs { Device } fails { std.os.Errno } {
+fn refresh(mut p:Player,flush:bool) needs { Pcm,Device } fails { std.os.Errno } {
     // Submit the opening image before starting playback. Its first release
     // includes desktop startup, which can take longer than the audio queue.
     if p.next>p.start && p.shown!=0 {
@@ -45,7 +45,7 @@ fn refresh(mut p:Player,flush:bool) needs { Device } fails { std.os.Errno } {
         }
         if now()>p.deadline { fail bad() }
         if p.heard==p.next {
-            stop(p.out)
+            stop(p.out)?
             p.start=p.next;p.playing=false
         }
     }
@@ -111,7 +111,7 @@ pub fn main()->u8 needs { std.sys.Env,std.os.Libc } {
         else { return 2 }
     }
     if av && live { return 2 }
-    provide { Device } {
+    provide { Device,Pcm } {
         try { present(av || live,live,hold,report)?;0u8 } catch {
             _=>{ try { let _=std.os.Libc.write(2,b"rbd-present: invalid or interrupted presentation\n")? } catch { _=>{} };1u8 },
         }

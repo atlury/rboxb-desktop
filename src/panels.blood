@@ -290,7 +290,7 @@ fn panel_surface(mut app:PanelState,mut t:UiTheme,mut image:std.bytes.Bytes) -> 
         bind_action(b"",b"",Rect {})
         if fb.recording { view_start(mut fb) }
         fb_fill_rect(mut fb,c,c,t.panel)
-        let settings=id==PANEL_UPDATES || ((id==PANEL_PREFS || id==PANEL_DRIVE) && app.page!=0)
+        let settings=id==PANEL_UPDATES || ((id==PANEL_PREFS || id==PANEL_DRIVE || id==PANEL_EXPANDER) && app.page!=0)
         if settings { paint_settings(mut fb,mut app,t,c) }
         else if id>=PANEL_TODO { paint_extra(mut fb,app,t,c) }
         else if id==PANEL_TRACKER { paint_tracker(mut fb,app,t,c) }
@@ -322,8 +322,8 @@ fn panel_surface(mut app:PanelState,mut t:UiTheme,mut image:std.bytes.Bytes) -> 
                 if settings_action(mut app,line) { break }
                 continue
             }
-            if (id==PANEL_PREFS || id==PANEL_DRIVE) && std.bytes.eq(line,b"manage") {
-                settings_open(mut app,if id==PANEL_PREFS { NETWORK } else { VOLUMES })
+            if (id==PANEL_PREFS || id==PANEL_DRIVE || id==PANEL_EXPANDER) && std.bytes.eq(line,b"manage") {
+                settings_open(mut app,if id==PANEL_PREFS { NETWORK } else if id==PANEL_DRIVE { VOLUMES } else { ARCHIVES })
                 break
             }
             if id>=PANEL_TODO {

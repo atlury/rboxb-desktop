@@ -38,16 +38,17 @@ The session hosts Deskbar and the switch palette. Each of the other 22 families 
 | fontbook | Scale and preview the bundled desktop typeface | Installed font discovery, glyph coverage and fallback |
 | clock | UTC system or USB estimate, suspends timer when hidden | Time source validation, local zones and alarms |
 | tasks | Filter names and sort a read-only snapshot of the top 127 by PID, RSS, anonymous resident memory or threads | Full paging beyond the snapshot, per-process CPU deltas and stable identity for any future process actions |
-| expander | Check a bounded single-file ustar archive, save to an exclusive fixed name | Multiple entries, compressed input and transaction recovery |
+| expander | Check a bounded single-file ustar document or use the optional tar, ZIP and private file worker | File selection, progress and cancellation |
 | keymap | Save Y/Z swap, repeat suppression, primary button, scroll direction and pointer speed | Full layouts, modifiers, repeat rate and configurable shortcuts |
 
 ### Connecting rboxb
 
-The [applet suite](https://github.com/atlury/rboxb/tree/b0102cf5380d3c34c660dd6a9b07f1bbd6b0c734) owns the reusable Blood sources. The native session and SSH adapters take the files named in its [component list](https://github.com/atlury/rboxb/tree/b0102cf5380d3c34c660dd6a9b07f1bbd6b0c734/linux/components.py) at [one pinned revision](platform/rboxb.py). The desktop owns framing of window data, selection, drawing and interaction. Each service retains its existing permissions. No shared daemon or general command runner is needed.
+The [applet suite](https://github.com/atlury/rboxb/tree/b1792859e9a660383ebff212717296084564f1d2) owns the reusable Blood sources. The native session and SSH adapters take the files named in its [component list](https://github.com/atlury/rboxb/tree/b1792859e9a660383ebff212717296084564f1d2/linux/components.py) at [one pinned revision](platform/rboxb.py). The desktop owns framing of window data, selection, drawing and interaction. Each service retains its existing permissions. No shared daemon or general command runner is needed.
 
 * Tracker and the Tasks reader use the same directory cursor as ls. Tracker accepts only the six displayed locations, filters before sorting, then pages the result. Tasks reads process status using the ps parser. It shows up to 127 rows and never requests arguments or environments.
 * Drive Setup and Disk Usage use df's checked block counts. The platform adapter collects the mount records. The renderer distinguishes used, reserved and available space.
 * The applet suite supplies the SSH client and server handshake. Desktop and package repositories have separate authenticated identities, channel protocols and access decisions.
+* [rboxb-services](platform/SERVICES.md) owns OS workers. The desktop pins the source commit for its cross-build. The network adapter takes its stream deadlines, public key format and authenticated channel from the same CLI revision as the installed applets.
 * Terminal still has five fixed programs. Extra ARM64 probes built for tests do not grant the session permission to run them.
 
 | Desktop operation | Reuse or extend | Missing work |

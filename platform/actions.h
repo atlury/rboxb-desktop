@@ -13,11 +13,11 @@ static int owned(int fd,int dir) {
 
 static void start_actions(void) {
     const char *role=win.win_id==APP_PREFS?"devices":win.win_id==APP_DRIVE?"drives":
-                     win.win_id==APP_UPDATES?"updates":NULL;
+                     win.win_id==APP_UPDATES?"updates":win.win_id==APP_EXPANDER?"archives":NULL;
     const char *allow=getenv("RBD_SERVICES");
     if (!role || !allow || strcmp(allow,"1") || (appearance&2) || !geteuid()) return;
     int mode=O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK;
-    int workdir=open(role,mode|O_DIRECTORY),d=-1,app=-1,tools_fd=-1,pk=-1,p[2];
+    int workdir=open(role,mode|O_DIRECTORY),d=-1,app=-1,tools_fd=-1,tool[4]={-1,-1,-1,-1},p[2];
     struct stat st;
     char path[4096];
     ssize_t n=readlink("/proc/self/exe",path,sizeof path);
@@ -29,19 +29,37 @@ static void start_actions(void) {
     *slash=0;
     d=open(path,mode|O_DIRECTORY);
     if (!owned(d,1) || !owned(app=openat(d,"rbd-services",mode),0)) goto out;
-    if (win.win_id==APP_UPDATES &&
-        (!owned(tools_fd=openat(d,"rboxb",mode|O_DIRECTORY),1) ||
-         !owned(pk=openat(tools_fd,"zpk",mode),0))) goto out;
+    const char *names[4]={"tar","zip","unzip","rb-seal"};
+    const char *files=getenv("RBD_FILE_KEYS");
+    int count=win.win_id==APP_EXPANDER?3:win.win_id==APP_DRIVE?0:1;
+    if (count==3 && files && !strcmp(files,"1")) count++;
+    if (count==1) names[0]=win.win_id==APP_UPDATES?"zpk":"ntpdig";
+    if (count) {
+        tools_fd=openat(d,"rboxb",mode|O_DIRECTORY);
+        if (!owned(tools_fd,1)) {
+            if (win.win_id!=APP_PREFS) goto out;
+            count=0;
+        }
+        for (int i=0;i<count;i++) {
+            int fd=openat(tools_fd,names[i],mode);
+            if (owned(fd,0)) tool[i]=fcntl(fd,F_DUPFD_CLOEXEC,8);
+            if (fd>=0) close(fd);
+            if (tool[i]<0 && win.win_id!=APP_PREFS) goto out;
+        }
+    }
     if (socketpair(AF_UNIX,SOCK_CLOEXEC|SOCK_SEQPACKET,0,p)) goto out;
     pid_t pid=fork();
     if (!pid) {
         struct rlimit memory={512UL<<20,512UL<<20},files={64,64};
-        int exe=fcntl(app,F_DUPFD_CLOEXEC,5);
+        int exe=fcntl(app,F_DUPFD_CLOEXEC,8);
         umask(077);
         if (exe<0 || setrlimit(RLIMIT_AS,&memory) || setrlimit(RLIMIT_NOFILE,&files) ||
             prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0) || fchdir(workdir) ||
             syscall(SYS_close_range,3u,~0u,CLOSE_RANGE_CLOEXEC) || dup2(p[1],3)!=3 ||
-            (pk>=0 && dup2(pk,4)!=4) || signal(SIGCHLD,SIG_DFL)==SIG_ERR) _exit(126);
+            signal(SIGCHLD,SIG_DFL)==SIG_ERR) _exit(126);
+        if (p[1]==3 && fcntl(3,F_SETFD,0)) _exit(126);
+        for (int i=0;i<count;i++)
+            if (tool[i]>=0 && dup2(tool[i],4+i)!=4+i) _exit(126);
         // Finish an already accepted transaction even if the window goes away.
         // EOF then retires the worker, including on resize or session exit.
         fexecve(exe,(char *[]){"rbd-services",(char *)role,NULL},
@@ -61,12 +79,16 @@ out:
     if (d>=0) close(d);
     if (app>=0) close(app);
     if (tools_fd>=0) close(tools_fd);
-    if (pk>=0) close(pk);
+    for (int i=0;i<4;i++) if (tool[i]>=0) close(tool[i]);
 }
 
 int rbd_operation(const char *cmd,size_t n,uint8_t *data,size_t cap) {
     if (actions<0 || cap!=LIMIT || n>160) return -1;
     if (n==1 && *cmd=='?') return 0;
+    if (n==1 && *cmd=='+') {
+        const char *value=getenv("RBD_FILE_KEYS");
+        return win.win_id==APP_EXPANDER && value && !strcmp(value,"1")?0:-1;
+    }
     if (n==1 && *cmd=='-') { usb_view=0; return 0; }
     if (n) {
         int64_t now=deadline_ms();

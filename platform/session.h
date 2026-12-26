@@ -42,6 +42,8 @@ int rbd_fetch(const char *cmd,size_t n,void *out,size_t cap);
 int rbd_game(int enable);
 void rbd_grab(unsigned generation);
 void rbd_keymap(int swap);
+enum { SEAT_CARD=10, SEAT_INPUT=11, SEAT_DEVICES=16 };
+int seat_inherit(void);
 void rbd_seat(int fd,int enable,int w,int h);
 void *rbd_read_input(void *unused);
 int media_adjust(const char *cmd,unsigned char *out);

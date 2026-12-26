@@ -2,6 +2,7 @@
 #include <assert.h>
 
 int main(void) {
+    assert(seat_inherit()==-1 && !inherited);
     int f[2];
     assert(!socketpair(AF_UNIX,SOCK_SEQPACKET,0,f));
     rbd_seat(f[0],1,800,600);

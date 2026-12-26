@@ -6,6 +6,7 @@ const CORE_LIMIT:i32=4 // RLIMIT_CORE on Linux and Darwin
 @repr(C)
 struct CoreLimit { soft:u64=0,hard:u64=0 }
 extern service Limits {
+    fn retire(fd:i32) -> i32 fails { std.os.Errno } = "close"
     fn set(kind:i32,value:CoreLimit) -> i32 fails { std.os.Errno } = "setrlimit"
 }
 const EXACT:u8=0
@@ -34,7 +35,7 @@ fn read_frame(mut frame:Frame,first:bool,mut sound:Track) -> bool needs { Stream
     let size:[u8;4]=[0u8;4]
     let n=stream_read(0,mut size,0)?
     if n==0 { return false }
-    let src=Transport { fd:0,end:monotonic()?+FRAME_LIMIT }
+    let src=Transport { fd:0,end:stream_time()?+FRAME_LIMIT }
     exact(src,mut size[n..])?
     if first && equal(size,b"RBF1") { exact(src,mut size)? }
     let len=std.bytes.load_u32_le(size,0).to_u64()
@@ -93,7 +94,7 @@ fn output(frame:Frame,up:bool,audio:[u8]) needs { Stream,std.os.Libc } fails { s
         head.push_bytes(b"RBA1")
         head.push_u16_le(w.to_u16());head.push_u16_le(h.to_u16())
     }
-    let end=monotonic()?+FRAME_LIMIT
+    let end=stream_time()?+FRAME_LIMIT
     stream_write(1,head.view_of(),end)?
     if !up { stream_write(1,frame.bytes.view_of(),end)?;return }
     let rows=std.bytes.Bytes.new()
@@ -168,7 +169,7 @@ fn report(id:u32,mode:u8,w:u64,h:u64,n:u64,elapsed:u64) needs { Stream,std.os.Li
     else if mode==LIST { b.push_str("draw") } else if mode==PATCH { b.push_str("patch") } else { b.push_str("hold") }
     b.push_str(" size=");b.push_u64(w);b.push_byte(120);b.push_u64(h)
     b.push_str(" payload=");b.push_u64(n);b.push_str(" us=");b.push_u64(elapsed/1000);b.push_byte(10)
-    stream_write(2,b.view_of(),monotonic()?+FRAME_LIMIT)?
+    stream_write(2,b.view_of(),stream_time()?+FRAME_LIMIT)?
 }
 fn broadcast(mut t:Transport,grant:bool,stats:bool,desk:bool,av:bool,pair:bool) needs { Stream,KeyOS,std.os.Libc } fails { std.os.Errno } {
     let seat=Seat { tree:std.bytes.Bytes.new() }
@@ -194,7 +195,7 @@ fn broadcast(mut t:Transport,grant:bool,stats:bool,desk:bool,av:bool,pair:bool) 
                 break
             }
         }
-        let start=monotonic()?
+        let start=stream_time()?
         let up=f.w!=0 && half_allowed(policy,f.w,f.h,f.drawing,pace.reduced)
         if !choose_list(grant,f.drawing,policy) { raster(mut f)? }
         if up {
@@ -242,13 +243,13 @@ fn broadcast(mut t:Transport,grant:bool,stats:bool,desk:bool,av:bool,pair:bool) 
             if !desk || seat.closing { fail invalid() }
             forward(mut t,response.view_of(),mut seat)?
         }
-        let elapsed=monotonic()?-start
+        let elapsed=stream_time()?-start
         if stats { report(id,kind,f.w,f.h,body.len+sound.audio.len(),elapsed)? }
         if kind==HOLD { continue }
         if policy==AUTO && !f.drawing && !desk { feedback(mut pace,elapsed) }
         prev=f
     }
-    t.end=monotonic()?+FRAME_LIMIT
+    t.end=stream_time()?+FRAME_LIMIT
     send_packet(mut t,CLOSE)?
     expect(mut t,CLOSE)?
 }
@@ -263,7 +264,7 @@ fn subscribe(mut t:Transport,policy:u8,desk:bool,av:bool) needs { Stream,KeyOS,s
     loop {
         if desk && pending==0 && !seat.closing && (seat.at<seat.end || !wait_event(t.fd,true,true)?) {
             let cmd=std.bytes.Bytes.new()
-            t.end=monotonic()?+FRAME_LIMIT
+            t.end=stream_time()?+FRAME_LIMIT
             if !line(mut seat,mut cmd,96,t.end)? || equal(cmd.view_of(),b"detach") {
                 data_packet(mut t,b"detach")?;seat.closing=true
             } else {
@@ -274,7 +275,7 @@ fn subscribe(mut t:Transport,policy:u8,desk:bool,av:bool) needs { Stream,KeyOS,s
             continue
         }
         if !desk { let _=wait_event(t.fd,false,true)? }
-        t.end=monotonic()?+FRAME_LIMIT
+        t.end=stream_time()?+FRAME_LIMIT
         let head=receive(mut t)?
         if equal(head.view_of(),CLOSE) {
             if !desk && id==0 { fail invalid() }
@@ -339,7 +340,7 @@ fn subscribe(mut t:Transport,policy:u8,desk:bool,av:bool) needs { Stream,KeyOS,s
             if !rbd.replay(code,mut frame.bytes,true) { fail invalid() }
             output(frame,false,audio)?
         } else { output(f,up,audio)? }
-        t.end=monotonic()?+FRAME_LIMIT
+        t.end=stream_time()?+FRAME_LIMIT
         if desk && policy!=EXACT {
             if tree==0 { meta.push_bytes(b"{}\n") }
             stream_write(2,meta.view_of(),t.end)?
@@ -366,13 +367,38 @@ fn keygen() needs { KeyOS,Stream,std.os.Libc } fails { std.os.Errno } {
     mldsa65_keygen(seed,mut pair)
     stream_write(3,seed,0)?
     let _=std.os.Libc.fsync(3)?
-    stream_write(1,pair.pk,monotonic()?+FRAME_LIMIT)?
+    stream_write(1,pair.pk,stream_time()?+FRAME_LIMIT)?
+}
+// A transport provider may hand off an ordered stream. It never receives
+// identity files, session keys or decrypted desktop data from this process.
+fn endpoint(address:[u8],service:[u8],host:bool) -> i32 needs { Stream,std.os.Libc } fails { std.os.Errno } {
+    if equal(address,b"fd") {
+        if !equal(service,b"7") { fail invalid() }
+        let kind=if std.os.target() is .MacOs { 4104i32 } else { 3i32 } // SO_TYPE
+        let value=std.os.SockValue { bytes:[0u8;128] }
+        let len=std.os.SockLen { len:4 }
+        let _=std.os.Libc.getsockopt(7,std.os.SOL_SOCKET,kind,mut value,mut len)?
+        if len.len!=4 || std.os.SockValue.load_u32_le(value,0).to_i32()!=std.os.SOCK_STREAM { fail invalid() }
+        return 7
+    }
+    let ip=try { std.sys.Ipv4Addr.parse_bytes(address)?.bits() } catch { _=>fail invalid() }
+    let port=0u32
+    let digits=service
+    if ip==0 || digits.len==0 || digits.len>5 { fail invalid() }
+    for c in digits {
+        if c<48 || c>57 { fail invalid() }
+        port=port*10+c.to_u32()-48
+    }
+    if port==0 || port>65535 { fail invalid() }
+    let fd=if host { listen_one(ip,port.to_u16())? }
+        else { std.os.tcp_connect(ip,port.to_u16(),.Some(std.os.Timespec { sec:10,nsec:0 }))? }
+    std.os.into_raw(move fd)
 }
 fn listen_one(ip:u32,port:u16) -> std.os.Fd needs { Stream,std.os.Libc } fails { std.os.Errno } {
     let listener=std.os.tcp_listen(ip,port,1)?
     defer std.os.close_quiet(move listener)
     std.os.set_nonblocking(listener)?
-    ready_until(listener.borrow().raw_fd(),std.os.POLLIN,monotonic()?+60000000000)?
+    ready(listener.borrow().raw_fd(),std.os.POLLIN,stream_time()?+60000000000)?
     std.os.accept_nonblocking(listener)?
 }
 // Use nonblocking writes for a dedicated pipe, so a stalled local
@@ -407,7 +433,7 @@ fn mux(fps:[u8]) needs { Stream,std.os.Libc } fails { std.os.Errno } {
         let picture=frame.bytes.len()+if frame.drawing { 0u64 } else { 8u64 }
         b.push_u32_le((picture+AUDIO_HEADER+4*n).to_u32())
         b.push_bytes(b"RBM1");b.push_u32_le(next.to_u32());b.push_u32_le(n.to_u32())
-        let end=monotonic()?+FRAME_LIMIT
+        let end=stream_time()?+FRAME_LIMIT
         b.resize(16+4*n,0)
         exact(Transport { fd:5,end },mut b.slice_mut(16,16+4*n))?
         if !frame.drawing {
@@ -418,7 +444,7 @@ fn mux(fps:[u8]) needs { Stream,std.os.Libc } fails { std.os.Errno } {
         next+=n
     }
     let tail:[u8;1]=[0u8;1]
-    if next==0 || stream_read(5,mut tail,monotonic()?+FRAME_LIMIT)?!=0 { fail invalid() }
+    if next==0 || stream_read(5,mut tail,stream_time()?+FRAME_LIMIT)?!=0 { fail invalid() }
 }
 
 fn native(args:Vec<std.bytes.Bytes>) needs { Stream,KeyOS,Limits,std.os.Libc } fails { std.os.Errno } {
@@ -426,7 +452,7 @@ fn native(args:Vec<std.bytes.Bytes>) needs { Stream,KeyOS,Limits,std.os.Libc } f
     let changed=bounded_pipe(1)?
     defer restore_pipe(1,changed)
     if equal(mode,b"--help") {
-        stream_write(1,b"rbd-stream identity 3>NEW-SEED >NEW-PUBLIC\nrbd-stream mux FPS 5<PCM <FRAMES >MEDIA\nrbd-stream host|desk IP PORT private|share [--stats] [--av (host only)] 3<SEED 4<PEER\nrbd-stream view|drive IP PORT exact|draw|auto|edge [--av (view only)] 3<SEED 4<PEER\nrbd-stream desk IP PORT private|share [--stats] --live 5<PIPE or --mix 5<PIPE 6<PIPE\nrbd-stream drive IP PORT exact|draw --live\nrbd-stream local|half|upscale [--av] <FRAMES >FRAMES\n",monotonic()?+FRAME_LIMIT)?
+        stream_write(1,b"rbd-stream identity 3>NEW-SEED >NEW-PUBLIC\nrbd-stream mux FPS 5<PCM <FRAMES >MEDIA\nUse fd 7 instead of IP PORT for a connected stream.\nrbd-stream host|desk IP PORT private|share [--stats] [--av (host only)] 3<SEED 4<PEER\nrbd-stream view|drive IP PORT exact|draw|auto|edge [--av (view only)] 3<SEED 4<PEER\nrbd-stream desk IP PORT private|share [--stats] --live 5<PIPE or --mix 5<PIPE 6<PIPE\nrbd-stream drive IP PORT exact|draw --live\nrbd-stream local|half|upscale [--av] <FRAMES >FRAMES\n",stream_time()?+FRAME_LIMIT)?
         return
     }
     if args.len()==2 && equal(mode,b"mux") { mux(args[1].view_of())?;return }
@@ -462,15 +488,6 @@ fn native(args:Vec<std.bytes.Bytes>) needs { Stream,KeyOS,Limits,std.os.Libc } f
     }
     let stats=count==5 && equal(args[4].view_of(),b"--stats")
     if (av && desk) || (count!=4 && !(host && stats)) || (!host && !desk && !equal(mode,b"view")) { fail invalid() }
-    let ip=try { std.sys.Ipv4Addr.parse_bytes(args[1].view_of())?.bits() } catch { _=>fail invalid() }
-    let port=0u32
-    let digits=args[2].view_of()
-    if ip==0 || digits.len==0 || digits.len>5 { fail invalid() }
-    for c in digits {
-        if c<48 || c>57 { fail invalid() }
-        port=port*10+c.to_u32()-48
-    }
-    if port==0 || port>65535 { fail invalid() }
     let request=args[3].view_of()
     let grant=equal(request,b"share")
     let policy=EXACT
@@ -488,11 +505,10 @@ fn native(args:Vec<std.bytes.Bytes>) needs { Stream,KeyOS,Limits,std.os.Libc } f
     let pin:[u8;1952]=[0u8;1952]
     exact(Transport { fd:3,end:0 },mut seed)?
     exact(Transport { fd:4,end:0 },mut pin)?
-    let fd=if host { listen_one(ip,port.to_u16())? }
-        else { std.os.tcp_connect(ip,port.to_u16(),.Some(std.os.Timespec { sec:10,nsec:0 }))? }
-    defer std.os.close_quiet(move fd)
-    std.os.set_nonblocking(fd)?
-    let t=Transport { fd:fd.borrow().raw_fd(),end:monotonic()?+FRAME_LIMIT }
+    let raw=endpoint(args[1].view_of(),args[2].view_of(),host)?
+    defer { let _=Limits.retire(raw)? }
+    std.os.fcntl_nonblocking(raw,true)?
+    let t=Transport { fd:raw,end:stream_time()?+FRAME_LIMIT }
     defer std.mem.volatile_zero(mut t.tx.key)
     defer std.mem.volatile_zero(mut t.rx.key)
     if host { serve(mut t,pin,seed)? }

@@ -7,6 +7,21 @@ Python runtime, external codec or inference library. The output is a stream of
 display-ready RGBA buffers with optional synchronized PCM for a local presenter. The ordinary local desktop
 does not start a listener. The existing Linux desktop still uses its OS adapters.
 
+## Transport handoff
+
+For host, view, desk or drive, substitute **fd 7** for the IP address and port to use a connected, ordered SOCK_STREAM provided by a trusted local launcher. Keep the identity on 3, the pinned peer key on 4 and any live media feeds on 5 and 6. Hand off a dedicated socket and close the launcher's copy. The program sets nonblocking mode. It rejects datagram sockets and other descriptor numbers. Both parties still complete the same pinned SSH handshake and negotiate the desktop subsystem. A wrong pin or interrupted stream ends the session. There is no unencrypted fallback.
+
+The direct network path uses TCP. This handoff does not implement [QUIC and its TLS mapping](https://www.rfc-editor.org/rfc/rfc9001.html), [RIST](https://vsf.tv/technical-recommendations/), [Homa](https://github.com/PlatformLab/HomaModule) or [RDMA](https://github.com/linux-rdma/rdma-core). A provider must preserve reliable order, bound outstanding work, propagate disconnects and meet the deployment's authentication policy. The desktop has no provider discovery or automatic protocol downgrade.
+
+## Separate audio output
+
+The default ARM64 presenter compiles the PCM implementation from the pinned services project. Use the following builds to isolate audio access in its own process.
+
+    python3 -B platform/services.py bin/arm64 --pi
+    python3 -B platform/present.py bin/arm64 --pi --audio-service
+
+An ordinary user launches rbd-audio with the fixed route **hdmi** or **null**. A trusted supervisor supplies a connected Unix SOCK_SEQPACKET pair. Give the worker fd 3 and the rbd-present-ipc process fd 4. Keep the presentation window on fd 3 of the presenter and stream input on stdin. Close the supervisor's copies. The presenter sends 48 kHz stereo S16LE samples, waits at most 500 ms per acknowledgement and follows the worker's played frame count. If an active consumer stops communicating for five seconds the worker exits. The separate presenter has no ALSA dependency. Provide a clean audio configuration to the worker. The null route is for testing only.
+
 ## Choosing a location
 
 | Host policy | Endpoint policy | Desktop drawing | Already rendered pixels |
@@ -256,7 +271,7 @@ rbd-stream view "$IP" 9028 exact --av 3<seed 4<peer.pub |
 
 For local playback use `rbd-stream local --av <clip.rbm | rbd-present --av`.
 Start with a comfortable output volume. The Mac uses its default audio
-output. The Pi presenter requires access to the VC4 HDMI ALSA device. Its
+output. The direct Pi presenter requires access to the VC4 HDMI ALSA device. Its
 compositor requires no additional audio access.
 
 Each length-prefixed media body contains `RBM1`, a little-endian u32 starting
