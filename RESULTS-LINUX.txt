@@ -1,5 +1,5 @@
-Source SHA-256 7c4e611c2faa03fdaa3560cf1acd3f57e743d66955831cf2f2f84554512c7a65
-Linux x86_64 combined file size for ten Blood executables = 1,221,720 bytes
+Source SHA-256 18ec863cc0677a752b24913657128a64710d9f9cb5ace297bc1028c9dba10b7a
+Linux x86_64 combined file size for ten Blood executables = 1,221,656 bytes
 
 === Linux Kernel ===
 Linux 6.8.0-117-generic #117-Ubuntu SMP PREEMPT_DYNAMIC Tue May  5 19:26:24 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
@@ -12,7 +12,7 @@ Linux kernel seccomp BPF verified: allow=OK(exit 0), forbidden getpid=SIGSYS(31)
 === Build & Verify All Pure Blood Linux x86_64 ELFs ===
 BUILT rbd-core (55608B)
 BUILT rbd-view (201312B)
-BUILT rbd-render (108376B)
+BUILT rbd-render (108312B)
 BUILT olo-screen (153304B)
 BUILT rbd-desk (291544B)
 BUILT rbd-auth (75104B)
@@ -20,6 +20,16 @@ BUILT rbd-share (81440B)
 BUILT rbd-pqc (55416B)
 BUILT rbd-pqc-wire (98336B)
 BUILT rbd-mldsa (101280B)
+=== Separate OS service and private ext4 image checks ===
+ok listed=0 picked=1 executed=1 passed=1 failed=0 skipped=0 refused=0
+e2fsck 1.47.0 (5-Feb-2023)
+Pass 1: Checking inodes, blocks, and sizes
+Pass 2: Checking directory structure
+Pass 3: Checking directory connectivity
+Pass 4: Checking reference counts
+Pass 5: Checking group summary information
+Repaired.img: 11/8192 files (9.1% non-contiguous), 1549/8192 blocks
+Exclusive ext4 creation, repair to copy, original preservation and independent check passed
 === Blood Test Suite on Linux x86_64 ===
 ok listed=0 picked=45 executed=45 passed=45 failed=0 skipped=0 refused=0
 ok listed=0 picked=4 executed=4 passed=4 failed=0 skipped=0 refused=0
@@ -74,7 +84,7 @@ BIT-IDENTICAL agent-screen-1      18055B sha256:bf922e66afa5adcf (macOS arm64 ==
 BIT-IDENTICAL desk-suite          19943B sha256:aa6856625da6a009 (macOS arm64 == Linux x86_64)
 === Four-thread clock and input fixture (timerfd and simulated window stall) ===
 KMS transport OK (32 ordered keys, partial frame timeout, lost device events cancel input)
-BEOS_RT LIVE OK: during_stall commits=31 timer_reads=16 inputs=30 total_periods=16 late=0 received=32/32 policy=0
+BEOS_RT LIVE OK: during_stall commits=31 timer_reads=15 inputs=31 total_periods=16 late=0 received=32/32 policy=0
 === Pillar 2: Live Sandbox Enforcement (RO seccomp + RLIMIT + timerfd deadline + SO_PEERCRED) ===
 SANDBOX LIVE OK: ro_openat_allow=ok wr_openat_sigsys=31 rlimit=ok timerfd_deadline=pidfd openat2=beneath_blocked landlock_abi=4 landlock_enforced=eacces_ok peercred_uid=0
 === Native C ABI fixture (sealed memfd + SCM_RIGHTS + named click, zero Wayland/X11) ===
@@ -83,7 +93,7 @@ scene two clients, stopped peer, revoked and stale actions, resume OK
 === Pillar 5: Live USB Sysfs Deny-by-Default Policy Probe ===
 USB POLICY PROBE OK: approved_kbd=allow mass_storage=deny bad_hid=deny
 === Pillar 6: Live SIMD Throughput Benchmark (Scalar vs SWAR64 vs AVX2) ===
-PERF SIMD OK: scalar=430Mpx/s swar64=415Mpx/s(exact) avx2=517Mpx/s(exact) avx2_nt=523Mpx/s(exact)
+PERF SIMD OK: scalar=437Mpx/s swar64=441Mpx/s(exact) avx2=552Mpx/s(exact) avx2_nt=548Mpx/s(exact)
 === ALL LINUX VM CHECKS PASSED ===
 
 === Prior QEMU check with platform/build-qemu-kms.sh, retained from 865c502 ===
