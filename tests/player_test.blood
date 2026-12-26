@@ -4,7 +4,7 @@ namespace rb
 extern service Pcm { fn pid()->i32 = "getpid" }
 extern service Device { fn uid()->u32 = "getuid" }
 struct Sink { available:bool=false,played:u64=0 }
-fn now()->u64 { 4000000000 }
+fn stamp()->u64 fails { std.os.Errno } { 4000000000 }
 fn ready(mut out:Sink)->bool fails { std.os.Errno } { out.available }
 fn elapsed(out:Sink,sent:u64)->u64 fails { std.os.Errno } { out.played }
 fn open_audio(mut out:Sink) fails { std.os.Errno } {}
@@ -23,14 +23,14 @@ test "initial playback and restart stall only until the progress deadline" {
             input.push_bytes(b"RBM1");input.push_u32_le(p.next.to_u32());input.push_u32_le(240)
             input.resize(972,0)
             queue(mut p,input.view_of(),true)?
-            assert p.play_by==now()+40000000 && p.deadline==now()+3000000000
-            p.play_by=now()
+            assert p.play_by==now()?+40000000 && p.deadline==now()?+3000000000
+            p.play_by=now()?
             refresh(mut p,false)?
             assert !p.playing
-            p.deadline=now()
+            p.deadline=now()?
             let stalled=try { refresh(mut p,false)?;false } catch { _=>true }
             assert stalled
-            p.deadline=now()+1;p.out.available=true
+            p.deadline=now()?+1;p.out.available=true
             refresh(mut p,false)?
             assert p.playing && p.restarts==i
             p.out.played=240
@@ -39,4 +39,10 @@ test "initial playback and restart stall only until the progress deadline" {
             p.out=Sink {}
         }
     }
+}
+
+test "clock failure and maximum partial frame deadline" {
+    let limit=std.u64.MAX-15000000000
+    assert !usable_time(0) && usable_time(1) && usable_time(limit)
+    assert !usable_time(limit+1) && !usable_time(std.u64.MAX)
 }

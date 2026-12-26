@@ -16,6 +16,22 @@ def invoke(argv,source,success=True):
     assert r.returncode==(0 if success else 1),(argv,r.returncode,r.stderr)
     return r.stdout
 
+def blocked_error():
+    # The final error path shares stderr with the metadata channel.
+    rd,wr=os.pipe()
+    try:
+        os.set_blocking(wr,False)
+        try:
+            for _ in range(512): os.write(wr,bytes(4096))
+        except BlockingIOError: pass
+        else: raise AssertionError("could not fill test pipe")
+        os.set_blocking(wr,True)
+        p=sp.run([stream,"local"],input=b"",stdout=sp.PIPE,stderr=wr,timeout=3)
+        assert p.returncode==1 and not p.stdout and os.get_blocking(wr)
+    finally:
+        os.close(rd)
+        os.close(wr)
+
 def hd_drawing(w,h):
     def op(kind,coords,color):
         fixed=kind in (7,8)
@@ -287,6 +303,7 @@ if __name__=='__main__':
                     media(0,b)[:-1],pair+media(959,a),pair+media(961,b),pack(b'RBM1'+bytes(8))):
             invoke(['local','--av'],bad,False)
         invoke(['local'],pair,False)
+        blocked_error()
         for w,h in [(1920,1080),(3840,2160)]: hd_drawing(w,h)
         source=media(0,a)+media(480,b,b'')+media(960,a)
         assert invoke(['local','--av'],source)==source

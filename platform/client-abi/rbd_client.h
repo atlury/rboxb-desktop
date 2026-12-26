@@ -65,7 +65,7 @@ typedef struct {
     int      memfd[2];
     int      release_evfd;
     uint8_t *pixels[2];
-    uint8_t  back, pending;
+    uint8_t  back, pending, packet_release;
     size_t   size;
     uint32_t win_id, width, height, epoch;
 } RbdClientWin;

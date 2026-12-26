@@ -47,6 +47,17 @@ int main(void) {
     if (rbd_server_release(fd[2], h.epoch) || rbd_win_wait_release(&t, 100) || !rbd_win_wait_release(&t, 0)) return 25;
     for (int i = 0; i < 3; ++i) close(fd[i]);
     rbd_win_destroy(&t);
+    // Only one complete epoch packet may make an offered buffer reusable.
+    int pair[2];
+    if (socketpair(AF_UNIX,SOCK_SEQPACKET,0,pair) || rbd_offer(&offered,pair[0],9,16,16) ||
+        rbd_accept(&t,pair[1],16,16) || rbd_win_commit(&t)) return 28;
+    uint64_t release[]={((uint64_t)t.epoch<<32)|1,0};
+    if (send(offered.release_evfd,release,sizeof release,0)!=sizeof release ||
+        !rbd_win_wait_release(&t,100) || errno!=EPROTO || !t.pending) return 29;
+    offered.epoch=t.epoch;
+    if (rbd_offer_release(&offered) || rbd_win_wait_release(&t,100) || t.pending) return 30;
+    rbd_win_destroy(&offered); rbd_win_destroy(&t);
+    close(pair[0]); close(pair[1]);
     // A full, undrained packet queue must expire without committing a frame.
     int queue[2],size=4096;
     if (socketpair(AF_UNIX,SOCK_SEQPACKET,0,queue) ||

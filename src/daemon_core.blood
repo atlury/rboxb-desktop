@@ -211,10 +211,11 @@ fn dmn_commit_frame(mut b: DaemonBroker, cid: u8, win_id: u16, mut woken: u64) -
     }
     if slot == 8 { return DMN_ERR_DENIED }
     if b.shm[slot].owner_cid != cid { return DMN_ERR_DENIED } // cross-client hijack denied!
-    if b.clients[ci.to_u64()].credits == 0 { return DMN_ERR_FULL }
+    // Never report a second commit under a previously published epoch.
+    if b.shm[slot].epoch == std.u32.MAX || b.clients[ci.to_u64()].credits == 0 { return DMN_ERR_FULL }
     b.clients[ci.to_u64()].credits -= 1
     b.clients[ci.to_u64()].in_flight += 1
-    if b.shm[slot].epoch < 0xffffffff { b.shm[slot].epoch += 1 }
+    b.shm[slot].epoch += 1
     let ep = b.shm[slot].epoch
     for i: u64 in 0..8 {
         if b.waiters[i].active && b.waiters[i].win_id == win_id && ep >= b.waiters[i].target_epoch {
@@ -225,6 +226,13 @@ fn dmn_commit_frame(mut b: DaemonBroker, cid: u8, win_id: u16, mut woken: u64) -
     DMN_OK_CODE
 }
 
+// A generation identifies a single spawn. Reserve zero as the exhausted marker.
+fn dmn_generation(mut b: DaemonBroker) -> u64 {
+    let g = b.next_gen
+    if g != 0 { b.next_gen = if g == std.u64.MAX { 0u64 } else { g+1 } }
+    g
+}
+
 fn dmn_spawn_child(mut b: DaemonBroker, child_id: u8, max_restarts: u8) -> bool {
     for i: u64 in 0..4 {
         if b.children[i].active && b.children[i].child_id == child_id { return false }
@@ -232,8 +240,8 @@ fn dmn_spawn_child(mut b: DaemonBroker, child_id: u8, max_restarts: u8) -> bool 
     let lim = if max_restarts > 5 { 5u8 } else { max_restarts }
     for i: u64 in 0..4 {
         if !b.children[i].active {
-            let gen = b.next_gen
-            b.next_gen += 1
+            let gen = dmn_generation(mut b)
+            if gen == 0 { return false }
             b.children[i] = ChildEntry { active: true, child_id, pidfd_gen: gen, restarts: 0, max_restarts: lim, tripped: false, alive: true }
             return true
         }
@@ -256,23 +264,25 @@ fn dmn_child_crashed_at(mut b: DaemonBroker, child_id: u8, now_ms: u64) -> bool 
             // Keep crashes within last 60,000 ms (AND retain future timestamps on clock rollback!).
             let kept: [u64; 5] = [0u64; 5]
             let kn = 0u64
+            let newest = now_ms
             for k: u64 in 0..b.children[i].crash_cnt.to_u64() {
                 let ts = b.children[i].crash_ts[k]
+                if newest < ts { newest = ts }
                 if now_ms < ts || now_ms - ts < 60000 { kept[kn] = ts; kn += 1 }
             }
-            if kn >= b.children[i].max_restarts.to_u64() {
+            if kn >= b.children[i].max_restarts.to_u64() || b.next_gen == 0 {
                 b.children[i].alive = false
                 b.children[i].tripped = true
                 b.children[i].half_open = false
-                b.children[i].tripped_at_ms = now_ms
+                b.children[i].tripped_at_ms = newest
                 return false // circuit breaker tripped inside 60s window!
             }
             kept[kn] = now_ms
             b.children[i].crash_ts = kept
             b.children[i].crash_cnt = (kn + 1).to_u8()
             if b.children[i].restarts < 0xffffffff { b.children[i].restarts += 1 }
-            b.children[i].pidfd_gen = b.next_gen
-            b.next_gen += 1
+            let gen = dmn_generation(mut b)
+            b.children[i].pidfd_gen = gen
             b.children[i].alive = true
             return true
         }
@@ -287,13 +297,13 @@ fn dmn_child_crashed(mut b: DaemonBroker, child_id: u8) -> bool {
 fn dmn_reset_child(mut b: DaemonBroker, child_id: u8) -> bool {
     for i: u64 in 0..4 {
         if b.children[i].active && b.children[i].child_id == child_id {
-            if !b.children[i].tripped { return false } // only reset tripped breakers!
+            if !b.children[i].tripped || b.children[i].half_open || b.next_gen == 0 { return false }
             b.children[i].tripped = false
             b.children[i].half_open = false
             b.children[i].crash_cnt = 0
             b.children[i].alive = true
-            b.children[i].pidfd_gen = b.next_gen
-            b.next_gen += 1
+            let gen = dmn_generation(mut b)
+            b.children[i].pidfd_gen = gen
             return true
         }
     }
@@ -302,7 +312,7 @@ fn dmn_reset_child(mut b: DaemonBroker, child_id: u8) -> bool {
 
 // Brooker (2015) capped exponential backoff with deterministic xorshift64 jitter (Marsaglia 2003).
 fn dmn_backoff_ms(attempt: u32, salt: u64) -> u64 {
-    let shift = if attempt > 6 { 6u32 } else { attempt }
+    let shift = if attempt > 7 { 7u32 } else { attempt }
     let base = 250u64 << shift // 250, 500, 1000, 2000, 4000, 8000, 16000 ms (capped 30s)
     let cap = if base > 30000 { 30000u64 } else { base }
     let h = salt ^ (attempt.to_u64() + 1) ^ 0x9e3779b97f4a7c15u64
@@ -317,15 +327,15 @@ fn dmn_backoff_ms(attempt: u32, salt: u64) -> u64 {
 fn dmn_try_half_open(mut b: DaemonBroker, child_id: u8, now_ms: u64, cooldown_ms: u64) -> bool {
     for i: u64 in 0..4 {
         if b.children[i].active && b.children[i].child_id == child_id {
-            if !b.children[i].tripped || b.children[i].half_open { return false }
+            if !b.children[i].tripped || b.children[i].half_open || b.next_gen == 0 { return false }
             if now_ms < b.children[i].tripped_at_ms || now_ms - b.children[i].tripped_at_ms < cooldown_ms {
                 return false
             }
             b.children[i].tripped_at_ms = now_ms
             b.children[i].half_open = true
             b.children[i].alive = true
-            b.children[i].pidfd_gen = b.next_gen
-            b.next_gen += 1
+            let gen = dmn_generation(mut b)
+            b.children[i].pidfd_gen = gen
             return true
         }
     }
@@ -396,13 +406,31 @@ fn dmn_counterexample() -> u64 {
     let bo0 = dmn_backoff_ms(0, 42)
     let bo5 = dmn_backoff_ms(5, 42)
     let bo9 = dmn_backoff_ms(9, 42)
-    if bo0 < 125 || bo0 > 250 || bo5 < 4000 || bo5 > 8000 || bo9 > 30000 { return 24 }
+    if bo0 < 125 || bo0 > 250 || bo5 < 4000 || bo5 > 8000 || bo9 < 15000 || bo9 > 30000 { return 24 }
     if dmn_try_half_open(mut b, 9, 5000, 60000) { return 25 } // before cooldown!
     if !dmn_try_half_open(mut b, 9, 65000, 60000) { return 26 }
+    if dmn_reset_child(mut b,9) { return 40 }
     if dmn_child_crashed_at(mut b, 9, 65100) || b.children[1].half_open || b.children[1].alive { return 28 }
     if dmn_probe_succeeded(mut b, 9) || dmn_try_half_open(mut b, 9, 125099, 60000) { return 29 }
     if !dmn_try_half_open(mut b, 9, 125100, 60000) { return 30 }
     if !dmn_probe_succeeded(mut b, 9) || b.children[1].tripped { return 27 }
+    // A rollback must not shorten cooldown, nor may reset replace a live probe.
+    if dmn_try_half_open(mut b,11,64999,60000) { return 31 }
+    b.next_gen = std.u64.MAX
+    if !dmn_try_half_open(mut b,11,65000,60000) || b.children[2].pidfd_gen!=std.u64.MAX { return 32 }
+    if dmn_reset_child(mut b,11) || !dmn_probe_succeeded(mut b,11) { return 33 }
+    if dmn_spawn_child(mut b,12,1) || dmn_child_crashed_at(mut b,11,66000) || b.children[2].alive { return 34 }
+    // Four outstanding frames per client. Failed submits and repeated
+    // retirement return no extra credit, including at the epoch boundary.
+    let ci = dmn_find_client(b,c3).to_u64()
+    for i: u64 in 0..4 {
+        if dmn_commit_frame(mut b,c3,20,mut w)!=DMN_OK_CODE || b.clients[ci].credits.to_u64()!=3-i { return 35 }
+    }
+    if dmn_commit_frame(mut b,c3,20,mut w)!=DMN_ERR_FULL || b.clients[ci].in_flight!=4 { return 36 }
+    for _:u64 in 0..4 { if !dmn_retire_credit(mut b,c3) { return 37 } }
+    if dmn_retire_credit(mut b,c3) || b.clients[ci].credits!=4 { return 38 }
+    b.shm[0].epoch = std.u32.MAX
+    if dmn_commit_frame(mut b,c3,20,mut w)!=DMN_ERR_FULL || b.clients[ci].credits!=4 || w!=0 { return 39 }
     0
 }
 

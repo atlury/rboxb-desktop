@@ -1,6 +1,13 @@
 namespace rb
 
 fn bad()->std.os.Errno { std.os.Errno { code:std.os.EINVAL } }
+// All deadlines reserve space for at most 15 seconds of lookahead.
+fn usable_time(t:u64)->bool { t!=0 && t<=std.u64.MAX-15000000000 }
+fn now()->u64 needs { Device } fails { std.os.Errno } {
+    let t=stamp()?
+    if !usable_time(t) { fail bad() }
+    t
+}
 const PROGRESS_NS:u64=3000000000
 struct Player {
     out:Sink,live:bool=false,
@@ -23,7 +30,7 @@ fn queue(mut p:Player,record:[u8],av:bool) needs { Pcm,Device } fails { std.os.E
     if with_audio {
         if p.next==0 { open_audio(mut p.out)? }
         if p.next==p.start {
-            let time=now()
+            let time=now()?
             p.play_by=time+40000000
             p.deadline=time+PROGRESS_NS
         }
@@ -37,19 +44,19 @@ fn refresh(mut p:Player,flush:bool) needs { Pcm,Device } fails { std.os.Errno } 
     // includes desktop startup, which can take longer than the audio queue.
     // Start the progress watchdog at queue time, including a blocked sink
     // before the first play or after the previous interval ran dry.
-    if p.next>p.start && now()>=p.deadline { fail bad() }
+    if p.next>p.start && now()?>=p.deadline { fail bad() }
     if p.next>p.start && p.shown!=0 {
-        if !p.playing && (flush || p.count==4 || (p.count>=2 && p.next-p.start>=3840) || now()>=p.play_by) {
+        if !p.playing && (flush || p.count==4 || (p.count>=2 && p.next-p.start>=3840) || now()?>=p.play_by) {
             if !ready(mut p.out)? { return }
             play(p.out)?
             if p.start!=0 { p.restarts+=1 }
-            p.playing=true;p.deadline=now()+PROGRESS_NS
+            p.playing=true;p.deadline=now()?+PROGRESS_NS
         }
         if !p.playing { return }
         let heard=p.start+elapsed(p.out,p.next-p.start)?
         if heard>p.heard {
             p.heard=if heard>p.next { p.next } else { heard }
-            p.deadline=now()+PROGRESS_NS
+            p.deadline=now()?+PROGRESS_NS
         }
         if p.heard==p.next {
             stop(p.out)?
@@ -86,11 +93,12 @@ fn read_some(mut r:Reader,av:bool) -> bool needs { Device,std.os.Libc } fails { 
             fail std.os.Errno { code }
         },
     }
+    if r.until!=0 && now()?>=r.until { fail bad() }
     if n==0 {
         if r.len!=0 || r.pos!=0 { fail bad() }
         r.eof=true
     } else {
-        if r.until==0 { r.until=now()+15000000000 }
+        if r.until==0 { r.until=now()?+15000000000 }
         r.pos+=n.to_u64()
         if r.len==0 && r.pos==4 {
             r.len=std.bytes.load_u32_le(r.header,0).to_u64()

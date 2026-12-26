@@ -25,9 +25,10 @@ extern service Device {
     fn time(clock:i32,mut ts:std.os.Timespec)->i32 = "clock_gettime"
 }
 struct Sink { release_by:u64=0,win:Window=Window {},audio:Handle=Handle {},pixels:std.bytes.Bytes }
-fn now()->u64 needs { Device } {
+fn stamp()->u64 needs { Device } fails { std.os.Errno } {
     let ts=std.os.Timespec { sec:0,nsec:0 }
-    if Device.time(std.os.CLOCK_MONOTONIC,mut ts)!=0 { return 0 }
+    if Device.time(std.os.CLOCK_MONOTONIC,mut ts)!=0 || ts.sec<0 || ts.sec>8589934591 ||
+        ts.nsec<0 || ts.nsec>=1000000000 { fail bad() }
     ts.sec.to_u64()*1000000000+ts.nsec.to_u64()
 }
 fn picture(mut out:Sink,slot:u64,b:[u8])->u64 fails { std.os.Errno } {
@@ -65,16 +66,18 @@ fn draw(mut out:Sink,img:u64,skip:bool) needs { Device } fails { std.os.Errno } 
     let name=b"Remote view"
     for i:u64 in 0..11 { label.name[i]=name[i] }
     if Device.tree(mut out.win,label,1)!=0 || Device.commit(mut out.win)!=0 { fail bad() }
-    out.release_by=now()+2000000000
+    out.release_by=now()?+2000000000
 }
 fn ready(mut out:Sink)->bool needs { Device } fails { std.os.Errno } {
     if out.release_by==0 { return true }
     try { let _=Device.release(mut out.win,0)? } catch {
         std.os.Errno { code }=>{
-            if (code==std.os.ETIMEDOUT || code==std.os.EINTR) && now()<out.release_by { return false }
+            let time=now()?
+            if (code==std.os.ETIMEDOUT || code==std.os.EINTR) && time<out.release_by { return false }
             fail std.os.Errno { code }
         },
     }
+    if now()?>=out.release_by { fail bad() }
     out.release_by=0
     true
 }
@@ -100,13 +103,16 @@ fn present(av:bool,live:bool,hold:bool,report:bool) needs { Pcm,Device,std.os.Li
     std.os.fcntl_nonblocking(3,true)?
     let r=Reader { data:std.bytes.Bytes.new() }
     loop {
-        if r.until!=0 && now()>r.until { fail bad() }
+        if r.until!=0 && now()?>=r.until { fail bad() }
         refresh(mut p,r.eof)?
-        if r.eof && p.next==p.heard && p.count==0 && ready(mut p.out)? {
+        // Release has its own socket. Service it even if the producer
+        // leaves stdin open and sends no more pictures.
+        let released=ready(mut p.out)?
+        if r.eof && p.next==p.heard && p.count==0 && released {
             if p.shown==0 { fail bad() }
             if !hold { break }
         }
-        let ms=if p.next!=p.heard || p.count!=0 || (r.eof && p.out.release_by!=0) { 4i32 } else if r.until!=0 { 500i32 } else { -1i32 }
+        let ms=if p.next!=p.heard || p.count!=0 || !released { 4i32 } else if r.until!=0 { 500i32 } else { -1i32 }
         let ready=wait_pair(!r.eof && can_read(p),ms)?
         if ready==3 {
             if Device.closing(mut p.out.win)?!=0 { break }

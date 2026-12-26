@@ -215,12 +215,15 @@ class Session:
             line=await self.p.stdout.readline()
             if not line: raise EOFError("session closed")
             if line.startswith(b"screen rbs1 "):
-                n=int(line.split()[2])
-                require(52<=n<=MAX and self.pending is not None)
+                require(self.pending is not None and frame is None and re.fullmatch(rb"screen rbs1 [0-9]{1,7}\n",line))
+                n=int(line[12:])
+                require(52<=n<=MAX)
                 frame=await self.p.stdout.readexactly(n)
             elif line.startswith(b'{"window"'):
+                require(self.pending is not None and frame is not None and tree is None)
                 tree=line.strip()
-            elif line==b"end\n" and self.pending:
+            elif line==b"end\n":
+                require(self.pending is not None)
                 self.pending.set_result((frame,tree or b"{}"))
                 self.pending=frame=tree=None
             elif line==b"changed\n": self.dirty.set()

@@ -33,7 +33,7 @@ int main(void) {
     assert(queued && !pending.x && !pending.y && pending.r==5 && pending.b==3);
     // Delayed, mismatched and duplicate callbacks cannot free the active page.
     for (unsigned i=1;i<=256;i++) {
-        submitted=&pages[(i-1)&1]; cookie=i; until=1;
+        submitted=&pages[(i-1)&1]; cookie=i; until=millis()+2000;
         assert(submitted!=scanning && complete_page(0)<0 && complete_page(i+1)<0 && until);
         assert(!complete_page(i) && scanning==&pages[(i-1)&1] && !submitted && !until);
         assert(complete_page(i)<0);
@@ -53,7 +53,10 @@ int main(void) {
     assert(!socketpair(AF_UNIX,SOCK_SEQPACKET,0,ack));
     RbdClientWin peer={.epoch=13,.release_evfd=ack[0]};
     scan.fb=5; scan.next=6; scan.changing=1; scan.ack=&peer;
-    scanning=pages; cookie=257; until=1;
+    scanning=pages; cookie=257; until=millis();
+    // A successful poll can still return control after the deadline.
+    assert(complete_page(cookie)<0 && scan.ack && scan.changing && scan.fb==5);
+    until=millis()+2000;
     uint64_t event;
     assert(complete_page(256)<0 && scan.fb==5 && scan.ack);
     assert(recv(ack[1],&event,sizeof event,MSG_DONTWAIT)<0 && errno==EAGAIN);
@@ -62,6 +65,16 @@ int main(void) {
     assert(complete_page(257)<0 && !until);
     close(ack[0]);close(ack[1]);
     scan.fb=0; scanning=NULL;
+    // Under continuous primary damage, a waiting game gets one turn.
+    struct client *game=clients+APP_END;
+    struct pollfd turn;
+    game->front=buf; game->pidfd=-1; game->panel.win.sock=queue[0];
+    assert(!game_turn(1,&turn));
+    assert(send(queue[1],"g",1,0)==1);
+    assert(!game_turn(0,&turn) && game_turn(1,&turn) && (turn.revents&POLLIN));
+    assert(recv(turn.fd,data,1,0)==1 && data[0]=='g');
+    game->front=NULL;
+    assert(queued==DAMAGE && rbd_next(data,sizeof data)==200 && queued==REBORROW);
     headless=1; until=0; queued=0;
     // Supersede motion, preserving both sides of a button transition.
     assert(send(queue[1],"pointer 0 0",11,0)==11);

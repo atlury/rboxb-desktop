@@ -587,20 +587,32 @@ int rbd_observe(int reply,uint8_t *data,size_t cap) {
     return 0;
 }
 
+// A complete reply, including all image chunks, shares one deadline.
+static ssize_t response(void *data,size_t cap,int64_t end) {
+    struct pollfd f={service,POLLIN,0};
+    while (wait_before(&f,end)==1) {
+        ssize_t n=recv(service,data,cap,MSG_TRUNC|MSG_DONTWAIT);
+        if (n<0 && (errno==EINTR || errno==EAGAIN)) continue;
+        int64_t now=deadline_ms();
+        if (now>=0 && now<end) return n;
+        break;
+    }
+    return -1;
+}
+
 static int request(int op,const void *input,size_t n,void *out,size_t cap) {
     if (service<0 || n>LIMIT || cap!=LIMIT || !out) return -1;
     struct message m={.op=op};
     if (n) memcpy(m.data,input,n);
     size_t size=sizeof op+n;
     if (TEMP_FAILURE_RETRY(send(service,&m,size,MSG_NOSIGNAL|MSG_DONTWAIT))!=(ssize_t)size) return -1;
-    ssize_t got=TEMP_FAILURE_RETRY(recv(service,&m,sizeof m,MSG_TRUNC));
-    if (got<(ssize_t)sizeof op || got>(ssize_t)sizeof m) {
+    int64_t now=deadline_ms();
+    ssize_t got=now<0?-1:response(&m,sizeof m,now+4000);
+    int bytes=m.op>0?(op==LIST?LIMIT:m.op):0;
+    if (m.op>LIMIT || got!=(ssize_t)sizeof op+bytes) {
         close(service); service=-1; return -1;
     }
-    if (m.op>0) {
-        if (!out || got-sizeof op!=(size_t)(op==LIST?LIMIT:m.op)) return -1;
-        memcpy(out,m.data,got-sizeof op);
-    }
+    if (bytes) memcpy(out,m.data,bytes);
     return m.op;
 }
 
@@ -622,10 +634,11 @@ int rbd_frame(void *bytes,size_t n) {
     int op=IMAGE,pos;
     if (service<0 || !bytes || n!=RGB_BYTES) return -1;
     if (TEMP_FAILURE_RETRY(send(service,&op,sizeof op,MSG_NOSIGNAL|MSG_DONTWAIT))!=sizeof op) goto lost;
-    if (TEMP_FAILURE_RETRY(recv(service,&pos,sizeof pos,MSG_TRUNC))!=sizeof pos) goto lost;
+    int64_t now=deadline_ms();
+    if (now<0 || response(&pos,sizeof pos,now+4000)!=sizeof pos) goto lost;
     if (pos<0) return -1;
     for (size_t off=0;off<n;off+=FRAME_CHUNK)
-        if (TEMP_FAILURE_RETRY(recv(service,(unsigned char *)bytes+off,FRAME_CHUNK,MSG_TRUNC))!=FRAME_CHUNK) goto lost;
+        if (response((unsigned char *)bytes+off,FRAME_CHUNK,now+4000)!=FRAME_CHUNK) goto lost;
     return pos;
 lost:
     close(service); service=-1;

@@ -1,6 +1,6 @@
 namespace rbd
 
-// Lamport SPSC ring with private shadow-copy (anti-TOCTOU), Kung-Morris 1-frame credit,
+// Sequential SPSC model with private slot copies, one frame credit,
 // and Nitpicker Take Control (Human | Agent) mutual exclusion (pattern D10).
 
 const RING_CAP: u64 = 8
@@ -27,11 +27,16 @@ struct SpscRing {
     tail: u64 = 0, // consumer reads here
 }
 
-// Copy caller bytes into private slot BEFORE advancing head (eliminates shared-mem TOCTOU).
+// Callers serialize access. Copy bytes into the slot before publishing the head.
 fn ring_push(mut r: SpscRing, payload: [u8; 16], len: u64, seq: u64) -> u8 {
     if len > SLOT_BYTES { return WIRE_ERR_TOO_LARGE }
     if r.head < r.tail || r.head - r.tail > RING_CAP { return WIRE_ERR_FULL }
     if r.head - r.tail >= RING_CAP { return WIRE_ERR_FULL }
+    // At most seven slots are live, all in the last aligned block.
+    if r.head == std.u64.MAX {
+        r.tail = r.tail & RING_MASK
+        r.head = RING_MASK
+    }
     let idx = r.head & RING_MASK
     let slot = RingSlot { len, seq }
     for i: u64 in 0..len { slot.data[i] = payload[i] }
@@ -61,14 +66,14 @@ struct CreditState {
 }
 
 fn credit_conserved(s: CreditState) -> bool {
-    let inflight = if s.in_flight { 1u8 } else { 0u8 }
-    s.credits + inflight == 1 && s.drawn_epoch <= s.latest_epoch
+    s.controller <= CTRL_HUMAN && s.drawn_epoch <= s.latest_epoch &&
+        s.credits == (if s.in_flight { 0u8 } else { 1u8 })
 }
 
 fn credit_submit(mut s: CreditState, epoch: u32, actor: u8) -> u8 {
     if actor != CTRL_AGENT && actor != CTRL_HUMAN { return WIRE_ERR_HUMAN_CTRL }
     if actor != CTRL_HUMAN && s.controller == CTRL_HUMAN { return WIRE_ERR_HUMAN_CTRL }
-    if s.credits == 0 || s.in_flight { return WIRE_ERR_NO_CREDIT }
+    if !credit_conserved(s) || s.in_flight { return WIRE_ERR_NO_CREDIT }
     if epoch > s.latest_epoch { s.latest_epoch = epoch }
     s.credits -= 1
     s.in_flight = true
@@ -77,7 +82,7 @@ fn credit_submit(mut s: CreditState, epoch: u32, actor: u8) -> u8 {
 }
 
 fn credit_retire(mut s: CreditState) -> bool {
-    if !s.in_flight { return false }
+    if !s.in_flight || !credit_conserved(s) { return false }
     s.in_flight = false
     s.credits += 1
     true
@@ -89,6 +94,36 @@ fn credit_resize(mut s: CreditState, new_epoch: u32) {
 
 fn credit_take_human(mut s: CreditState) { s.controller = CTRL_HUMAN }
 fn credit_give_agent(mut s: CreditState) { s.controller = CTRL_AGENT }
+
+// Check the projection of FrameCredit.tla onto the five stored fields.
+// The actor that submitted a frame need not control it at retirement.
+fn credit_grid(bound: u32) -> u64 {
+    for latest: u32 in 0..bound { for drawn: u32 in 0..(latest+1) {
+        for epoch: u32 in 0..bound { for bits: u8 in 0..8 {
+            let busy = (bits & 4) != 0
+            let actor = (bits >> 1) & 1
+            let ctrl = bits & 1
+            let s = CreditState { controller: ctrl, latest_epoch: latest, drawn_epoch: drawn,
+                in_flight: busy, credits: if busy { 0u8 } else { 1u8 } }
+            let high = if latest >= epoch { latest } else { epoch }
+            let t = s
+            credit_resize(mut t, epoch)
+            if !credit_conserved(t) || t.latest_epoch != high || t.drawn_epoch != drawn || t.in_flight != busy { return 401 }
+            t = s
+            let rc = credit_submit(mut t, epoch, actor)
+            let denied = actor == CTRL_AGENT && ctrl == CTRL_HUMAN
+            if rc != (if denied { WIRE_ERR_HUMAN_CTRL } else if busy { WIRE_ERR_NO_CREDIT } else { WIRE_OK_CODE }) { return 402 }
+            let accepted = !busy && !denied
+            if !credit_conserved(t) || t.controller != ctrl || t.in_flight != (busy || accepted) { return 403 }
+            if accepted {
+                if t.latest_epoch != high || t.drawn_epoch != high { return 404 }
+            } else if t.latest_epoch != latest || t.drawn_epoch != drawn { return 405 }
+            credit_take_human(mut t)
+            if credit_retire(mut t) != (busy || accepted) || t.controller != CTRL_HUMAN || t.in_flight || !credit_conserved(t) { return 406 }
+        } }
+    } }
+    0
+}
 
 fn wire_counterexample() -> u64 {
     // 1..50: SPSC ring capacity, FIFO order, wrap-around, and anti-TOCTOU shadow copy.
@@ -123,7 +158,12 @@ fn wire_counterexample() -> u64 {
     // 210+: Oversized payload rejected before mutation.
     if ring_push(mut r, extra, 17, 99) != WIRE_ERR_TOO_LARGE || r.head != r.tail { return 210 }
 
-    // 300+: Exhaustive 1-frame credit conservation & Take Control mutual exclusion.
+    r = SpscRing { head: std.u64.MAX-7, tail: std.u64.MAX-7 }
+    for i: u64 in 0..8 { if ring_push(mut r,extra,1,i)!=WIRE_OK_CODE { return 211 } }
+    for i: u64 in 0..8 { if ring_pop(mut r,mut popped)!=WIRE_OK_CODE || popped.seq!=i { return 212 } }
+    let invalid = CreditState { credits: 255, in_flight: true }
+    if credit_conserved(invalid) || credit_retire(mut invalid) { return 213 }
+    // 300+: Take Control scenarios followed by the bounded transition grid.
     for init_ctrl: u8 in 0..2 {
         let s = CreditState { controller: init_ctrl }
         if !credit_conserved(s) { return 300 + init_ctrl.to_u64() }
@@ -147,11 +187,12 @@ fn wire_counterexample() -> u64 {
         if s.drawn_epoch != 5 || !credit_conserved(s) { return 331 }
         if !credit_retire(mut s) || !credit_conserved(s) { return 332 }
     }
-    0
+    credit_grid(4)
 }
 
 const WIRE_OK: Verified = Verified(wire_counterexample())
 
 test "wire spsc credit and take-control invariants" {
     assert wire_counterexample() == 0
+    assert credit_grid(8) == 0
 }

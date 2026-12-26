@@ -19,9 +19,15 @@ function finish() {
     $("#apps").disabled=$("#play").disabled=true;
     $("#nodes").replaceChildren();$("#title").textContent="";
     ctx.clearRect(0,0,1280,800);
-    if (audio) audio.close();
+    if (audio) { audio.close();audio=null; }
+    remote=false;
     $("#file").disabled=false;
-    if (remote) media.hidden=true;
+    if (!film.hidden) {
+        film.hidden=media.hidden=true;
+        film.getContext("2d").clearRect(0,0,film.width,film.height);
+        delete film.dataset.frame;
+        $("#source").textContent="";
+    }
 }
 function event(code,data="") {
     if (closed) return;
@@ -30,7 +36,7 @@ function event(code,data="") {
     const body=new Uint8Array(1+b.length);
     body[0]=code.charCodeAt(0); body.set(b,1);
     queue=queue.then(async()=>{
-        if (!closed) check((await fetch("/event",{method:"POST",headers,body})).ok);
+        if (!closed) check((await fetch("/event",{method:"POST",headers,body,signal:session.signal})).ok);
     }).catch(finish).finally(()=>{queued--;});
     return queue;
 }

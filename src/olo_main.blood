@@ -132,7 +132,7 @@ fn human_click_xy(mut srv: DisplayServer, x: i32, y: i32) -> u8 {
     let n = arena.nodes[hit]
     srv.screens[0].px = x
     srv.screens[0].py = y
-    srv.screens[0].clicks += 1
+    if srv.screens[0].clicks != std.u64.MAX { srv.screens[0].clicks += 1 }
     if n.role == ROLE_BUTTON {
         srv.screens[0].focused_win = NAME_DESKCALC
         calc_press(mut srv.screens[0].calc, n.name_id)

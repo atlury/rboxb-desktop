@@ -63,6 +63,19 @@ async def protocol():
     # Cancel a reader with more than asyncio's pipe buffer outstanding.
     async with m.child(sys.executable,"-c","import os;os.write(1,bytes(4000000))"):
         await asyncio.sleep(.1)
+    # The virtual compositor emits one screen followed by at most one tree.
+    image=workspace(1)
+    screen=b"screen rbs1 %d\n"%len(image)+image
+    tree=b'{"window":1}\n'
+    for data in (screen+screen,screen+tree+tree,tree,screen+tree+b'end\n'):
+        source=asyncio.StreamReader()
+        source.feed_data(data)
+        source.feed_eof()
+        s=m.Session(None,SimpleNamespace(stdout=source),None,None)
+        response=s.pending=asyncio.get_running_loop().create_future()
+        try: await s.events()
+        except ValueError: assert not response.done() and data!=screen+tree+b'end\n'
+        except EOFError: assert response.result()==(image,tree.strip())
     # Closing a view cancels the producer without granting input.
     stream=asyncio.StreamReader()
     stream.feed_data(m.U32.pack(1)+b"S")

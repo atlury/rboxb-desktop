@@ -1,11 +1,7 @@
 namespace rbd
 
-// Pillar 1: BeOS-inspired lock-free multi-thread runtime model (Gate #41 — BRTK_OK).
-// Pure float-free Blood, zero .Fs, zero FFI:
-//   A. Per-window independent ownership/lock slots (stalling win A never stalls win B!)
-//   B. Dedicated high-priority InputRing (enqueue NEVER waits on renderer or frame commit!)
-//   C. Independent 48 kHz sample-clock AudioClockState (video stalls NEVER block audio!)
-//   D. Dormant-until-used SubsystemMask & blocking wait contract (zero background polling!).
+// Sequential mailbox, wait and sample-clock models (BRTK_OK). Calls are
+// serialized. These transitions do not model OS scheduling or hardware timing.
 
 const RT_MAX_WINS: u64 = 8
 const RT_INPUT_CAP: u64 = 16
@@ -51,7 +47,7 @@ struct RtInputRing {
 
 // Each mailbox has one owner. Indices stay in range even after arbitrary wraps.
 fn rt_input_enqueue(mut r: RtInputRing, ev: RtInputEvent) -> u8 {
-    if r.count >= RT_INPUT_CAP {
+    if r.tail >= RT_INPUT_CAP || r.count >= RT_INPUT_CAP {
         if r.dropped < 0xffffffffffffffff { r.dropped += 1 }
         return RT_ERR_FULL
     }
@@ -61,7 +57,7 @@ fn rt_input_enqueue(mut r: RtInputRing, ev: RtInputEvent) -> u8 {
 }
 
 fn rt_input_dequeue(mut r: RtInputRing, mut out: RtInputEvent) -> bool {
-    if r.count == 0 { return false }
+    if r.tail >= RT_INPUT_CAP || r.count == 0 || r.count > RT_INPUT_CAP { return false }
     out = r.slots[r.tail]
     r.tail = (r.tail + 1) & RT_INPUT_MASK
     r.count -= 1
@@ -69,7 +65,7 @@ fn rt_input_dequeue(mut r: RtInputRing, mut out: RtInputEvent) -> bool {
 }
 
 // Independent 48 kHz audio clock (240 frames = 5000 us period cadence).
-// Video frame stalls NEVER block audio_advance_period!
+// Video state is not an input to the sample count transition.
 @derive(Copy)
 struct AudioClockState {
     sample_rate: u32 = 48000,
@@ -80,26 +76,33 @@ struct AudioClockState {
     video_pts_us: u64 = 0,
 }
 
+fn rt_add(counter:u64,increment:u64)->u64 {
+    if counter>std.u64.MAX-increment { std.u64.MAX } else { counter+increment }
+}
+
 fn audio_clock_us(a: AudioClockState) -> u64 {
     if a.sample_rate == 0 { return 0 }
-    // Overflow-safe integer microseconds: (periods * period_frames * 1_000_000) / sr.
+    // Saturate only if elapsed microseconds cannot be represented.
     let q = a.samples_played / a.sample_rate.to_u64()
     let rem = a.samples_played % a.sample_rate.to_u64()
-    q * 1000000 + (rem * 1000000) / a.sample_rate.to_u64()
+    if q>std.u64.MAX/1000000 { return std.u64.MAX }
+    rt_add(q*1000000, (rem*1000000)/a.sample_rate.to_u64())
 }
 
 fn audio_advance_period(mut a: AudioClockState, ring_frames: u64) {
     let need = a.period_frames.to_u64()
-    if ring_frames < need { a.underruns += 1 }
-    a.samples_played += need
-    a.periods += 1
+    if ring_frames < need { a.underruns = rt_add(a.underruns,1) }
+    a.samples_played = rt_add(a.samples_played,need)
+    a.periods = rt_add(a.periods,1)
 }
 
 // Signed A/V sync offset (video_pts - audio_clock) in microseconds (video follows audio!).
 fn av_sync_drift_us(a: AudioClockState) -> i64 {
     let au = audio_clock_us(a)
-    if a.video_pts_us >= au { (a.video_pts_us - au).to_i64() }
-    else { -((au - a.video_pts_us).to_i64()) }
+    let ahead = a.video_pts_us >= au
+    let delta = if ahead { a.video_pts_us-au } else { au-a.video_pts_us }
+    if delta>std.i64.MAX.to_u64() { return if ahead { std.i64.MAX } else { std.i64.MIN } }
+    if ahead { delta.to_i64() } else { -delta.to_i64() }
 }
 
 // ---------- Delay-Locked Loop (DLL) / PI servo (Adriaensen, LAC 2005) ----------
@@ -119,11 +122,18 @@ struct AudioDllState {
     last_err_ns: i64 = 0,
 }
 
+// 0..1 gains leave the corrected prediction between the two timestamps.
+fn dll_gain(err:i64,gain:i64)->i64 { (err/1024)*gain + ((err%1024)*gain)/1024 }
+fn dll_add(x:i64,y:i64)->i64 {
+    if y>0 && x>std.i64.MAX-y { std.i64.MAX } else { x+y }
+}
 fn audio_dll_step(mut d: AudioDllState, wake_ns: i64) -> i64 {
+    if wake_ns<0 || d.t1_ns<0 || d.e2_ns<0 || d.period_nom_ns<=0 || d.period_nom_ns>1000000000 ||
+        d.gain_b_q10<0 || d.gain_b_q10>1024 || d.gain_c_q10<0 || d.gain_c_q10>1024 { return d.rate_adj_ppb }
     if !d.initialized {
         d.initialized = true
         d.t0_ns = wake_ns
-        d.t1_ns = wake_ns + d.period_nom_ns
+        d.t1_ns = dll_add(wake_ns,d.period_nom_ns)
         d.e2_ns = d.period_nom_ns
         d.last_err_ns = 0
         d.rate_adj_ppb = 0
@@ -132,8 +142,8 @@ fn audio_dll_step(mut d: AudioDllState, wake_ns: i64) -> i64 {
     let e = wake_ns - d.t1_ns
     d.last_err_ns = e
     let t0 = d.t1_ns
-    let t1 = t0 + ((d.gain_b_q10 * e) / 1024) + d.e2_ns
-    let e2 = d.e2_ns + ((d.gain_c_q10 * e) / 1024)
+    let t1 = dll_add(t0+dll_gain(e,d.gain_b_q10),d.e2_ns)
+    let e2 = dll_add(d.e2_ns,dll_gain(e,d.gain_c_q10))
     // Clamp e2 within +/- 5000 ppm (+/- 0.5%) of nominal period.
     let max_delta = d.period_nom_ns / 200
     if e2 > d.period_nom_ns + max_delta { e2 = d.period_nom_ns + max_delta }
@@ -166,11 +176,11 @@ fn rt_win_commit(mut rt: BeosRuntime, win_id: u64, pts_us: u64, dirty: u32) -> u
     if win_id >= RT_MAX_WINS || !rt.wins[win_id].active { return RT_ERR_BAD_WIN }
     if rt.wins[win_id].stalled || rt.wins[win_id].owner_locked { return RT_ERR_STALLED }
     if dirty == 0 {
-        rt.skipped_frames += 1 // damage-only: zero work when nothing changed!
+        rt.skipped_frames = rt_add(rt.skipped_frames,1) // damage-only: zero work when nothing changed!
         return RT_OK
     }
     rt.wins[win_id].owner_locked = true
-    rt.wins[win_id].commits += 1
+    rt.wins[win_id].commits = rt_add(rt.wins[win_id].commits,1)
     rt.wins[win_id].last_pts_us = pts_us
     rt.wins[win_id].dirty_bits = dirty
     rt.wins[win_id].owner_locked = false
@@ -178,7 +188,7 @@ fn rt_win_commit(mut rt: BeosRuntime, win_id: u64, pts_us: u64, dirty: u32) -> u
     RT_OK
 }
 
-// High-priority input dispatch: succeeds even when target window is stalled in a slow draw!
+// A stalled window can still accept input until its own mailbox fills.
 fn rt_dispatch_input(mut rt: BeosRuntime, win_id: u8, kind: u8, code: u16, ts_us: u64) -> u8 {
     if win_id.to_u64() >= RT_MAX_WINS || !rt.wins[win_id.to_u64()].active { return RT_ERR_BAD_WIN }
     rt.active_subsystems = rt.active_subsystems | SUB_INPUT
@@ -259,6 +269,16 @@ fn brtk_counterexample() -> u64 {
     // Extreme runaway wake timestamp (+1s) MUST clamp e2 within +/- 0.5% (5000 ppm).
     let _ = audio_dll_step(mut dll, t + 2000000000)
     if dll.rate_adj_ppb > 5000000 || dll.rate_adj_ppb < -5000000 { return 16 }
+    let high = AudioClockState { samples_played:std.u64.MAX-1, periods:std.u64.MAX, underruns:std.u64.MAX }
+    audio_advance_period(mut high,0)
+    if high.samples_played!=std.u64.MAX || high.periods!=std.u64.MAX || high.underruns!=std.u64.MAX { return 23 }
+    if audio_clock_us(high)!=std.u64.MAX || av_sync_drift_us(high)!=std.i64.MIN { return 24 }
+    if av_sync_drift_us(AudioClockState { video_pts_us:std.u64.MAX })!=std.i64.MAX { return 25 }
+    let servo=AudioDllState {}
+    if audio_dll_step(mut servo,std.i64.MAX)!=0 || servo.t1_ns!=std.i64.MAX { return 26 }
+    if audio_dll_step(mut servo,0)!= -5000000 || audio_dll_step(mut servo,-1)!= -5000000 { return 27 }
+    let invalid=AudioDllState { period_nom_ns:0 }
+    if audio_dll_step(mut invalid,1)!=0 || invalid.initialized { return 28 }
     0
 }
 

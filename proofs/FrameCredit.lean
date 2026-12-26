@@ -84,4 +84,11 @@ theorem double_retire_none {s s' : CreditState} (h : retire s = some s') :
   · contradiction
   · cases h; simp [retire]
 
+-- Taking control does not revoke or duplicate an already-admitted frame.
+theorem takeover_retirable {s : CreditState} (hc : conserved s) (pending : s.inFlight = true) :
+    ∃ r, retire (takeHuman s) = some r ∧ r.controller = .human ∧
+      r.credits = 1 ∧ r.inFlight = false ∧ r.drawn = s.drawn := by
+  simp [conserved, pending] at hc
+  simp [retire, takeHuman, pending, hc.1]
+
 end RbdCredit

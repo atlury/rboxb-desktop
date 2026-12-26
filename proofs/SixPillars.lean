@@ -1,9 +1,9 @@
--- Unbounded Lean 4.37.1 formal proofs for the 6 deep pillars (zero sorry, zero axioms).
+-- Abstract arithmetic and transition lemmas for selected runtime models.
 -- Mirrors rboxb-desktop/src/{sandbox_rt,perf_rt,beos_rt,enterprise_rt}.blood.
 namespace RbdSixPillars
 
 -- 1. SandboxSpec monotonic privilege derivation forms a genuine partial order
---    (reflexive, transitive, antisymmetric) for ALL unbounded Nat/Bool values.
+--    on the subdomain with noNewPrivs enabled.
 structure SandboxSpec where
   tier       : Nat
   landlock   : Nat
@@ -61,7 +61,7 @@ theorem sandbox_derive_antisymm {a b : SandboxSpec}
       _ = b.nsFlags := han_ns
   cases a; cases b; simp_all
 
--- 2. Explicit TimelineFence monotonic safety for ALL Nat sequences.
+-- 2. Timeline fence submissions fail at u64 exhaustion.
 structure TimelineFence where
   submitted : Nat
   signaled  : Nat
@@ -69,17 +69,25 @@ structure TimelineFence where
 
 def fenceInv (f : TimelineFence) : Prop := f.signaled ≤ f.submitted
 
-def fenceSubmit (f : TimelineFence) : TimelineFence :=
-  { f with submitted := f.submitted + 1 }
+def fenceSubmit (f : TimelineFence) : Option TimelineFence :=
+  if f.submitted = 18446744073709551615 then none
+  else some { f with submitted := f.submitted + 1 }
 
 def fenceSignal (f : TimelineFence) (val : Nat) : Option TimelineFence :=
   if val > f.signaled ∧ val ≤ f.submitted then some { f with signaled := val } else none
 
 def safeToReuse (f : TimelineFence) (bufFence : Nat) : Prop := bufFence ≤ f.signaled
 
-theorem fence_submit_preserves (f : TimelineFence) (h : fenceInv f) :
-    fenceInv (fenceSubmit f) := by
-  unfold fenceInv fenceSubmit at *; dsimp; omega
+theorem fence_submit_preserves {f g : TimelineFence} (h : fenceInv f)
+    (fits : f.submitted ≤ 18446744073709551615) (ok : fenceSubmit f = some g) :
+    fenceInv g ∧ g.submitted = f.submitted + 1 ∧ g.submitted ≤ 18446744073709551615 := by
+  unfold fenceSubmit at ok
+  split at ok
+  · contradiction
+  · cases ok; unfold fenceInv at *; dsimp; omega
+
+theorem fence_exhausted (f : TimelineFence) (h : f.submitted = 18446744073709551615) :
+    fenceSubmit f = none := by simp [fenceSubmit, h]
 
 theorem fence_signal_preserves {f f' : TimelineFence} {val : Nat}
     (hs : fenceSignal f val = some f') : fenceInv f' := by
@@ -99,7 +107,7 @@ theorem fence_reuse_implies_submitted {f : TimelineFence} {bf : Nat}
     (hinv : fenceInv f) (hr : safeToReuse f bf) : bf ≤ f.submitted := by
   unfold fenceInv safeToReuse at *; omega
 
--- 3. Bounded SPSC Ring invariant (Lamport 1977 / Lê et al. 2013) for ALL Nat states.
+-- 3. Logical ring positions (physical cursor rebasing is in CoreParity).
 structure RingIdx where
   head : Nat
   tail : Nat
@@ -109,10 +117,10 @@ structure RingIdx where
 def ringInv (r : RingIdx) : Prop := r.tail ≤ r.head ∧ r.head - r.tail ≤ r.cap
 
 def ringPush (r : RingIdx) : Option RingIdx :=
-  if r.head - r.tail < r.cap then some { r with head := r.head + 1 } else none
+  if r.tail ≤ r.head ∧ r.head - r.tail < r.cap then some { r with head := r.head + 1 } else none
 
 def ringPop (r : RingIdx) : Option RingIdx :=
-  if r.tail < r.head then some { r with tail := r.tail + 1 } else none
+  if r.tail < r.head ∧ r.head - r.tail ≤ r.cap then some { r with tail := r.tail + 1 } else none
 
 theorem ring_push_preserves {r r' : RingIdx} (h : ringInv r) (hp : ringPush r = some r') :
     ringInv r' := by
@@ -148,14 +156,14 @@ theorem top_left_partition (dx dy : Int) (hne : dx ≠ 0 ∨ dy ≠ 0) :
       · simp [hp]; omega
       · simp [hp]; omega
 
--- 5. RFC 6479 sliding-window replay acceptance soundness (window width W).
+-- 5. Window age predicate only. Duplicate rejection is a separate check.
 def rfc6479TooOld (W lastSeq seq : Nat) : Bool := decide (seq + W ≤ lastSeq)
 
 theorem rfc6479_rejects_old (W lastSeq seq : Nat) (h : seq + W ≤ lastSeq) :
     rfc6479TooOld W lastSeq seq = true := by
   unfold rfc6479TooOld; simp [h]
 
-theorem rfc6479_accepts_in_window (W lastSeq seq : Nat) (h : lastSeq < seq + W) :
+theorem rfc6479_in_window_not_too_old (W lastSeq seq : Nat) (h : lastSeq < seq + W) :
     rfc6479TooOld W lastSeq seq = false := by
   unfold rfc6479TooOld; simp; omega
 

@@ -586,15 +586,17 @@ fn session_counterexample() -> u64 {
     mouse_box(mut signed,std.i32.MIN,-1,4,3,b"Edge")
     if !std.bytes.eq(signed.view_of(),b"target -2147483648 -1 4 3 Edge\n") { return 1598 }
     if PANEL_GAME!=APPS+1 || panel_icon(PANEL_GAME)==0 || panel_name(PANEL_GAME).len==0 { return 1599 }
-    let widths: [i32;8]=[800,1280,1288,1289,1608,1609,1920,2560]
-    let heights: [i32;6]=[600,799,800,979,980,1600]
-    for a: u64 in 0..8 {
-        for b: u64 in 0..6 {
+    let widths: [i32;12]=[800,1280,1288,1289,1499,1500,1608,1609,1911,1912,1920,2560]
+    let heights: [i32;8]=[600,799,800,979,980,1059,1060,1600]
+    for a: u64 in 0..widths.len {
+        for b: u64 in 0..heights.len {
             let m=panel_layout(widths[a],heights[b])
+            if m.count!=APPS.to_u64() { return 1597 }
             for i: u64 in 0..m.count {
                 let win=m.wins[i]
                 if win.id!=i.to_u8()+1 || win.x<12 || win.y<12 || win.x+win.w>widths[a]-196 ||
-                    win.y+win.h>heights[b]-12 || win.w<378 || win.h<342 { return 1+(a*6+b)*24+i }
+                    win.y+win.h>heights[b]-12 || win.w<win.min_w || win.h<win.min_h || win.min_w<378 || win.min_h<342 ||
+                    (win.state==WIN_CLOSED)!=(i>=4) { return 1600+(a*heights.len+b)*m.count+i }
             }
         }
     }

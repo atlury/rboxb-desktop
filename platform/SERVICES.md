@@ -1,6 +1,6 @@
 # Optional desktop services
 
-The [separate OS project](https://github.com/atlury/rboxb-services/tree/1868c86e5b207eaf6a6ba5cb9ac6dd72618ba009) supplies the workers. The [desktop build adapter](services.py) takes their sources from that exact Git commit in the adjacent rboxb-services checkout. Uncommitted changes in either sibling checkout do not change a pinned build.
+The [separate OS project](https://github.com/atlury/rboxb-services/tree/b56a727bdc55dd0f4660d279ad8c056e5b770cb9) supplies the workers. The [desktop build adapter](services.py) takes their sources from that exact Git commit in the adjacent rboxb-services checkout. Uncommitted changes in either sibling checkout do not change a pinned build.
 
 **Updates** manages a private installation. **Preferences → Devices** and **Drive Setup → Manage** use the account's existing permissions. Each window gets a separate Blood worker on demand. The default USB trial leaves these workers off. Virtual sessions never start them. Keymap and Media work independently.
 
@@ -8,7 +8,7 @@ The [separate OS project](https://github.com/atlury/rboxb-services/tree/1868c86e
 
 ![The Updates window showing a private test package changing from version 1-r0 to 2-r0](gallery/update-review.png)
 
-1. **Check** asks [zpk](https://github.com/atlury/rboxb/blob/b028a6e877b2a45af58221f1423ad59637e34a98/zpk/TRANSACTIONS.md#repository-approvals) to check the accepted release, authenticate the local index and packages, resolve dependencies and build the proposed tree in memory. The installed files stay as they are. A dash means the package is absent on that side. Bytes are archive sizes, even for already downloaded packages. **Current** means the proposed tree matches the installation.
+1. **Check** asks [zpk](https://github.com/atlury/rboxb/blob/93cb6aac28a11b6f84bed76c1a9628423f298ac3/zpk/TRANSACTIONS.md#repository-approvals) to check the accepted release, authenticate the local index and packages, resolve dependencies and build the proposed tree in memory. The installed files stay as they are. A dash means the package is absent on that side. Bytes are archive sizes, even for already downloaded packages. **Current** means the proposed tree matches the installation.
 2. Read the installed and proposed versions. Use **Down** to read longer reports. **Update** opens a confirmation. **Cancel** returns to the report. **Confirm** sends the full 64-digit plan ID back to the same worker. Only a prefix is displayed.
 3. The worker accepts only its most recent matching plan. Under publication locks, zpk compares the operation, target path, installed tree and proposed tree. An upgrade also binds the signed index and signing key. On a mismatch, inspect the changes and check again. A plan ID conveys no privileges. It carries no expiry of its own.
 4. **Audit** compares managed files and permissions against package records. M marks modified content, A changed attributes, P changed permissions and X a missing entry. **Review rollback** looks for a unique predecessor of this exact tree. **Rollback** followed by **Confirm** restores that entire tree, including local files and configuration. File-only changes can have an empty package list.

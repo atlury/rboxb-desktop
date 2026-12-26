@@ -27,14 +27,14 @@ fn div_euclid_i64(num: i64, denom: i64) -> i64 {
     if r < 0 { q - 1 } else { q }
 }
 
-// Overflow-free floor((a * b) / d) for positive d and non-negative b (total over ALL i64, incl. i64::MIN!).
+// Cumulative weight fraction 0 <= b <= d. Result magnitude cannot exceed |a|.
 fn mul_div_euclid_i64(a: i64, b: i64, d: i64) -> i64 {
-    if a == 0 || b == 0 || d <= 0 { return 0 }
+    if a == 0 || b <= 0 || b > d { return 0 }
     let neg = a < 0
     let aa = if a == (-9223372036854775807i64 - 1i64) { 9223372036854775808u64 } else if neg { (-a).to_u64() } else { a.to_u64() }
     let bb = b.to_u64()
     let dd = d.to_u64()
-    // Binary peasant multiply keeping (q, r) in [0, dd): works for all |a| < d < 2^62!
+    // Keep each remainder below dd and avoid forming the full product.
     let q = 0u64
     let r = 0u64
     let cur_q = aa / dd
@@ -50,6 +50,7 @@ fn mul_div_euclid_i64(a: i64, b: i64, d: i64) -> i64 {
             if cur_r >= dd - cur_r { cur_q += 1; cur_r = cur_r - (dd - cur_r) } else { cur_r = cur_r << 1 }
         }
     }
+    if q == 9223372036854775808u64 { return std.i64.MIN }
     if neg { if r == 0 { -(q.to_i64()) } else { -(q.to_i64()) - 1 } } else { q.to_i64() }
 }
 
@@ -59,7 +60,8 @@ fn allot_integer(delta: i64, weights: [u32; 16], n: u64, mut out: [i64; 16]) -> 
     if n > MAX_ALLOT_ITEMS { return false }
     let total_w = 0i64
     for i: u64 in 0..n { total_w += weights[i].to_i64(); out[i] = 0 }
-    if n == 0 || delta == 0 || total_w <= 0 { return true }
+    if total_w == 0 { return delta == 0 }
+    if delta == 0 { return true }
     let q_base = delta / total_w
     let r_base = delta % total_w
     let cum_w = 0i64
@@ -79,14 +81,20 @@ fn glue_solve(items: [Glue1D; 16], n: u64, target_px: i64, mut out: [i64; 16]) -
     if n > MAX_ALLOT_ITEMS { return false }
     let frozen: [bool; 16] = [false; 16]
     let base_sum = 0i64
+    let low = 0i64; let high = 0i64
     for i: u64 in 0..n {
         let nat = items[i].nat_px.to_i64()
         let lo = items[i].min_px.to_i64()
         let hi = items[i].max_px.to_i64()
+        if lo>hi { return false }
         let clamped = if nat < lo { lo } else if nat > hi { hi } else { nat }
         out[i] = clamped
         base_sum += clamped
+        low += if items[i].shrink==0 { clamped } else { lo }
+        high += if items[i].stretch==0 { clamped } else { hi }
     }
+    // Check feasibility before subtracting the bounded sum from an i64 target.
+    if target_px<low || target_px>high { return false }
     let growing = target_px >= base_sum
     for _: u64 in 0..n {
         let cur_sum = 0i64
@@ -101,7 +109,7 @@ fn glue_solve(items: [Glue1D; 16], n: u64, target_px: i64, mut out: [i64; 16]) -
             }
         }
         let rem = target_px - cur_sum
-        if rem == 0 || !any_flex { return true }
+        if rem == 0 || !any_flex { return rem == 0 }
         let deltas: [i64; 16] = [0i64; 16]
         if !allot_integer(rem, weights, n, mut deltas) { return false }
         let froze_any = false
@@ -222,7 +230,13 @@ fn layout_counterexample() -> u64 {
     let gout: [i64; 16] = [0i64; 16]
     if !glue_solve(gs, 2, 100, mut gout) { return 830 }
     if gout[0] != 30 || gout[1] != 70 { return 831 } // item 0 clamped at 30, item 1 gets exact remainder 70!
-    // Total mul_div_euclid_i64 on i64::MIN never traps!
+    if glue_solve(gs,2,std.i64.MAX,mut gout) || glue_solve(gs,2,std.i64.MIN,mut gout) { return 833 }
+    gs[1].stretch=0
+    if glue_solve(gs,2,51,mut gout) || !glue_solve(gs,2,50,mut gout) || gout[0]!=30 || gout[1]!=20 { return 834 }
+    if allot_integer(1,[0u32;16],16,mut gout) { return 835 }
+    if mul_div_euclid_i64(std.i64.MIN,3,3)!=std.i64.MIN { return 836 }
+    if !allot_integer(std.i64.MIN,[std.u32.MAX;16],16,mut gout) { return 837 }
+    for share in gout { if share!=std.i64.MIN/16 { return 838 } }
     let min_i = -9223372036854775807i64 - 1i64
     if mul_div_euclid_i64(min_i, 1, 2) != -4611686018427387904i64 { return 832 }
     0

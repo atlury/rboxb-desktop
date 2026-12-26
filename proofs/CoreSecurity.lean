@@ -1,4 +1,4 @@
--- Unbounded Lean 4.37.1 proofs for core security invariants (zero sorry, zero axioms).
+-- Abstract projection of selected checks. Parsing, OS isolation and scheduling are external.
 -- Mirrors rboxb-desktop/src/{auth,daemon_core,bfs_wal}.blood.
 namespace RbdCoreSecurity
 
@@ -47,24 +47,24 @@ theorem attenuate_chain_sound {root t1 t2 : TokenCap} {p1 s1 e1 p2 s2 e2 : Nat}
     (h2 : attenuate t1 p2 s2 e2 b y f = some t2) : capSubset t2 root :=
   capSubset_trans (attenuate_monotone h2) (attenuate_monotone h1)
 
--- 2. DaemonBroker cross-client non-interference: owner commit NEVER alters another client!
+-- 2. After a live client and slot have been resolved, commit updates only owner credit fields.
 structure ClientSlot where
   cid      : Nat
   credits  : Nat
   inFlight : Nat
   deriving DecidableEq, Repr
 
-def commitFrame (owner : Nat) (caller : ClientSlot) : Option ClientSlot :=
+def commitFrame (owner epoch : Nat) (caller : ClientSlot) : Option ClientSlot :=
   if caller.cid ≠ owner then none
-  else if caller.credits = 0 then none
+  else if epoch = 4294967295 ∨ caller.credits = 0 then none
   else some { caller with credits := caller.credits - 1, inFlight := caller.inFlight + 1 }
 
-theorem daemon_hijack_rejected {owner : Nat} {caller : ClientSlot}
-    (hne : caller.cid ≠ owner) : commitFrame owner caller = none := by
+theorem daemon_hijack_rejected {owner epoch : Nat} {caller : ClientSlot}
+    (hne : caller.cid ≠ owner) : commitFrame owner epoch caller = none := by
   unfold commitFrame; simp [hne]
 
-theorem daemon_commit_conserves {owner : Nat} {caller caller' : ClientSlot}
-    (h : commitFrame owner caller = some caller') :
+theorem daemon_commit_conserves {owner epoch : Nat} {caller caller' : ClientSlot}
+    (h : commitFrame owner epoch caller = some caller') :
     caller'.credits + caller'.inFlight = caller.credits + caller.inFlight := by
   unfold commitFrame at h
   split at h
@@ -72,6 +72,17 @@ theorem daemon_commit_conserves {owner : Nat} {caller caller' : ClientSlot}
   · split at h
     · contradiction
     · cases h; dsimp; omega
+
+def updateSlot (slots : Fin 8 → ClientSlot) (chosen : Fin 8) (value : ClientSlot) :=
+  fun i => if i = chosen then value else slots i
+
+theorem unchanged_credit (slots : Fin 8 → ClientSlot) (chosen other : Fin 8)
+    (h : other ≠ chosen) (value : ClientSlot) :
+    updateSlot slots chosen value other = slots other := by simp [updateSlot, h]
+
+theorem retire_fits (s : ClientSlot) (total : s.credits + s.inFlight = 4)
+    (pending : 0 < s.inFlight) :
+    s.credits < 4 ∧ (s.credits + 1) + (s.inFlight - 1) = 4 := by omega
 
 -- 3. Model wal_v2_replay_atomic's visible count and committed byte boundary.
 -- CRC, name and record validation are inputs from the decoder.

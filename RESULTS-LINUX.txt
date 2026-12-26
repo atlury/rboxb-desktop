@@ -1,7 +1,7 @@
-Source SHA-256 46681aa640c05b6e084cc9fd665632f211c9db91c878386a57768b680e432264
+Source SHA-256 b1089d790cacdcb85cd6aca7fe326e8c5c29da0a81147b19673f0140a560823f
 Blood dev 11902ea066cac203fd4bf16db17514f1760ec324
 Compiler SHA-256 82bddabc4ae14bd372d4e0c111a84a18c7e43e1549831fa53937b189abdd6b93
-Linux x86_64 combined file size for ten Blood executables = 1,159,240 bytes
+Linux x86_64 combined file size for ten Blood executables = 1,159,352 bytes
 
 === Linux Kernel ===
 Linux 6.8.0-117-generic #117-Ubuntu SMP PREEMPT_DYNAMIC Tue May  5 19:26:24 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
@@ -15,8 +15,8 @@ Linux kernel seccomp BPF verified: allow=OK(exit 0), forbidden getpid=SIGSYS(31)
 BUILT rbd-core (54976B)
 BUILT rbd-view (200408B)
 BUILT rbd-render (104480B)
-BUILT olo-screen (131208B)
-BUILT rbd-desk (262344B)
+BUILT olo-screen (131464B)
+BUILT rbd-desk (262200B)
 BUILT rbd-auth (77680B)
 BUILT rbd-share (82512B)
 BUILT rbd-pqc (54768B)
@@ -36,7 +36,7 @@ Agent framing, PTY cleanup, compiler declarations, A53 attributes and ELF gates 
 Private game cache reuse, version separation and directory checks OK
 360 frames match the expected stripe on every scanline
 Synthetic capture accepts the clean sweep and rejects a mixed frame and truncation
-ok listed=0 picked=1 executed=1 passed=1 failed=0 skipped=0 refused=0
+ok listed=0 picked=2 executed=2 passed=2 failed=0 skipped=0 refused=0
 Private agent socket OK (partial client, isolation, persistent state, shutdown)
 Agent REPL OK (screen 1 only, console commands denied, invalid batch rolled back)
 olo-screen transcript OK (20 nodes, 7+5=12, human Take Control enforced, screen0 untouched)
@@ -85,8 +85,28 @@ scene two clients, stopped peer, revoked and stale actions, resume OK
 === Pillar 5: Live USB Sysfs Deny-by-Default Policy Probe ===
 USB POLICY PROBE OK: approved_kbd=allow mass_storage=deny bad_hid=deny
 === Pillar 6: Live SIMD Throughput Benchmark (Scalar vs SWAR64 vs AVX2) ===
-PERF SIMD OK: scalar=400Mpx/s swar64=393Mpx/s(exact) avx2=499Mpx/s(exact) avx2_nt=509Mpx/s(exact)
+PERF SIMD OK: scalar=419Mpx/s swar64=423Mpx/s(exact) avx2=526Mpx/s(exact) avx2_nt=525Mpx/s(exact)
 === ALL LINUX VM CHECKS PASSED ===
+
+=== Linux executable hashes from this run ===
+Program, bytes, SHA-256, prepared Blood file count
+rbd-core 54976 c33a047bb46dacba1c533388034522915e64e96407bab13185f8527e26b7f949 50
+rbd-view 200408 a959b39bcd3283c67c10d23bbd7a7da3548c9109699ff0a01eceb7a818543019 14
+rbd-render 104480 7972baf8c421143b2ce19cd242440b74c5e27d925a5eff76ad6bb9ea01b77358 14
+olo-screen 131464 2251c3021b251f1573fb7c0cab03862bf542b71c5c58e585e8c09920b8b3704a 18
+rbd-desk 262200 8317454a1dd96a290c437a753874113760378b33f5d968b5da9798b71349be16 49
+rbd-auth 77680 292452f53f25686662dd3e3b8aa1d722d723faa1685fb78d7b92f7f996a18ea9 4
+rbd-share 82512 87b5dc12adc5724aac3ac17fb803fdd4317f77b6271f733022d9f2a35435bc88 5
+rbd-pqc 54768 213397098cf4b0b23df53d133ad790805f83053e5c2d81c4c8f54ae0bb48dd68 5
+rbd-pqc-wire 93856 0067373e96c30c369f3d9aba0b291ad4385f6c2169c80c0e1f2e92d92befc410 7
+rbd-mldsa 97008 89bc644720ceb6a7f65e0cf7d915e6d50bef8015363fa1d010c608804dc6b704 6
+
+Repeated builds of the same rbd-render inputs with isolated compiler caches
+produced two binaries of 104448 and 104480 bytes. Both appeared with one
+build job and with two. The smaller binary had SHA-256
+f3572385c435d8a6a0705b9d802f1f375c2521ad3248e76f849db969a282eaf9.
+Both produced identical PNG bytes to the Mac release for all four themes
+at 1x and 2x. This result establishes output equality for those cases only.
 
 === Prior QEMU check with platform/build-qemu-kms.sh, retained from 865c502 ===
 [RBD-KMS] PID 1 starting (rboxb-desktop)

@@ -134,9 +134,11 @@ int rbd_operation(const char *cmd,size_t n,uint8_t *data,size_t cap) {
         return 0;
     }
     if (!pending_until) return -1;
+    int64_t end=pending_until;
     pending_until=0;
-    ssize_t r=TEMP_FAILURE_RETRY(recv(actions,data,cap,MSG_TRUNC|MSG_DONTWAIT));
-    if (r>0 && r<=(ssize_t)cap) return (int)r;
+    ssize_t r=recv(actions,data,cap,MSG_TRUNC|MSG_DONTWAIT);
+    int64_t now=deadline_ms();
+    if (r>0 && r<=(ssize_t)cap && now>=0 && now<end) return (int)r;
     close(actions);actions=-1;usb_view=0;
     return -1;
 }

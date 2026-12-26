@@ -252,28 +252,31 @@ fn occ_label(code: u8) -> str {
 // Drive a named control on an isolated screen with explicit actor privilege (zero effect on sibling screens).
 fn olo_click_as(mut srv: DisplayServer, screen_id: u64, actor: u8, role: u8, name_id: u16, want_index: u64) -> u8 {
     if screen_id >= MAX_SCREENS || !srv.screens[screen_id].active { return OLO_ERR_SCREEN }
-    let crc = credit_submit(mut srv.screens[screen_id].credit, (srv.screens[screen_id].clicks + 1).to_u32(), actor)
+    // Reserve locally. A failed selector must not advance the drawn epoch.
+    let credit = srv.screens[screen_id].credit
+    let clicks = srv.screens[screen_id].clicks
+    let epoch = if clicks >= 4294967295 { std.u32.MAX } else { clicks.to_u32()+1 }
+    let crc = credit_submit(mut credit, epoch, actor)
     if crc == WIRE_ERR_HUMAN_CTRL { return OLO_ERR_HUMAN_CTRL }
     if crc == WIRE_ERR_NO_CREDIT { return OLO_ERR_NO_CREDIT }
     if crc != WIRE_OK_CODE { return OLO_ERR_NO_CREDIT }
     let arena = build_screen_arena()
     let sel = resolve_selector(arena, role, name_id, want_index)
     if sel.status == SEL_AMBIGUOUS {
-        credit_retire(mut srv.screens[screen_id].credit)
         return OLO_ERR_AMBIGUOUS
     }
     if sel.status == SEL_NOT_FOUND || !node_actionable(arena.nodes[sel.index].flags) {
-        credit_retire(mut srv.screens[screen_id].credit)
         return OLO_ERR_NOT_FOUND
     }
     let n = arena.nodes[sel.index]
     srv.screens[screen_id].px = (n.rect.x1.to_i32() + n.rect.x2.to_i32()) / 2
     srv.screens[screen_id].py = (n.rect.y1.to_i32() + n.rect.y2.to_i32()) / 2
-    srv.screens[screen_id].clicks += 1
+    if clicks != std.u64.MAX { srv.screens[screen_id].clicks += 1 }
     if role == ROLE_BUTTON {
         calc_press(mut srv.screens[screen_id].calc, name_id)
     }
-    credit_retire(mut srv.screens[screen_id].credit)
+    credit_retire(mut credit)
+    srv.screens[screen_id].credit = credit
     ewma_update(mut srv.screens[screen_id].ewma, 2400)
     OLO_OK
 }
@@ -377,6 +380,12 @@ fn display_counterexample() -> u64 {
     credit_give_agent(mut srv.screens[1].credit)
     if olo_click(mut srv, 1, ROLE_BUTTON, NAME_BTN_CLR, MAX_SCENE_NODES) != OLO_OK { return 62 }
     if calc_display_value(srv.screens[1].calc) != 0 { return 63 }
+    let old = srv.screens[1].credit.drawn_epoch
+    if olo_click(mut srv,1,ROLE_BUTTON,65535,MAX_SCENE_NODES) != OLO_ERR_NOT_FOUND { return 64 }
+    if srv.screens[1].credit.drawn_epoch != old || srv.screens[1].credit.latest_epoch != old { return 65 }
+    srv.screens[1].clicks = std.u64.MAX
+    if olo_click(mut srv,1,ROLE_BUTTON,NAME_BTN_CLR,MAX_SCENE_NODES)!=OLO_OK ||
+        srv.screens[1].clicks!=std.u64.MAX || srv.screens[1].credit.drawn_epoch!=std.u32.MAX { return 66 }
     // 70..80: Jacobson-Karels EWMA bounds and convergence.
     let e = Ewma {}
     for _: u64 in 0..32 {

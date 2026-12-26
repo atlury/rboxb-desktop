@@ -217,12 +217,24 @@ fn find_band_at(reg: Region, y: i32) -> u64 {
     MAX_REG_BANDS
 }
 
+// Capacity can run out before the final band, so a partial output cannot
+// supply the fallback bounds. Use the complete input extents instead.
+fn region_overflow(a:Rect,b:Rect,op:u8)->Region {
+    let extents=a
+    if op==1 { extents=rect_intersect(a,b) }
+    else if op==0 && !rect_empty(b) {
+        extents=if rect_empty(a) { b } else { rect_new(
+            if a.x1<b.x1 { a.x1 } else { b.x1 }, if a.y1<b.y1 { a.y1 } else { b.y1 },
+            if a.x2>b.x2 { a.x2 } else { b.x2 }, if a.y2>b.y2 { a.y2 } else { b.y2 }) }
+    }
+    Region { overflow:true, extents }
+}
+
 // Sweep-line boolean op: 0 = union, 1 = intersect, 2 = subtract (A \ B).
 fn region_op(a: Region, b: Region, op: u8) -> Region {
     let out = Region {}
     if a.overflow || b.overflow || a.band_len > MAX_REG_BANDS || b.band_len > MAX_REG_BANDS {
-        out.overflow = true
-        return out
+        return region_overflow(a.extents,b.extents,op)
     }
     // Collect sorted distinct Y breakpoints from both regions.
     let ys: [i32; 64] = [0i32; 64]
@@ -309,8 +321,8 @@ fn region_op(a: Region, b: Region, op: u8) -> Region {
                 }
             }
         }
-        if row_ovf { out.overflow = true; return out }
-        push_band(mut out, y1, y2, row, row_len)
+        if !row_ovf { push_band(mut out, y1, y2, row, row_len) }
+        if row_ovf || out.overflow { return region_overflow(a.extents,b.extents,op) }
     }
     finalize_extents(mut out)
     out
@@ -371,6 +383,17 @@ fn region_counterexample() -> u64 {
     let ov = Region { extents: rect_new(10, 20, 50, 60), overflow: true }
     let co = region_collapse_overflow(ov)
     if co.overflow || !region_is_canonical(co) || !region_contains(co, 30, 40) || region_contains(co, 9, 40) { return 503 }
+    // A seventeenth band and a subsequent union must both remain covered.
+    let stripes=Region { band_len:16,span_len:16,extents:rect_new(0,0,1,31) }
+    for i:u64 in 0..16 {
+        let y=2*i.to_i32()
+        stripes.bands[i]=Band { y1:y,y2:y+1,span_off:i,span_len:1 }
+        stripes.spans[i]=Span { x1:0,x2:1 }
+    }
+    let over=region_union(stripes,region_from_rect(rect_new(3,32,4,33)))
+    if !over.overflow || !region_contains(region_collapse_overflow(over),3,32) { return 504 }
+    let again=region_collapse_overflow(region_union(over,region_from_rect(rect_new(-2,4,-1,5))))
+    if !region_contains(again,-2,4) || !region_contains(again,3,32) { return 505 }
     0
 }
 

@@ -127,6 +127,8 @@ fn contrast_ratio_x100(a: Rgba, b: Rgba) -> u64 {
 }
 
 fn meets_contrast(a: Rgba, b: Rgba, ratio_x100: u64) -> bool {
+    // Even black on white tops out at 21:1. Bound both products below 2^49.
+    if ratio_x100 > 2100 { return false }
     let ya = luminance_u38(a)
     let yb = luminance_u38(b)
     let hi = if ya >= yb { ya } else { yb }
@@ -363,6 +365,7 @@ fn build_palette(id: u64) -> Palette {
 }
 
 fn theme_counterexample() -> u64 {
+    if !meets_contrast(rgba_white(),rgba_black(),2100) || meets_contrast(rgba_white(),rgba_black(),std.u64.MAX) { return 900000 }
     // 1..65: Warren icbrt_u64 exact on cubes and cube-minus-one.
     for k: u64 in 0..64 {
         let c = k * k * k

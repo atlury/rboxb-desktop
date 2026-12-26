@@ -1,12 +1,14 @@
 Desktop integration | 2026-12-26
-  Blood dev             8abc57c9e886230a9b51d842e0117a946288b55a
+  Blood dev             11902ea066cac203fd4bf16db17514f1760ec324
+  Applet source         93cb6aac28a11b6f84bed76c1a9628423f298ac3
+  Service source        b56a727bdc55dd0f4660d279ad8c056e5b770cb9
   ARM64 VM program          Bytes   SHA-256
-  rbd-audio                116760   194120dac3a34ef5450298958271c25c061af6ed5bdcf91bbe83626d5d2668a9
-  rbd-present              133144   96b73b11af94734b598e6bf19cbc724b5aa7f0c0f5f5c58f5d2d7b13560a2c24
-  rbd-present-ipc          133144   b75976e74d0ade0be768c19022eeef29cee466e151ff1a5efd2215c4a1357db3
-  rbd-session              625096   fd6091c131b1657be88ab0cd53f701f8dde89c62b32f6193f3389859c2a7e13b
-  rbd-stream               694376   1c647e6610f3082977146e6a1dcf2f9bee7dfa3eb6c61e9520f4ba7cc610e44b
-  rbd-view                 247832   02a0a985af84a5227fb5aab1182d47b832879b830d757ea653e33d8f0e795f4c
+  rbd-audio               116760   3d49311050d1439873f36247f8774c88f6c0abd309dea7207cd145133b340737
+  rbd-present             133144   ae8ecb2fc05566a7d4ed94af2c3b859f9d6d7e4936b36cf684ef263542750253
+  rbd-present-ipc         133144   4b798b793f135bae15d754d6d04982cca407fe2eece9530825c0f3b7d4beeb99
+  rbd-session             625096   aea2c76cfef2977ae54cb0662261d1114268bf03e326d4fd7a9d98b3a79ac664
+  rbd-stream              694376   6cdcd39a532cb3dc2451110a3e013f71b5f55fa1db14836c5aefffcca2fdf487
+  rbd-view                247832   02a0a985af84a5227fb5aab1182d47b832879b830d757ea653e33d8f0e795f4c
   Presentation          Headless and replay matched all 4,096,000 bytes from
                         a 29,668-byte scene. The direct presenter submitted 3
                         pictures, acquired focus and accepted a validated close.
@@ -16,10 +18,19 @@ Desktop integration | 2026-12-26
   Audio                 Each path played 6 silent pictures, 28,800 sample frames,
                         5 restarts and 0 skips using ALSA null, directly and via
                         the separate audio worker.
+  Input and storage     Tray, input and document fixtures passed in the guest.
+  Layout checks         The compiler checked 12 widths by 8 heights across
+                        27 panels. An independent host harness called the
+                        same initial layout and client rectangle functions
+                        at each integer size from 800 x 600 to 2560 x 1600.
+                        All 47,594,547 panel placements met their bounds.
+                        Four deliberate placement errors in panel 27
+                        failed checking and ARM64 compilation. Release
+                        replays matched cases 2706, 3678, 1788 and 4191.
   Limits                QEMU ARM64 and simulated VC4 retirement. No physical HDMI,
                         board deployment or audible synchronization measurement.
 
-Desktop resource checks | 2026-12-26
+Earlier desktop resource checks | 2026-12-26
   Service source         fd1c7e5744e5a0850207579942f5e7c685b24c4d
   ARM64 VM program         Bytes   SHA-256
   rbd-session             612808   e51f0e13cf5c70f6a4d11e7247fbcb3cc66a68df4c6517882d8ece3a7aefc9f4

@@ -39,6 +39,7 @@ window.rbdWeb=(()=>{
         return items;
     }
     function tree(){
+        saved=null; // A failed observation also invalidates the old action.
         saved=collect();
         return {frame:++epoch,controls:Array.from(saved.values(),v=>({...v.node,bounds:[...v.node.bounds]}))};
     }

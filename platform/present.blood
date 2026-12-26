@@ -33,7 +33,7 @@ fn send(obj:u64,name:[u8]) needs { Device } { let _=get(obj,name) }
 fn text(s:[u8])->u64 needs { Device } { Device.string(Device.cls(b"NSString\0"),Device.sel(b"stringWithUTF8String:\0"),s) }
 fn alloc(name:[u8])->u64 needs { Device } { get(Device.cls(name),b"alloc\0") }
 fn checked(obj:u64)->u64 fails { std.os.Errno } { if obj==0 { fail bad() };obj }
-fn now()->u64 needs { Device } { Device.time(std.os.CLOCK_MONOTONIC) }
+fn stamp()->u64 needs { Device } fails { std.os.Errno } { checked(Device.time(std.os.CLOCK_MONOTONIC))? }
 
 fn picture(mut out:Sink,slot:u64,b:[u8])->u64 needs { Device } fails { std.os.Errno } {
     if !valid_rgba(b,b.len) { fail bad() }
@@ -164,7 +164,7 @@ fn present(av:bool,live:bool,hold:bool,report:bool) needs { Pcm,Device,std.os.Li
         defer send(cycle,b"drain\0")
         events(app,mode)
         if visible && get(window,b"isVisible\0")&1==0 && get(window,b"isMiniaturized\0")&1==0 { break }
-        if r.until!=0 && now()>r.until { fail bad() }
+        if r.until!=0 && now()?>=r.until { fail bad() }
         refresh(mut p,r.eof)?
         if !visible && p.shown!=0 {
             set(window,b"orderFront:\0",0)

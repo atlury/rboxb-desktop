@@ -168,7 +168,7 @@ static void discard_images(void) {
 }
 
 static int complete_page(uintptr_t token) {
-    if ((!submitted && !scan.changing) || (submitted && submitted==scanning) ||
+    if (!until || millis()>=until || (!submitted && !scan.changing) || (submitted && submitted==scanning) ||
         !token || token!=cookie) return -1;
     if (submitted) scanning=submitted;
     if (scan.changing) {
@@ -336,7 +336,7 @@ static struct client clients[CLIENTS+1];
 
 static int64_t millis(void) {
     struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC,&ts);
+    if (clock_gettime(CLOCK_MONOTONIC,&ts)) fail("monotonic clock");
     return ts.tv_sec*1000LL+ts.tv_nsec/1000000;
 }
 
@@ -466,6 +466,7 @@ int rbd_under(uint8_t *pixels,size_t len,int x,int y,int w,int h,int moving) {
     return 1;
 }
 
+enum { DAMAGE=1, REBORROW=2 };
 static int queued;
 static struct area pending;
 int rbd_show(const uint8_t *rgba,size_t len,int x,int y,int width,int height) {
@@ -476,11 +477,12 @@ int rbd_show(const uint8_t *rgba,size_t len,int x,int y,int width,int height) {
     struct area d={x,y,x+width,y+height};
     if (until) {
         pending=queued?cover(pending,d):d;
-        queued=1;
+        queued=DAMAGE;
         return 0;
     }
-    // The flip handler's next call reborrows the current framebuffer (event 200).
-    if (queued) d=pending;
+    // Event 200 reborrows the current framebuffer. An intervening game
+    // commit instead supplies fresh damage that must join the old area.
+    if (queued) d=queued==REBORROW?pending:cover(pending,d);
     if (!scanning && (width!=(int)W || height!=(int)H)) return -1;
     queued=0;
     present(rgba,d);
@@ -1000,12 +1002,23 @@ int rbd_minute(int mode) {
     return (int)(t/60);
 }
 
+// While a flip is outstanding the game socket is absent from the poll set.
+// Let one waiting game packet through after a primary flip, even under
+// continuous desktop damage. An overlay-only flip always yields to damage.
+static int game_turn(int primary,struct pollfd *slot) {
+    struct client *game=clients+APP_END;
+    if (!primary || !game->front || game->pidfd>=0) return 0;
+    *slot=(struct pollfd){game->panel.win.sock,POLLIN,0};
+    return poll(slot,1,0)>0;
+}
+
 // One packet per ready client. Address at most one input before the next client sweep.
 int rbd_next(uint8_t *data,size_t cap) {
     static unsigned cursor;
     static int after_client;
     if (cap<LINE) return -1;
     for (;;) {
+        if (queued && !until) { queued=REBORROW; return 200; }
         struct pollfd f[CLIENTS+5]={{queue[0],POLLIN,0},{linkfd,POLLIN,0}};
         f[CLIENTS+2]=(struct pollfd){until?card:-1,POLLIN,0};
         f[CLIENTS+3]=(struct pollfd){writing?result[0]:-1,POLLIN,0};
@@ -1059,9 +1072,13 @@ int rbd_next(uint8_t *data,size_t cap) {
             if (!n || (n<0 && errno!=ENOBUFS && errno!=EAGAIN) || !connected()) return -1;
         }
         if (f[CLIENTS+2].revents) {
+            int primary=submitted!=NULL;
             drmEventContext ctx={.version=3,.page_flip_handler2=flipped};
             if (!(f[CLIENTS+2].revents&POLLIN) || drmHandleEvent(card,&ctx) || until) return -1;
-            if (queued) return 200; // reborrow the newest frame, never retain a Blood pointer
+            if (queued) {
+                if (!game_turn(primary,&f[APP_END+1])) continue;
+                cursor=APP_END-1;
+            }
         }
         if (f[CLIENTS+4].revents) {
             struct sample s;

@@ -57,6 +57,22 @@ int main(void) {
         assert(serve(&m,1)==-1);
     }
     unsigned char data[LIMIT+1]={0};
+    // Late transactions and incorrectly framed replies retire the channel.
+    int service_pair[2];
+    assert(!socketpair(AF_UNIX,SOCK_SEQPACKET,0,service_pair));
+    actions=service_pair[0];
+    assert(!rbd_operation("usb",3,data,LIMIT));
+    assert(send(service_pair[1],"late",4,0)==4);
+    pending_until=deadline_ms();
+    assert(operation_event()==1 && rbd_operation("",0,data,LIMIT)<0 && actions<0);
+    close(service_pair[1]);
+    assert(!socketpair(AF_UNIX,SOCK_SEQPACKET,0,service_pair));
+    service=service_pair[0];
+    int reply[2]={-1,0};
+    assert(send(service_pair[1],reply,sizeof reply,0)==sizeof reply);
+    assert(response(data,LIMIT,deadline_ms())<0);
+    assert(request(FETCH,"refresh",7,data,LIMIT)<0 && service<0);
+    close(service_pair[1]);
     int d=notes_dir();
     assert(d>=0);
     directory_fd=d;

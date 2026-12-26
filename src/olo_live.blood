@@ -53,6 +53,8 @@ struct LiveTreeBroker {
 
 fn olo_push_ev(mut b: LiveTreeBroker, ev: SemanticEvent) {
     if b.ev_head - b.ev_tail >= 16 { b.ev_tail += 1 } // drop oldest to stay bounded
+    // After eviction at most 15 entries remain in the last aligned block.
+    if b.ev_head == std.u64.MAX { b.ev_head = 15; b.ev_tail = b.ev_tail & 15 }
     b.events[b.ev_head & 15] = ev
     b.ev_head += 1
 }
@@ -270,6 +272,10 @@ fn olol_counterexample() -> u64 {
     }
     k2.node_ids[0] = 101
     if olo_publish_tree(mut b2, 1, 300, k2) != 0 { return 20 }
+    let q = LiveTreeBroker { ev_head: std.u64.MAX-16, ev_tail: std.u64.MAX-16 }
+    for n:u16 in 0..17 { olo_push_ev(mut q,SemanticEvent { name_id:n }) }
+    for n:u16 in 1..17 { if !olo_pop_ev(mut q,mut ev) || ev.name_id!=n { return 21 } }
+    if olo_pop_ev(mut q,mut ev) { return 22 }
     0
 }
 

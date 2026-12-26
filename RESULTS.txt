@@ -2,7 +2,7 @@ blood 0.0.23 (store vintage #ce5d0f30)
 Blood dev 11902ea066cac203fd4bf16db17514f1760ec324
 Compiler SHA-256 390530da6033ccaad966ceba7b4e91098318f642119475248f27b21fdd25656f
 Darwin 25.5.0 arm64
-Source SHA-256 46681aa640c05b6e084cc9fd665632f211c9db91c878386a57768b680e432264
+Source SHA-256 b1089d790cacdcb85cd6aca7fe326e8c5c29da0a81147b19673f0140a560823f
 B5 targets: rbd-core rbd-view rbd-render olo-screen rbd-desk rbd-auth rbd-share rbd-pqc rbd-pqc-wire rbd-mldsa
 Lean proofs: 9/9 passed (-DwarningAsError=true) [Lean (version 4.37.1, arm64-apple-darwin24.6.0, commit 6be762c4573d467cf3159beda61a8e74cc269a36, Release)]
 Binary run: rboxb-desktop passed 45 finite gates for theme region layout scene font raster vector wire display deskcalc vt500 query desk auth share pqc linux pma kit tile atlas hvif extras live audio comp apps2 bfs codec live24 deep kitx qryx gfxx gpos ddyn dmn aafn uiic uids brtk sbox olol entp perf
@@ -34,7 +34,11 @@ Agent framing, PTY cleanup, compiler declarations, A53 attributes and ELF gates 
 Private game cache reuse, version separation and directory checks OK
 360 frames match the expected stripe on every scanline
 Synthetic capture accepts the clean sweep and rejects a mixed frame and truncation
-ok listed=0 picked=1 executed=1 passed=1 failed=0 skipped=0 refused=0
+ok listed=0 picked=2 executed=2 passed=2 failed=0 skipped=0 refused=0
+WIRE wire.blood rejected check+build case 212
+DMN daemon_core.blood rejected check+build case 31
+AUDIO audio.blood rejected check+build case 31
+SCENE scene.blood rejected check+build case 3
 REPLAY replay.blood rejected check+build case 2
 REPLAY replay.blood rejected check+build case 17
 THEME theme.blood rejected check+build case 461
@@ -149,7 +153,7 @@ PERF perf_rt.blood rejected check+build case 900
 SBOX sandbox_rt.blood rejected check+build case 900
 ENTP enterprise_rt.blood rejected check+build case 901
 BFS bfs_wal.blood rejected check+build case 46
-DMN daemon_core.blood rejected check+build case 26
+DMN daemon_core.blood rejected check+build case 30
 AUDIO audio.blood rejected check+build case 21
 AUDIO audio.blood rejected check+build case 24
 REGION region.blood rejected check+build case 503
@@ -166,14 +170,14 @@ KIT kit.blood rejected check+build case 72
 KIT kit.blood rejected check+build case 78
 KIT kit.blood rejected check+build case 82
 FFI main.blood rejected unauthorized extern service (missing .Ffi capability)
-Rejected 131 faulty builds (130 model faults at check+build)
-olo-screen     168887  f03f088422371afbaa673dd3c9036f5399fed5d180b947258b8eb2db71c2f2f1
+Rejected 135 faulty builds (134 model faults at check+build)
+olo-screen     168887  06df58620e2eb3259b0fd8472e706671310190c36a7ba98dcc43c1ec0f84bc23
 rbd-auth       119061  987d0eb392c3ded7a82a1a6d58c50fbe1510f986152250ce80b9aea4e168c425
 rbd-core       102245  c79e8eb9ba5547cb4b68a068730fb03b37dc0dbabb25459a5402f063be6e0cbc
-rbd-desk       284917  dbcc1dae8afc115b848dbc07293c29a805a7537a8195285d9c2498898455e8e1
+rbd-desk       284917  fcf4ff73aacdad3d35366af4297b0312ef10041f36ce5f61cca6b2044e347754
 rbd-mldsa      135702  44e86e1200ded36434bed0bad1ea63e731e9480f2f2cdd69c470b5bd94e168fe
 rbd-pqc        102244  f001982a420e2ef38b8c3bcb2b50d20a761e4e5fcbff867fd324fabd2f73e5b4
 rbd-pqc-wire   135705  9b1ae64703ee6ee7f398ee42daa903b988ec4b1de85a63e2d832d741dd77b34d
-rbd-render     135639  ea0ba49aff40f11d802335437cfc775fe526c0a5acf16e11d85c676e1b9bbeee
+rbd-render     135639  54508a0cf276cdada9968e86bc2969507ba74db0009c4141326c70e7464a5285
 rbd-share      119094  3cce6296278f333d52436ee00dd8b7af15cef3a6ba8cefccfb9679077d31f521
-rbd-view       234725  688a33496b4f165d0053c553e1411986b613466f0db26f7dbb96511d334f9a51
+rbd-view       234725  abd59fc4e161bfc2993775084ca19c075327dccea524d5b8c508e6f3338fabb2

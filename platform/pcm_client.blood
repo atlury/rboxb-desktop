@@ -16,29 +16,28 @@ extern service Pcm {
     fn finish(fd:i32,how:i32)->i32 = "shutdown"
 }
 fn audio_request(data:[u8],max:u64)->u64 needs { Device,Pcm } fails { std.os.Errno } {
-    let start=now()
-    if start==0 { fail bad() }
+    let start=now()?
     let end=start+500000000
     loop {
         let n=try { Pcm.send(4,data,ASYNC_SEND)? } catch {
-            std.os.Errno { code }=>{ if code==std.os.EINTR && now()<end { continue };fail bad() },
+            std.os.Errno { code }=>{ if code==std.os.EINTR && now()?<end { continue };fail bad() },
         }
         if n!=data.len.to_i64() { fail bad() }
         break
     }
     let reply=[0u8;4]
     loop {
-        let at=now()
+        let at=now()?
         if at<start || at>=end { fail bad() }
         let f=AudioWait {}
         let n=try { Pcm.wait(mut f,1,std.os.remaining_ms(end,at))? } catch {
             std.os.Errno { code }=>{ if code==std.os.EINTR { continue };fail bad() },
         }
-        if n!=1 || now()>=end { fail bad() }
+        if n!=1 || now()?>=end { fail bad() }
         let size=try { Pcm.receive(4,mut reply,EXACT_PACKET)? } catch {
             std.os.Errno { code }=>{ if code==std.os.EINTR || code==std.os.EAGAIN { continue };fail bad() },
         }
-        if size!=4 { fail bad() }
+        if size!=4 || now()?>=end { fail bad() }
         let frames=std.bytes.load_u32_le(reply,0).to_u64()
         if frames>max { fail bad() }
         return frames

@@ -175,9 +175,9 @@ fn zdf_svf_step(mut s: ZdfSvf, inp: i16, mode: u8) -> i16 {
     else { clamp_i16(inp.to_i64() - (k * v1) / 32768 - v2) }
 }
 
-// 4-point Catmull-Rom / Hermite cubic resampler (Smith 2002 — drastically lower aliasing than linear!).
+// 4-point Catmull-Rom / Hermite interpolation with endpoints held within each chunk.
 fn resample_hermite_q16(mut r: PcmResamplerQ16, inp: [i16], mut out: [i16]) -> u64 {
-    if inp.len == 0 { return 0 }
+    if inp.len == 0 || inp.len>std.u64.MAX>>16 || r.ratio_q16==0 { return 0 }
     let w = 0u64
     let span_q16 = inp.len << 16
     while w < out.len {
@@ -198,8 +198,8 @@ fn resample_hermite_q16(mut r: PcmResamplerQ16, inp: [i16], mut out: [i16]) -> u
         let c3 = (y3 - y0) / 2 + (3 * (y1 - y2)) / 2
         let v = c0 + (t * (c1 + (t * (c2 + (t * c3) / 4096)) / 4096)) / 4096
         out[w] = clamp_i16(v)
-        r.pos_q16 += r.ratio_q16
         w += 1
+        if advance_phase(mut r,span_q16) { break }
     }
     w
 }
@@ -321,8 +321,17 @@ fn ima_decode_nibble(mut st: ImaAdpcm, code0: u8) -> i16 {
 @derive(Copy)
 struct PcmResamplerQ16 { ratio_q16: u64 = 65536, pos_q16: u64 = 0 }
 
+// Consume a crossed input boundary immediately, including when the output
+// buffer ends at the same sample. pos < span on entry.
+fn advance_phase(mut r:PcmResamplerQ16,span:u64)->bool {
+    let left=span-r.pos_q16
+    if r.ratio_q16>=left { r.pos_q16=r.ratio_q16-left;return true }
+    r.pos_q16+=r.ratio_q16
+    false
+}
+
 fn resample_q16(mut r: PcmResamplerQ16, inp: [i16], mut out: [i16]) -> u64 {
-    if inp.len == 0 { return 0 }
+    if inp.len == 0 || inp.len>std.u64.MAX>>16 || r.ratio_q16==0 { return 0 }
     let w = 0u64
     let span_q16 = inp.len << 16
     while w < out.len {
@@ -333,8 +342,8 @@ fn resample_q16(mut r: PcmResamplerQ16, inp: [i16], mut out: [i16]) -> u64 {
         let a = inp[i0].to_i64()
         let b = inp[i1].to_i64()
         out[w] = clamp_i16(a + ((b - a) * frac) / 65536)
-        r.pos_q16 += r.ratio_q16
         w += 1
+        if advance_phase(mut r,span_q16) { break }
     }
     w
 }
@@ -343,14 +352,15 @@ fn resample_q16(mut r: PcmResamplerQ16, inp: [i16], mut out: [i16]) -> u64 {
 struct PcmRing { buf: [i16; 64] = [0i16; 64], head: u64 = 0, tail: u64 = 0 }
 
 fn pcm_ring_push(mut r: PcmRing, s: i16) -> bool {
-    if r.head - r.tail >= 64 { return false }
+    if r.head<r.tail || r.head - r.tail >= 64 { return false }
+    if r.head==std.u64.MAX { r.tail=r.tail&63; r.head=63 }
     r.buf[r.head & 63] = s
     r.head += 1
     true
 }
 
 fn pcm_ring_pop(mut r: PcmRing) -> i16 {
-    if r.head == r.tail { return 0 }
+    if r.head<=r.tail || r.head-r.tail>64 { return 0 }
     let v = r.buf[r.tail & 63]
     r.tail += 1
     v
@@ -474,7 +484,7 @@ fn decode_wav_s16_stereo(wav: [u8], mut out_lr: [i16]) -> WavMeta {
 
 // Multi-voice stereo synthesizer pipeline: FM + Karplus-Strong + ADSR + Chamberlin SVF + Schroeder Reverb.
 fn synthesize_track_chunk(frames: u64, mut out_lr: [i16]) -> u64 {
-    let n = if frames * 2 <= out_lr.len { frames } else { out_lr.len / 2 }
+    let n = if frames <= out_lr.len / 2 { frames } else { out_lr.len / 2 }
     let fm = FmOpPair {}
     let ks = KarplusString {}
     ks_pluck(mut ks)
@@ -598,6 +608,16 @@ fn audio_counterexample() -> u64 {
     if resample_q16(mut rs, src, mut out_r) != 12 { return 11 }
     let ring = PcmRing {}
     if !pcm_ring_push(mut ring, 1234) || pcm_ring_pop(mut ring) != 1234 { return 12 }
+    ring=PcmRing { head:std.u64.MAX-1,tail:std.u64.MAX-1 }
+    if !pcm_ring_push(mut ring,3) || !pcm_ring_push(mut ring,5) ||
+        pcm_ring_pop(mut ring)!=3 || pcm_ring_pop(mut ring)!=5 { return 30 }
+    let unity=PcmResamplerQ16 {}
+    let exact:[i16;8]=[0i16;8]
+    if resample_q16(mut unity,src,mut exact)!=8 || resample_hermite_q16(mut unity,src,mut exact)!=8 ||
+        unity.pos_q16!=0 || exact[6]!=src[6] { return 31 }
+    unity.ratio_q16=std.u64.MAX;unity.pos_q16=1
+    if !advance_phase(mut unity,2) || unity.pos_q16!=std.u64.MAX-1 { return 32 }
+    if synthesize_track_chunk(std.u64.MAX,mut exact)!=4 { return 33 }
     let wav = encode_wav_s16_le(1, 48000, src)
     if wav.len() != 60 || decode_wav_sample_count(wav.view_of()) != 8 { return 13 }
     let bands: [u8; 16] = [0u8; 16]

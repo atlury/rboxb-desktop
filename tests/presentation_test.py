@@ -17,7 +17,7 @@ def frame(i,av):
     sound=b'RBM1'+struct.pack('<II',4800*i,4800)+bytes(19200) if av else b''
     return struct.pack('<I',len(video)+len(sound))+sound+video
 
-def backpressure(exe):
+def backpressure(exe,stall=False):
     # Offer two sealed surfaces on a packet socket whose send queue is full.
     # Invalid input ahead of the video must leave the presenter running.
     import array, contextlib, fcntl, time
@@ -53,8 +53,9 @@ def backpressure(exe):
         view=launch([exe,'--stats','--hold'],client.fileno())
         try:
             view.stdin.write(frame(0,False))
-            view.stdin.close()
-            view.stdin=None
+            if not stall:
+                view.stdin.close()
+                view.stdin=None
             end=time.monotonic()+5
             while os.pread(fds[0],4,size-4)!=bytes([0,0,0,255]):
                 assert view.poll() is None and time.monotonic()<end
@@ -65,6 +66,11 @@ def backpressure(exe):
             assert server.recv(64)==hdr.pack(magic,2,28,1,44)
             assert server.recv(64)[12:].rstrip(bytes(1))==b'Remote view'
             assert server.recv(64)==hdr.pack(magic,3,28,2,0)
+            if stall:
+                # Leave both inputs idle with a committed buffer outstanding.
+                assert view.wait(timeout=5)==1 and b'interrupted' in view.stderr.read()
+                print("Idle presentation still enforces the release deadline")
+                return
             release.send(struct.pack('<II',1,2))
             server.send(hdr.pack(magic,7,28,2,5)+b'close')
             _,stats=view.communicate(timeout=5)
@@ -141,7 +147,7 @@ if __name__=='__main__':
     assert os.getuid()!=0
     signal.signal(signal.SIGALRM,lambda *_:sys.exit("presentation test timed out"))
     signal.alarm(30)
-    backpressure(Path(sys.argv[1]).resolve()/'rbd-present')
+    for stall in (False,True): backpressure(Path(sys.argv[1]).resolve()/'rbd-present',stall)
     run(Path(sys.argv[1]).resolve(),False)
     if '--av' in sys.argv: run(Path(sys.argv[1]).resolve(),True)
     if "--audio-service" in sys.argv: run(Path(sys.argv[1]).resolve(),True,True)

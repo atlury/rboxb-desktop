@@ -35,6 +35,14 @@ def web(page):
         b.setAttribute("aria-label","Pay");
         return !rbdWeb.act(t.frame,"pay") && rbdWeb.tree().controls.at(-1).name==="Pay";
     }""")
+    assert page.evaluate("""()=>{
+        const t=rbdWeb.tree(), b=document.querySelector("[data-rbd=tax]").cloneNode();
+        document.body.append(b);
+        let rejected=false;
+        try { rbdWeb.tree(); } catch { rejected=true; }
+        b.remove();
+        return rejected && !rbdWeb.act(t.frame,"tax");
+    }""")
     print("Opt-in page text, fields, buttons, checkboxes, stale and private controls OK")
 
 def session(page):

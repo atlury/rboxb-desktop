@@ -37,4 +37,7 @@ CreditBounded == credits \in {0,1} /\ ((credits = 1) <=> (inFlight = "none"))
 EpochsOrdered == drawn \in Epochs /\ latest \in Epochs /\ drawn <= latest
 \* Taking control doesn't cancel a frame admitted under an earlier grant.
 MutualExclusion == controller \in Actors /\ (inFlight = "agent" => admittedBy = "agent")
+\* Retirement is an environment assumption. Safety is independent of fairness.
+Spec == Init /\ [][Next]_vars /\ WF_vars(Retire)
+ReturnsCredit == [](inFlight # "none" => <> (credits = 1))
 ====
