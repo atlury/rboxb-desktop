@@ -118,7 +118,7 @@ fn compose_windows(mut fb:Framebuffer,m:WmManager,shelf:Shelf,tray:Tray,mouse:Se
             } else if !panel_copy(mut fb,win,t) { return false }
         }
     }
-    if fb.recording && !snapshot { return true }
+    if fb.recording && !snapshot { return SessionIO.show(b"",0,0,clip.x2,clip.y2)==0 }
     panel_bar(mut fb,m,t,shelf,tray)
     if snapshot {
         fb.pixels.push_byte(0)
@@ -259,6 +259,18 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
         } else if n>0 && n<=96 {
             let line=packet[..n.to_u64()]
             if std.bytes.eq(line,b"return") { return 0 }
+            // Capture drawing commands and focused controls in one
+            // dispatch. No intervening input or panel commit can change focus.
+            if fb.recording && std.bytes.eq(line,b"snapshot") {
+                if compose_windows(mut fb,m,shelf,tray,mouse,work,true) {
+                    let id=panel_focus(m)
+                    if id!=0 && !captured && !shelf.search && !m.wins[id.to_u64()-1].rolled {
+                        let _=SessionIO.tree(id.to_u32(),1,b"")
+                    }
+                }
+                let _=SessionIO.describe(b"end")
+                continue
+            }
             if std.bytes.eq(line,b"screen") {
                 let ok=if fb.recording { compose_windows(mut fb,m,shelf,tray,mouse,work,true) }
                     else { mode==2 && SessionIO.screen(fb.pixels.view_of(),b"")==0 }

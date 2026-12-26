@@ -56,6 +56,12 @@ with tempfile.TemporaryDirectory() as tmp:
 attributes=b'attributes #1 = { "target-cpu"="generic" "target-features"="+v8.2a,+dotprod,+lse" }'
 assert arm64.a53_ir(attributes)==b'attributes #1 = {   }'
 refused(ValueError,lambda:arm64.a53_ir(attributes.replace(b"+lse",b"+new")))
+for feature,fn in [(b"+aes",b"aes_ctr_arm"),(b"+sha2",b"sha256_arm")]:
+    group=attributes.replace(b"+lse",b"+lse,"+feature)
+    use=b"define internal fastcc void @__blood_"+fn+b"() #1 { ret void }\n"
+    assert arm64.a53_ir(use+group).endswith(b'"target-features"="'+feature+b'" }')
+    refused(ValueError,lambda:arm64.a53_ir(use.replace(fn,b"other")+group))
+    refused(ValueError,lambda:arm64.a53_ir(use+b"define void @other() #1 { ret void }\n"+group))
 report="""Machine: AArch64
 Type: DYN
 GNU_STACK 0x0 RW 0x10

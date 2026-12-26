@@ -1,3 +1,48 @@
+Pi Zero 2 W to Apple silicon | Private interactive viewer, 2026-12-26
+  ARM64 rbd-session     539000 bytes
+  SHA-256               3d3f414409ba64efb7e4ee14ebdc8d327ae7369398cb130c39df9e30c02463ec
+  ARM64 rbd-link        292888 bytes
+  SHA-256               41d60d03d7e114e5f771561126e0647098a918bb8020d748362ab88cd582a5e1
+  ARM64 rbd-view        239640 bytes
+  SHA-256               2e7c046a3b0a63b7d914073d3c53dd18c455f323247756c0d1c1c707edda10d1
+  Mac rbd-link          235109 bytes
+  SHA-256               949c6ff8869b94bb894b7d0fd175fe3bbee3257fedd16c4d8829fc32a1e86569
+  Mac rbd-view          234405 bytes
+  SHA-256               81679719eb3cf1172de21c6e1539775c9cf42a7c1c79d3d7fb640411deb1a289
+  Channel               TCP over the private USB link. Unprivileged test processes
+                        in temporary directories. No change to HDMI ownership, boot or services.
+                        New pinned identity pairs. Local socket tests on both platforms
+                        rejected an incorrect host pin, incorrect client pin and self-pin.
+  Session               The browser claimed a view-only connection after an 18 s delay.
+                        No input or remote media was offered. The control test used F1's
+                        palette, keyboard and named controls. DeskCalc returned 12 for
+                        7+5. Dragging its tab by (-72,+48) moved Expression's screen
+                        position from (714,57) to (642,105) on a scaled browser canvas.
+  Drawing               32090 bytes for the expanded initial desktop. The two incremental
+                        drawing payloads for typing 0.1+0.2 and pressing Enter were 106
+                        and 180 bytes. Their full snapshots were 32096 and 32170 bytes.
+                        The endpoint read back 0.3. Counts exclude control JSON, packet
+                        framing, encryption and the local browser connection.
+  Local endpoint        Headless Chrome on macOS played a two-second silent stereo WAV
+                        from a local blob URL. No POST occurred during local playback.
+  Server clip           20 RGB frames with silent 48 kHz stereo PCM at 10 fps reached
+                        the last displayed frame. Stopping on frame 1 and restarting
+                        reached frame 20. No speaker or perceptual sync measurement.
+  Remote renderer       Temporary 160x90 build of platform/vulkan_scale.c on VC4.
+                        Twelve moving stripe inputs verified pixel-exact 2x nearest
+                        scaling to 320x180 before RGB24 streaming. The browser reached
+                        frame 12. Closing a stalled one-frame producer closed its pipe
+                        and left the desktop interactive.
+  Regression            tests/session_test.py passed. All 27 default client views
+                        replayed. Ten of eleven independent pixel comparisons matched.
+                        Activity sampled live values at different times. Both endpoints
+                        rejected all 55 invalid replay cases. The opt-in web controls
+                        test checked field edits, checkbox state and stale, hidden,
+                        private and password control exclusion.
+  Scope                 Private lab link, one virtual session per connection. Uncompressed
+                        test media, no tenant, WAN, production crypto or CAD assessment.
+                        See platform/REMOTE.md for reproduction and current boundaries.
+
 Pi Zero 2 W to Apple silicon | Private virtual drawing, 2026-12-26
   ARM64 rbd-session     539000 bytes
   SHA-256               d24291b5150b36a20ce9b815944350b88b5ea1f7f52ef06bc152cc195d6b3323

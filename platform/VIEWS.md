@@ -20,7 +20,7 @@ the same account still share that account's authority.
    against independent native frames and exercise malformed input.
 3. Attach bounded semantic state to the same commit as the drawing. Keep input
    addressed to the server's current window generation and frame.
-4. Measure real windows before adding deltas, transport or additional adapters.
+4. Measure real windows. Use [the optional remote adapter](REMOTE.md) for continuous replay and drawing deltas.
 
 ## Private endpoint protocol
 
@@ -40,6 +40,7 @@ The operator can still use the original plain `tree` and `tray tree` commands.
 | Request | Response |
 |---|---|
 | `open DeskCalc` | Raise or start the application. Wait for its commit before inspecting it. |
+| `snapshot` | The complete workspace if available, an optional focused UI tree from the same dispatch and a final `end`. Virtual only. |
 | `ui tree` | One JSON object for the focused client with window number, generation, frame and controls. Each control has an ID, name, role, screen bounds in x, y, width, height order, enabled and click flags. Selected, checked and value appear when applicable. |
 | `mouse tree` | Pointer position, capture target, window chrome and an optional one-use drag ticket. Read through `end`. |
 | `keyboard tree` | Current route and shell shortcuts through `end`. No key history. |
@@ -74,16 +75,18 @@ Use trusted endpoints for the **whole private session**. Drawing lists include
 text and may include occluded or clipped content. Inspection exposes the
 calculator value, while document and terminal values stay out of its JSON.
 A workspace snapshot is unsuitable for selective support sharing. Raw photo
-and video surfaces are unsupported. Virtual sessions disable speaker playback
-and screen capture. No agent history, remote authentication, network transport,
-revocation UI or bandwidth guarantee is supplied. The current viewer is a
-one-shot renderer. It sends nothing on a timer. A changed window requires a
-new window drawing and a full workspace request rebuilds the full snapshot.
+and video surfaces are unsupported in drawing lists. Virtual sessions disable
+speaker playback and screen capture. [Remote sessions](REMOTE.md) add separate
+media streams, a persistent local viewer, pinned SSH and opt-in input.
+The local pipe still supports one-shot requests. Only the remote launcher
+enables change notifications. The adapter compares full snapshots and sends
+drawing differences across the remote connection. The endpoint redraws the
+complete workspace locally.
 
 Qt and GTK fixtures publish toggle state over the client ABI. Their graphics
-still use local toolkit raster buffers. A browser must opt in to publish its
-own accessible text and form fields with stable IDs, screen transforms and
-secret-field redaction. The desktop has no DOM reader.
+still use local toolkit raster buffers. First-party web pages can expose named
+text and fields using [web-controls.js](web-controls.js). Its coordinates are
+relative to the web viewport. No browser-wide inspection is installed.
 
 ## Reproduce the comparisons
 

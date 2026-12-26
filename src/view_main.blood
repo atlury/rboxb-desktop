@@ -108,18 +108,8 @@ fn view_read(data:[u8],mut pixels:std.bytes.Bytes,desktop:bool,slots:[u8],mut bu
     true
 }
 
-fn view_run() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let buf=std.bytes.Bytes.new()
-    let chunk=std.bytes.Bytes.new()
-    loop {
-        chunk.clear()
-        let n=std.sys.Stdio.read_in(mut chunk)?
-        if n==0 { break }
-        if n>1048576-buf.len() { return 1 }
-        buf.push_bytes(chunk.view_of())
-    }
+fn present(data:[u8]) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     let pixels=std.bytes.Bytes.new()
-    let data=buf.view_of()
     let screen=data.len>=8 && std.bytes.eq(data[..4],b"RBS1")
     let start=if screen { 8u64 } else { 0u64 }
     let end=if screen { start+wal_rd_u32_le(data,4).to_u64() } else { data.len }
@@ -127,6 +117,46 @@ fn view_run() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     if end>data.len || !view_read(data[start..end],mut pixels,screen,data[end..],mut budget) { return 1 }
     std.sys.Stdio.write_out(pixels.view_of())?
     0
+}
+
+// RBF1 starts a persistent pipe of length-prefixed RBS1 workspaces.
+// An accepted frame always produces exactly 1280 x 800 RGBA pixels.
+fn view_run() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let buf=std.bytes.Bytes.new()
+    let chunk=std.bytes.Bytes.new()
+    let stream=false
+    let complete=false
+    let target=4u64
+    loop {
+        chunk.clear()
+        let n=std.sys.Stdio.read_in(mut chunk)?
+        if n==0 { break }
+        let i=0u64
+        while i<n {
+            let room=target-buf.len()
+            let take=if n-i<room { n-i } else { room }
+            buf.push_bytes(chunk.view_of()[i..i+take])
+            i+=take
+            if buf.len()<target { continue }
+            if !stream {
+                if target>4 { return 1 }
+                if !std.bytes.eq(buf.view_of(),b"RBF1") { target=1048577; continue }
+                stream=true
+            } else if target==4 {
+                target=wal_rd_u32_le(buf.view_of(),0).to_u64()
+                if target<52 || target>1048576 { return 1 }
+            } else {
+                let frame=buf.view_of()
+                if !std.bytes.eq(frame[..4],b"RBS1") || wav_rd_u16_le(frame,12)!=1280 ||
+                    wav_rd_u16_le(frame,14)!=800 || present(frame)?!=0 { return 1 }
+                complete=true
+                target=4
+            }
+            buf.clear()
+        }
+    }
+    if stream { return if complete && target==4 && buf.len()==0 { 0 } else { 1 } }
+    present(buf.view_of())?
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio } {

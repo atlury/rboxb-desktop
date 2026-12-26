@@ -46,18 +46,33 @@ if test -f bridge.c; then
     aarch64-linux-gnu-gcc -Os -Wall -Wextra -Werror -fPIE -ffunction-sections -fdata-sections -fstack-protector-strong -D_FORTIFY_SOURCE=2 -c bridge.c
 fi
 aarch64-linux-gnu-gcc -pie -s -Wl,--gc-sections,-z,max-page-size=4096,-z,separate-code,--build-id=none,-z,relro,-z,now,-z,noexecstack *.o -lm -ldl -lpthread -o app
-qemu-aarch64 -L /usr/aarch64-linux-gnu -cpu cortex-a53 ./app >/dev/null
+# A viewer must reject EOF before the first drawing.
+rc=0
+qemu-aarch64 -L /usr/aarch64-linux-gnu -cpu cortex-a53 ./app </dev/null >/dev/null || rc=$?
+test "$rc" = "$expected"
 cat app"""
 
 def a53_ir(ir):
     def rewrite(match):
         line=match[0]
-        for key,value in re.findall(rb'"(target-(?:cpu|features))"="([^"]*)"',line):
-            if (key,value) not in {(b"target-features",b"+v8.2a,+dotprod,+lse"),(b"target-cpu",b"generic")}:
-                raise ValueError("Review new Blood target attributes")
-        return re.sub(rb'"target-(?:cpu|features)"="[^"]*"',b"",line)
+        # Retain the optional instruction flag only on Blood's getauxval-
+        # dispatched routines. Never raise the baseline ISA of the binary.
+        def feature(attr):
+            key,value=attr.groups()
+            if (key,value) in {(b"target-features",b"+v8.2a,+dotprod,+lse"),(b"target-cpu",b"generic")}:
+                return b""
+            if key==b"target-features" and value in (b"+v8.2a,+dotprod,+lse,+aes",b"+v8.2a,+dotprod,+lse,+sha2"):
+                group=line.split()[1]
+                users=re.findall(rb"^define internal fastcc [^@\n]+@__blood_(\w+)\([^\n]* "+group+rb" ",ir,re.M)
+                allowed={b"sha256_arm"} if value.endswith(b"sha2") else {
+                    b"aes_ctr_arm",b"aes_ctr_mk_arm",b"crc32_arm_clmul",b"ghash_arm",
+                    b"ghash_bswap16",b"ghash_gmul1",b"ghash_gred",b"ghash_pows_arm"}
+                if users and set(users)<=allowed and len(users)==len(re.findall(rb"^define .*? "+group+rb"\b",ir,re.M)):
+                    return b'"target-features"="'+value.split(b",")[-1]+b'"'
+            raise ValueError("Review new Blood target attributes")
+        return re.sub(rb'"(target-(?:cpu|features))"="([^"]*)"',feature,line)
     result=re.sub(rb"^attributes #[0-9]+ = \{[^{}\n]*\}$",rewrite,ir,flags=re.M)
-    if re.search(rb'"target-(?:cpu|features)"=',result):
+    if re.search(rb'"target-(?:cpu|features)"=',re.sub(rb'^attributes #[0-9]+ = \{[^{}\n]*\}$',b"",result,flags=re.M)):
         raise ValueError("Unexpected target attribute location")
     return result
 
@@ -81,7 +96,7 @@ def program(name, output, prepare=build.package, shim=None):
                 tar.add(obj,obj.name)
             if shim:
                 tar.add(shim,"bridge.c")
-        data=link_app(buf,LINK)
+        data=link_app(buf,("expected=1\n" if name=="rbd-view" else "expected=0\n")+LINK)
         with tempfile.NamedTemporaryFile(dir=output, delete=False) as f:
             f.write(data)
         Path(f.name).chmod(0o755)

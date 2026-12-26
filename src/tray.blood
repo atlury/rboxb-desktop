@@ -257,7 +257,7 @@ fn tray_paint(mut fb: Framebuffer,a: Tray,t: UiTheme,minute: i32) {
 }
 
 fn show_tray(mut fb: Framebuffer,a: Tray,s: Shelf) -> bool needs { SessionIO } {
-    if fb.recording { return true }
+    if fb.recording { return SessionIO.show(b"",0,0,0,0)==0 }
     tray_paint(mut fb,a,desk_theme(s.night),s.minute)
     SessionIO.show(fb.pixels.view_of(),fb.width.to_i32()-183,41,182,TRAY_TOP+tray_drop(a)-41)==0
 }

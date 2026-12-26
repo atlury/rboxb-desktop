@@ -85,7 +85,7 @@ def fingerprint() -> str:
     digest = hashlib.sha256()
     for pat in ("src/*.blood", "platform/fonts/*", "platform/icons/*", "proofs/*.lean", "proofs/*.tla", "tests/*.py", "tests/*.blood", "tests/*.c",
                 "tests/golden/*.png", "platform/*.sh", "platform/*.Dockerfile", "platform/*.py", "platform/*.m", "platform/*.[ch]",
-                "platform/client-abi/*.[ch]", "platform/toolkits/*", "build.py", "verify*.sh"):
+                "platform/*.blood", "platform/*.js", "platform/*.html", "platform/client-abi/*.[ch]", "platform/toolkits/*", "build.py", "verify*.sh"):
         for f in sorted(ROOT.glob(pat)):
             digest.update(str(f.relative_to(ROOT)).encode())
             digest.update(hashlib.sha256(f.read_bytes()).digest())
@@ -157,6 +157,7 @@ def verify():
             report.append("Binary run: " + out_line)
         for label, script, args in [
             ("endpoint replay", "view_test.py", ["--gate",str(stage / "rbd-view")]),
+            ("remote protocol", "remote_test.py", [str(stage / "rbd-view")]),
             ("golden PNG checks", "golden.py", [str(stage / "rbd-render")]),
             ("olo-screen agent checks", "olo_test.py", [str(stage / "olo-screen")]),
             ("rbd-desk suite checks", "desk_test.py", [str(stage / "rbd-desk")]),

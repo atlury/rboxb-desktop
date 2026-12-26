@@ -446,7 +446,7 @@ int rbd_under(uint8_t *pixels,size_t len,int x,int y,int w,int h,int moving) {
 static int queued;
 static struct area pending;
 int rbd_show(const uint8_t *rgba,size_t len,int x,int y,int width,int height) {
-    if (virtual_view) return 0;
+    if (virtual_view) { if (getenv("RBD_NOTIFY")) puts("changed"); return 0; }
     if (len!=4*W*H || x<0 || y<0 || width<1 || height<1 ||
         width>(int)W-x || height>(int)H-y) return -1;
     if (headless) { printf("damage %d %d %d %d\n",x,y,width,height); return 0; }

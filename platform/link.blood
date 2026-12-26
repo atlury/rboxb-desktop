@@ -1,0 +1,191 @@
+namespace rb
+
+// One preconnected TCP socket, private local pipes. The launcher supplies
+// blocking descriptors with socket timeouts. EOF always ends this session.
+@repr(C)
+struct WaitPair {
+    net:i32, read_net:i16=1, from_net:i16=0,
+    local:i32=0, read_local:i16=1, from_local:i16=0,
+}
+extern service Stream {
+    fn poll(mut f:WaitPair,n:std.ffi.CNfds,ms:i32) -> i32 fails { std.os.Errno } = "poll"
+}
+extern service KeyOS {
+    fn random(mut buf:[u8]) -> i32 fails { std.os.Errno } = "getentropy"
+}
+fn invalid() -> std.os.Errno { std.os.Errno { code:std.os.EINVAL } }
+fn equal(a:[u8],b:[u8]) -> bool { std.bytes.eq(a,b) }
+fn starts(a:[u8],b:[u8]) -> bool { a.len>=b.len && equal(a[..b.len],b) }
+fn key_header() -> [u8;20] { b"\x00\x00\x00\x0cssh-mldsa-65\x00\x00\x07\xa0" }
+fn stream_read(fd:i32,mut data:[u8],end:u64) -> u64 needs { std.os.Libc } fails { std.os.Errno } {
+    loop {
+        let n=try { std.os.Libc.read(fd,mut data)? } catch {
+            std.os.Errno { code }=>{ if code==std.os.EINTR { continue }; fail std.os.Errno { code } },
+        }
+        return n.to_u64()
+    }
+}
+fn stream_write(fd:i32,data:[u8],end:u64) needs { std.os.Libc } fails { std.os.Errno } {
+    let i=0u64
+    while i<data.len {
+        let n=try { std.os.Libc.write(fd,data[i..])? } catch {
+            std.os.Errno { code }=>{ if code==std.os.EINTR { continue }; fail std.os.Errno { code } },
+        }
+        if n<=0 { fail invalid() }
+        i+=n.to_u64()
+    }
+}
+
+// Mirror the pinned rboxb client. Both identities are provisioned offline.
+fn serve(mut t:Transport,pin:[u8;1952],seed:[u8;32]) needs { KeyOS,Stream,std.os.Libc } fails { std.os.Errno } {
+    let client=banner(t)?
+    if !equal(client.view_of(),IDENT) { fail invalid() }
+    let proposal=msg(20)
+    let cookie:[u8;16]=[0u8;16]
+    let _=KeyOS.random(mut cookie)?
+    proposal.push_bytes(cookie);proposal.push_bytes(suite(true).view_of())
+    send_packet(mut t,proposal.view_of())?
+    let offer=receive(mut t)?
+    let v=offer.view_of()
+    if v.len<17 || v[0]!=20 || !equal(v[17..],suite(false).view_of()) { fail invalid() }
+    let request=receive(mut t)?
+    let i=1u64
+    let raw=field(request.view_of(),mut i)?
+    if request.view_of()[0]!=30 || raw.len!=1184 || i!=request.len() { fail invalid() }
+    let ek:[u8;1184]=[0u8;1184]
+    for k:u64 in 0..1184 { ek[k]=raw[k] }
+    let m:[u8;32]=[0u8;32]
+    defer std.mem.volatile_zero(mut m)
+    let _=KeyOS.random(mut m)?
+    let kr=kem_g_mh(m,std.crypto.sha3_256(ek))
+    defer std.mem.volatile_zero(mut kr)
+    let coins:[u8;32]=[0u8;32]
+    defer std.mem.volatile_zero(mut coins)
+    for k:u64 in 0..32 { coins[k]=kr[k+32] }
+    let ct=kem_encrypt_pke(ek,m,coins)?
+    let host=DsaKeyPair {}
+    defer std.mem.volatile_zero(mut host.sk)
+    mldsa65_keygen(seed,mut host)
+    if equal(host.pk,pin) { fail invalid() }
+    let public=ssh_public(host.pk)
+    let h=ssh_transcript(IDENT,IDENT,v,proposal.view_of(),public.view_of(),ek,ct,kr[..32])
+    let sig=ssh_sign(host,h)?
+    let proof=std.bytes.Bytes.new()
+    put(mut proof,SIGNER);put(mut proof,sig)
+    let reply=msg(31)
+    put(mut reply,public.view_of());put(mut reply,ct);put(mut reply,proof.view_of())
+    send_packet(mut t,reply.view_of())?
+    expect(mut t,b"\x15")?
+    send_packet(mut t,b"\x15")?
+    activate(mut t.rx,kr[..32],h,65)
+    activate(mut t.tx,kr[..32],h,66)
+    expect(mut t,b"\x05\x00\x00\x00\x0cssh-userauth")?
+    send_packet(mut t,b"\x06\x00\x00\x00\x0cssh-userauth")?
+    let auth=receive(mut t)?
+    let user=ssh_user_request(b"desktop",pin)
+    if !starts(auth.view_of(),user.view_of()) { fail invalid() }
+    i=user.len()
+    let blob=field(auth.view_of(),mut i)?
+    if i!=auth.len() { fail invalid() }
+    i=0
+    if !equal(field(blob,mut i)?,SIGNER) { fail invalid() }
+    let bytes=field(blob,mut i)?
+    if bytes.len!=3309 || i!=blob.len { fail invalid() }
+    let signature:[u8;3309]=[0u8;3309]
+    for k:u64 in 0..3309 { signature[k]=bytes[k] }
+    let signed=std.bytes.Bytes.new()
+    put(mut signed,h);signed.push_bytes(user.view_of())
+    if !mldsa65_verify(pin,signed.view_of(),signature) { fail invalid() }
+    send_packet(mut t,b"\x34")?
+}
+
+// RFC 4254. One bounded channel per connection, with no window extension or
+// rekey. Close and require a fresh handshake at either directional limit.
+const WINDOW:u32=268435456
+const CHUNK:u32=32768
+fn bridge(mut t:Transport,server:bool) needs { KeyOS,Stream,std.os.Libc } fails { std.os.Errno } {
+    let open=msg(90)
+    put(mut open,"session");open.push_u32_be(0);open.push_u32_be(WINDOW);open.push_u32_be(CHUNK)
+    let ok=msg(91)
+    ok.push_u32_be(0);ok.push_u32_be(0);ok.push_u32_be(WINDOW);ok.push_u32_be(CHUNK)
+    let sub=msg(98)
+    sub.push_u32_be(0);put(mut sub,"subsystem");sub.push_byte(1);put(mut sub,"rbd-view-v1")
+    let yes=b"\x63\x00\x00\x00\x00"
+    if server {
+        expect(mut t,open.view_of())?;send_packet(mut t,ok.view_of())?
+        expect(mut t,sub.view_of())?;send_packet(mut t,yes)?
+    } else {
+        send_packet(mut t,open.view_of())?;expect(mut t,ok.view_of())?
+        send_packet(mut t,sub.view_of())?;expect(mut t,yes)?
+    }
+    stream_write(1,b"RBD1",0)?
+    let tx=WINDOW.to_u64()
+    let rx=tx
+    let buf:[u8;32768]=[0u8;32768]
+    defer std.mem.volatile_zero(mut buf)
+    while tx>0 && rx>0 {
+        let ready=WaitPair { net:t.fd }
+        let n=try { Stream.poll(mut ready,std.ffi.CNfds.from_u64(2),-1)? } catch {
+            std.os.Errno { code }=>{ if code==std.os.EINTR { continue };fail std.os.Errno { code } },
+        }
+        if n<=0 { fail invalid() }
+        if ready.from_net!=0 {
+            let b=receive(mut t)?
+            defer b.zeroize()
+            let v=b.view_of()
+            if equal(v,b"\x61\x00\x00\x00\x00") { return }
+            let i=1u64
+            if v[0]!=94 || uint(v,mut i)?!=0 { fail invalid() }
+            let data=field(v,mut i)?
+            if i!=v.len || data.len==0 || data.len>32768 || data.len>rx { fail invalid() }
+            rx-=data.len
+            stream_write(1,data,0)?
+        }
+        if ready.from_local!=0 {
+            let got=stream_read(0,mut buf,0)?
+            if got==0 { break }
+            if got>tx { fail invalid() }
+            tx-=got
+            let b=msg(94)
+            defer b.zeroize()
+            b.push_u32_be(0);put(mut b,buf[..got])
+            send_packet(mut t,b.view_of())?
+        }
+    }
+    send_packet(mut t,b"\x61\x00\x00\x00\x00")?
+}
+fn connect_link(mode:[u8]) needs { KeyOS,Stream,std.os.Libc } fails { std.os.Errno } {
+    let pipe=Transport { fd:0,end:0 }
+    let seed:[u8;32]=[0u8;32]
+    defer std.mem.volatile_zero(mut seed)
+    exact(pipe,mut seed)?
+    if equal(mode,b"public") {
+        let pair=DsaKeyPair {}
+        defer std.mem.volatile_zero(mut pair.sk)
+        mldsa65_keygen(seed,mut pair)
+        stream_write(1,pair.pk,0)?
+        return
+    }
+    let server=equal(mode,b"server")
+    if !server && !equal(mode,b"client") { fail invalid() }
+    let pin:[u8;1952]=[0u8;1952]
+    let num:[u8;4]=[0u8;4]
+    exact(pipe,mut pin)?;exact(pipe,mut num)?
+    let fd=std.bytes.load_u32_be(num,0)
+    if fd<3 || fd>2147483647 { fail invalid() }
+    let t=Transport { fd:fd.to_i32(),end:0 }
+    defer std.mem.volatile_zero(mut t.tx.key)
+    defer std.mem.volatile_zero(mut t.rx.key)
+    if server { serve(mut t,pin,seed)? }
+    else { authenticate(mut t,ssh_public(pin).view_of(),b"desktop",seed,b"")? }
+    std.mem.volatile_zero(mut seed)
+    bridge(mut t,server)?
+}
+pub fn main() -> u8 needs { std.sys.Env,std.os.Libc } {
+    let args=std.os.args_bytes()
+    if args.len()==0 { return if packet_counterexample()==0 { 0 } else { 1 } }
+    if args.len()!=1 { return 2 }
+    provide { KeyOS,Stream } {
+        try { connect_link(args[0].view_of())?;0u8 } catch { _=>1u8 }
+    }
+}

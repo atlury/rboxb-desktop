@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rboxb · Private desktop</title>
+<style>
+*{box-sizing:border-box}body{background:#18232f;color:#e5ebf2;font:14px system-ui;margin:0}
+header,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 18px}
+header{background:#243445;border-bottom:1px solid #435364}strong{letter-spacing:.2px}
+#state{color:#a8d8c7;margin-right:auto}button,label,summary{cursor:pointer}button,label{
+background:#34485d;color:inherit;border:1px solid #51647a;border-radius:6px;padding:6px 12px;font:inherit}
+button:hover,label:hover{background:#415c79}button:disabled{opacity:.6;cursor:default}
+main{display:flex;align-items:start;justify-content:center;padding:16px;gap:12px}
+#desk{min-width:0;max-width:1280px;width:100%;box-shadow:0 6px 22px #081624;touch-action:none}
+#desk:focus-visible{outline:2px solid #86b5ee}aside{width:245px;flex-shrink:0;background:#243445;padding:12px;border-radius:8px;max-height:80vh;overflow:auto}
+aside output{position:sticky;top:0;background:#243445;padding:10px 0}aside button,aside output{display:block;text-align:left;width:100%;margin-top:6px;overflow-wrap:anywhere}
+aside button[aria-pressed=true]{background:#2960a1}small{display:block;color:#bac9d9}
+#media{position:fixed;inset:auto 20px 20px auto;background:#243445;box-shadow:0 8px 36px #081624;border:1px solid #526375;border-radius:8px;overflow:hidden}
+#media nav{justify-content:space-between;padding:7px 12px}video,#film{width:min(640px,85vw);max-height:68vh;display:block;background:#000}
+[hidden]{display:none!important}@media(max-width:780px){main{display:block}aside{width:100%;margin-top:16px}}
+</style>
+<header><strong>rboxb</strong><span data-rbd="status" id="state" role="status">Connecting…</span>
+<button type="button" data-rbd="apps" id="apps" disabled>Applications</button><button type="button" data-rbd="tree" id="tree" aria-expanded="false">Controls</button>
+<label>Local media<input id="file" hidden type="file" accept="video/*,audio/*"></label>
+<button type="button" data-rbd="play" id="play" hidden>Server media</button><button type="button" data-rbd="stop" id="stop">Disconnect</button></header>
+<main><canvas id="desk" width="1280" height="800" tabindex="0" aria-label="Virtual desktop"></canvas>
+<aside hidden><strong id="title"></strong><div id="nodes"></div></aside></main>
+<section id="media" hidden><nav><span id="source"></span><button type="button" data-rbd="dismiss" id="dismiss">Close</button></nav>
+<video hidden controls playsinline></video><canvas hidden id="film" width="320" height="180"></canvas></section>
+<script src="/web-controls.js"></script>
+<script src="/viewer.js"></script></html>

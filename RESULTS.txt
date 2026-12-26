@@ -2,7 +2,7 @@ blood 0.0.20 (#f331e353, store vintage #84dcf744)
 Blood dev 3118b9b4f3b4dc653c4e80c7a56d32129265ff2d
 Compiler SHA-256 8838577bb906c322438da3482ff7be10cd060878b2b793c27ecee187d346bda4
 Darwin 25.5.0 arm64
-Source SHA-256 4092aa9e0dfdd139c9bf08ccdd93ccb18986f3e323fcff0041c6815fb5c9460e
+Source SHA-256 f3c760ebea20b69c8df323c664773dcca540686cb5357bccc99010895d22aa32
 B5 targets: rbd-core rbd-view rbd-render olo-screen rbd-desk rbd-auth rbd-share rbd-pqc rbd-pqc-wire rbd-mldsa
 Lean proofs: 9/9 passed (-DwarningAsError=true) [Lean (version 4.37.1, arm64-apple-darwin24.6.0, commit 6be762c4573d467cf3159beda61a8e74cc269a36, Release)]
 Binary run: rboxb-desktop passed 45 finite gates for theme region layout scene font raster vector wire display deskcalc vt500 query desk auth share pqc linux pma kit tile atlas hvif extras live audio comp apps2 bfs codec live24 deep kitx qryx gfxx gpos ddyn dmn aafn uiic uids brtk sbox olol entp perf
@@ -13,6 +13,7 @@ Binary run: rbd-pqc fips203_mlkem768=ntt_roundtrip+mul_comm+cbd2_ok fips204_mlds
 Binary run: rbd-pqc-wire mlkem768_keygen_encaps_decaps=ok fo_implicit_reject=ok rbpq_aead_seal_open=ok replay_reject=ok tamper_reject=ok
 Binary run: rbd-mldsa fips204_mldsa65_keygen_sign_verify=ok sso_token_bound=ok tamper_reject=ok hint_reject=ok wrong_pk_reject=ok
 Independent window and desktop replay passed. Rejected 55 incomplete or invalid inputs without output.
+Remote replay, delta, read-only, media and protocol checks passed
 PNG classic-light      640x400    20351B sha256:ab141ba29aaab02d deterministic+valid
 PNG classic-dark       640x400    18456B sha256:f5eb2bdb411d4e03 deterministic+valid
 PNG beos-light         640x400    19680B sha256:c65260bc6d394024 deterministic+valid
@@ -167,4 +168,4 @@ rbd-pqc        101812  e24b58fde8aaaf619310dc98b10c85e4fa1ff334f95f65ca2c1080ff1
 rbd-pqc-wire   135353  6d16529a8d859edb34b92d6e89f289fe6d45078d34b638c73af452760d346fb2
 rbd-render     151879  0d6bb619ad4c2bf59d7f212abf239bd724645d14285db90434f72192cd0b88ec
 rbd-share      118710  93c214fa5f0a432baf36b341ea0d169d28ff1ee28209d69a1c6798ba1c2b7954
-rbd-view       234389  a5c6980b626748df5dc55e1fb7453fe6e424585e4991a00703bb6d180fc2b618
+rbd-view       234405  81679719eb3cf1172de21c6e1539775c9cf42a7c1c79d3d7fb640411deb1a289
