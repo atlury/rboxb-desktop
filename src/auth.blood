@@ -195,7 +195,7 @@ fn is_prefix(pre: [u8], path: [u8]) -> bool {
         if pre[i] != path[i] { return false }
     }
     // Enforce '/' segment boundary so "/proj" never matches "/project/secret"!
-    pre.len == path.len || path[pre.len] == 47 || (pre.len == 1 && pre[0] == 47)
+    pre.len == path.len || path[pre.len] == 47 || pre[pre.len-1] == 47
 }
 
 fn token_root_mac(root_key: [u8; 32], subject: u64, perms: u32, screens: u32, exp: u64, pre: [u8]) -> [u8; 32] {
@@ -305,10 +305,11 @@ fn audit_append(mut log: AuditLog, code: u8, path: [u8]) {
     let ph = sha3_256(path)
     for i: u64 in 0..32 { buf[34 + i] = ph[i] }
     log.head = sha3_256(buf)
-    log.count += 1
+    if log.count<std.u64.MAX { log.count += 1 }
 }
 
 fn auth_counterexample() -> u64 {
+    if !is_prefix(b"/proj/",b"/proj/doc.md") || is_prefix(b"/proj",b"/project") { return 39 }
     // 1..2: Official NIST FIPS 202 SHA3-256 KATs (empty string and "abc").
     let empty_kat: [u8; 32] = [
         0xa7,0xff,0xc6,0xf8,0xbf,0x1e,0xd7,0x66,0x51,0xc1,0x47,0x56,0xa0,0x61,0xd6,0x62,

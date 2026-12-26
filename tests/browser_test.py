@@ -32,12 +32,15 @@ def web(page):
         b.type="button";
         const t=rbdWeb.tree();
         if(JSON.stringify(t).includes("$9999")||t.controls.at(-1).name!=="pay") return false;
+        b.innerHTML='Pay <span style="opacity:0">hidden total</span>';
+        if(JSON.stringify(rbdWeb.tree()).includes("hidden total")) return false;
         b.setAttribute("aria-label","Pay");
         return !rbdWeb.act(t.frame,"pay") && rbdWeb.tree().controls.at(-1).name==="Pay";
     }""")
     assert page.evaluate("""()=>{
-        const t=rbdWeb.tree(), b=document.querySelector("[data-rbd=tax]").cloneNode();
-        document.body.append(b);
+        const t=rbdWeb.tree(), b=document.querySelector("[data-rbd=qty]").cloneNode();
+        b.value="q".repeat(4097);
+        document.body.prepend(b);
         let rejected=false;
         try { rbdWeb.tree(); } catch { rejected=true; }
         b.remove();

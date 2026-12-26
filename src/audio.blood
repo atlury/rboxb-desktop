@@ -191,13 +191,15 @@ fn resample_hermite_q16(mut r: PcmResamplerQ16, inp: [i16], mut out: [i16]) -> u
         let y2 = inp[i2].to_i64()
         let y3 = inp[i3].to_i64()
         let t = (r.pos_q16 & 0xffff).to_i64() >> 4 // Q12 [0..4095] to avoid overflow!
-        // Catmull-Rom coefficients scaled in Q12.
-        let c0 = y1
-        let c1 = (y2 - y0) / 2
-        let c2 = y0 - (5 * y1) / 2 + 2 * y2 - y3 / 2
-        let c3 = (y3 - y0) / 2 + (3 * (y1 - y2)) / 2
-        let v = c0 + (t * (c1 + (t * (c2 + (t * c3) / 4096)) / 4096)) / 4096
-        out[w] = clamp_i16(v)
+        // Keep doubled coefficients and round once, after evaluating in Q36.
+        let c1 = y2-y0
+        let c2 = 2*y0-5*y1+4*y2-y3
+        let c3 = y3-y0+3*(y1-y2)
+        let q = 4096i64
+        let den = 2*q*q*q
+        let num = y1*den+t*(c1*q*q+t*(c2*q+t*c3))
+        let v = if num<0 { (num-den/2)/den } else { (num+den/2)/den }
+        out[w] = if v< -32767 { std.i16.MIN } else { clamp_i16(v) }
         w += 1
         if advance_phase(mut r,span_q16) { break }
     }
@@ -653,6 +655,16 @@ fn audio_counterexample() -> u64 {
     let rsh = PcmResamplerQ16 { ratio_q16: 32768, pos_q16: 0 }
     let out_h: [i16; 12] = [0i16; 12]
     if resample_hermite_q16(mut rsh, src, mut out_h) != 12 { return 22 }
+    let dc=PcmResamplerQ16 {pos_q16:65535,ratio_q16:65536}
+    let low=[0i16;1]
+    if resample_hermite_q16(mut dc,[std.i16.MIN;4],mut low)!=1 || low[0]!=std.i16.MIN { return 36 }
+    for sign in [1i16,-1i16] {
+        let frac=PcmResamplerQ16 {pos_q16:65536+49152,ratio_q16:65536}
+        let one=[0i16;1]
+        let ramp=[sign,2*sign,3*sign,4*sign]
+        if resample_hermite_q16(mut frac,ramp,mut one)!=1 || one[0]!=3*sign { return 34 }
+        if resample_hermite_q16(mut frac,[sign;4],mut one)!=1 || one[0]!=sign { return 35 }
+    }
     if out_h[0] != src[0] || out_h[2] != src[1] { return 23 } // interpolates exact knot samples!
     let _ = fm_next_sine(mut fm)
     // 7. Radius-stabilized coupled-form oscillator holds amplitude within 1% across 1024 samples!

@@ -93,6 +93,7 @@ fn wait_pair(input:bool,ms:i32)->i32 needs { std.os.Libc } fails { std.os.Errno 
         std.os.Errno { code }=>{ if code==std.os.EINTR { return 0 };fail std.os.Errno { code } },
     }
     if n==0 { return 0 }
+    if poll.items[0].revents!=0 && poll.items[1].revents!=0 { return 4 }
     if poll.items[0].revents!=0 { return 3 }
     1
 }
@@ -114,9 +115,8 @@ fn present(av:bool,live:bool,hold:bool,report:bool) needs { Pcm,Device,std.os.Li
         }
         let ms=if p.next!=p.heard || p.count!=0 || !released { 4i32 } else if r.until!=0 { 500i32 } else { -1i32 }
         let ready=wait_pair(!r.eof && can_read(p),ms)?
-        if ready==3 {
-            if Device.closing(mut p.out.win)?!=0 { break }
-        } else if ready==1 && read_some(mut r,av)? && r.len!=0 && r.pos==r.len {
+        if (ready==3 || ready==4) && Device.closing(mut p.out.win)?!=0 { break }
+        if (ready==1 || ready==4) && read_batch(mut r,av)? && r.len!=0 && r.pos==r.len {
             queue(mut p,r.data.view_of(),av)?
             r.until=0;r.pos=0;r.len=0
         }

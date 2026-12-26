@@ -57,6 +57,7 @@ fn region_collapse_overflow(reg: Region) -> Region {
 
 // Binary-search canonical YX-banded point-in-region query: O(log B + log S).
 fn region_contains(reg: Region, x: i32, y: i32) -> bool {
+    if reg.overflow { return rect_contains(reg.extents,x,y) }
     if !rect_contains(reg.extents, x, y) || reg.band_len == 0 { return false }
     let blo = 0u64
     let bhi = reg.band_len
@@ -392,6 +393,7 @@ fn region_counterexample() -> u64 {
     }
     let over=region_union(stripes,region_from_rect(rect_new(3,32,4,33)))
     if !over.overflow || !region_contains(region_collapse_overflow(over),3,32) { return 504 }
+    if !region_contains(over,3,32) || region_contains(over,4,32) { return 506 }
     let again=region_collapse_overflow(region_union(over,region_from_rect(rect_new(-2,4,-1,5))))
     if !region_contains(again,-2,4) || !region_contains(again,3,32) { return 505 }
     0

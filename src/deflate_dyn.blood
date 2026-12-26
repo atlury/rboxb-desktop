@@ -113,8 +113,8 @@ fn ddyn_emit_sym(mut bw: BitWriter, code: u16, len: u8) {
     bw_put(mut bw, bit_rev(code.to_u32(), bits), bits)
 }
 
-// Emit a complete zlib-wrapped RFC 1951 BTYPE=10 dynamic Huffman stream.
-fn zlib_compress_btype10(data: [u8]) -> std.bytes.Bytes {
+// Return the number of source bytes consumed by this bounded block.
+fn ddyn_block(data: [u8], mut bw: BitWriter) -> u64 {
     // 1. Bounded LZ77 tokenize (max 2048 tokens; lit <= 255 or match_len + 256, dist in dist_tok).
     let tok_sym: [u16; 2048] = [0u16; 2048]
     let tok_extra: [u32; 2048] = [0u32; 2048]
@@ -184,29 +184,6 @@ fn zlib_compress_btype10(data: [u8]) -> std.bytes.Bytes {
             pos += 1
         }
     }
-    // Lossless fallback for large inputs exceeding bounded LZ77 token buffer: emit stored BTYPE=00 zlib stream!
-    if pos < data.len {
-        let sb = std.bytes.Bytes.new()
-        sb.push_byte(0x78); sb.push_byte(0x01)
-        let off = 0u64
-        while off < data.len || data.len == 0 {
-            let rem = data.len - off
-            let blk = if rem > 65535 { 65535u64 } else { rem }
-            let last = if off + blk >= data.len { 1u8 } else { 0u8 }
-            sb.push_byte(last) // BFINAL=last, BTYPE=00
-            let len16 = blk.to_u16()
-            let nlen16 = len16 ^ 0xffff
-            sb.push_byte((len16 & 255).to_u8()); sb.push_byte((len16 >> 8).to_u8())
-            sb.push_byte((nlen16 & 255).to_u8()); sb.push_byte((nlen16 >> 8).to_u8())
-            if blk > 0 { sb.push_bytes(data[off..(off + blk)]) }
-            off += blk
-            if last == 1 { break }
-        }
-        let sa = adler32(data)
-        sb.push_byte(((sa >> 24) & 255).to_u8()); sb.push_byte(((sa >> 16) & 255).to_u8())
-        sb.push_byte(((sa >> 8) & 255).to_u8()); sb.push_byte((sa & 255).to_u8())
-        return sb
-    }
     lit_freq[256] += 1 // End-of-block symbol (required)
 
     // Ensure HDIST >= 1 (RFC 1951).
@@ -268,11 +245,8 @@ fn zlib_compress_btype10(data: [u8]) -> std.bytes.Bytes {
     let hclen = 4u64
     for i: u64 in 4..19 { if cl_lens[HCLEN_ORDER[i].to_u64()] > 0 { hclen = i + 1 } }
 
-    // 4. Emit zlib header (CMF=0x78, FLG=0x01) + RFC 1951 BTYPE=10 block + Adler-32 trailer.
-    let bw = BitWriter { buf: std.bytes.Bytes.new() }
-    bw.buf.push_byte(0x78)
-    bw.buf.push_byte(0x01)
-    emit_btype10_header(mut bw, hlit.to_u32(), hdist.to_u32(), hclen.to_u32())
+    // Blocks share one bit writer. Only the last block ends the stream.
+    emit_btype10_header(mut bw, pos==data.len, hlit.to_u32(), hdist.to_u32(), hclen.to_u32())
     for i: u64 in 0..hclen {
         bw_put(mut bw, cl_lens[HCLEN_ORDER[i].to_u64()].to_u32(), 3)
     }
@@ -295,7 +269,34 @@ fn zlib_compress_btype10(data: [u8]) -> std.bytes.Bytes {
         }
     }
     ddyn_emit_sym(mut bw, lit_codes[256], lit_lens[256])
+    pos
+}
+
+fn zlib_compress_btype10(data: [u8]) -> std.bytes.Bytes {
+    let bw = BitWriter { buf: std.bytes.Bytes.new() }
+    bw.buf.push_byte(0x78)
+    bw.buf.push_byte(0x01)
+    let off=0u64
+    loop {
+        off+=ddyn_block(data[off..],mut bw)
+        if off==data.len { break }
+    }
     bw_flush(mut bw)
+    // Use stored blocks on large, incompressible input if they save space.
+    if data.len>2047 && bw.buf.len()>2+data.len+5*((data.len+65534)/65535) {
+        bw.buf.clear()
+        bw.buf.push_byte(0x78)
+        bw.buf.push_byte(0x01)
+        off=0
+        while off<data.len {
+            let n=std.num.min(data.len-off,65535)
+            bw.buf.push_byte(if off+n==data.len { 1u8 } else { 0u8 })
+            bw.buf.push_u16_le(n.to_u16())
+            bw.buf.push_u16_le(n.to_u16()^65535)
+            bw.buf.push_bytes(data[off..off+n])
+            off+=n
+        }
+    }
     let a = adler32(data)
     bw.buf.push_byte(((a >> 24) & 255).to_u8())
     bw.buf.push_byte(((a >> 16) & 255).to_u8())
@@ -319,6 +320,14 @@ fn ddyn_counterexample() -> u64 {
     if (zv[2] & 7) != 5 { return 11 } // BFINAL=1, BTYPE=10!
     // Must actually compress smaller than raw input (64B) on repetitive input!
     if zv.len >= 64 { return 12 }
+    // The default desk test independently inflates this exact input's stream.
+    let known:[u8;44]=[
+        120,1,149,199,177,17,0,48,4,0,192,
+        85,146,1,82,36,49,129,163,82,112,40,
+        236,63,137,25,148,239,168,133,135,56,36,
+        213,246,26,241,190,15,13,52,12,16,223
+    ]
+    if !std.bytes.eq(zv,known) { return 13 }
     0
 }
 

@@ -10,17 +10,32 @@ structure TokenCap where
   path : List UInt8
   deriving DecidableEq, Repr
 
+def pathWithin (base path : List UInt8) : Prop :=
+  base <+: path ∧ (base = path ∨ base.getLast? = some 47 ∨ (base ++ [47]) <+: path)
+
+instance (base path : List UInt8) : Decidable (pathWithin base path) := by
+  unfold pathWithin
+  infer_instance
+
+theorem pathWithin_trans {a b c : List UInt8} (ab : pathWithin a b)
+    (bc : pathWithin b c) : pathWithin a c := by
+  refine ⟨ab.1.trans bc.1, ?_⟩
+  rcases ab.2 with h | h | h
+  · subst b; exact bc.2
+  · exact Or.inr (Or.inl h)
+  · exact Or.inr (Or.inr (h.trans bc.1))
+
 def capSubset (child parent : TokenCap) : Prop :=
   (child.permMask &&& parent.permMask) = child.permMask ∧
   (child.screenMask &&& parent.screenMask) = child.screenMask ∧
-  child.expiresAt ≤ parent.expiresAt ∧ parent.path <+: child.path
+  child.expiresAt ≤ parent.expiresAt ∧ pathWithin parent.path child.path
 
 -- The parser supplies the result of has_dotdot, including NULs and backslashes.
 def attenuate (parent : TokenCap) (p s e : Nat) (path : List UInt8)
     (unsafePath : Bool) (depth : Nat) : Option TokenCap :=
   if (p &&& parent.permMask) = p ∧ (s &&& parent.screenMask) = s ∧ e ≤ parent.expiresAt ∧
-      parent.path <+: path ∧ parent.path ≠ [] ∧ path.length ≤ 16 ∧ depth < 4 ∧
-      unsafePath = false ∧ (parent.path = path ∨ path[parent.path.length]? = some 47 ∨ parent.path = [47]) then
+      pathWithin parent.path path ∧ parent.path ≠ [] ∧ path.length ≤ 16 ∧ depth < 4 ∧
+      unsafePath = false then
     some { permMask := p, screenMask := s, expiresAt := e, path := path }
   else
     none
@@ -37,7 +52,7 @@ theorem capSubset_trans {a b c : TokenCap}
     (hab : capSubset a b) (hbc : capSubset b c) : capSubset a c := by
   obtain ⟨hpa, hsa, hea, pa⟩ := hab
   obtain ⟨hpb, hsb, heb, pb⟩ := hbc
-  refine ⟨?_, ?_, Nat.le_trans hea heb, pb.trans pa⟩
+  refine ⟨?_, ?_, Nat.le_trans hea heb, pathWithin_trans pb pa⟩
   · rw [← hpa, Nat.and_assoc, hpb, hpa]
   · rw [← hsa, Nat.and_assoc, hsb, hsa]
 

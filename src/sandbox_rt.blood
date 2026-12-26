@@ -55,10 +55,8 @@ fn sandbox_can_derive(parent: SandboxSpec, child: SandboxSpec) -> bool {
 
 // Separate privileged console socket (SO_PEERCRED uid-checked) from agent socket!
 fn socket_op_allowed(sock_class: u8, peer_uid: u32, console_uid: u32, op_is_privileged: bool) -> bool {
-    if op_is_privileged {
-        return sock_class == SOCK_CLASS_CONSOLE_PRIV && peer_uid == console_uid
-    }
-    true
+    peer_uid == console_uid && (sock_class == SOCK_CLASS_CONSOLE_PRIV ||
+        (!op_is_privileged && sock_class == SOCK_CLASS_AGENT))
 }
 
 // Per-request monotonic IPC deadline table (prevents stalled clients holding slots forever!).
@@ -97,7 +95,7 @@ fn dl_complete(mut dt: DeadlineTable, client_id: u8, req_id: u32, now_ns: u64) -
         let s = dt.slots[i]
         if s.active && s.client_id == client_id && s.req_id == req_id {
             dt.slots[i].active = false
-            if now_ns >= s.deadline_ns { dt.reaped += 1; return false }
+            if now_ns >= s.deadline_ns { if dt.reaped<std.u64.MAX { dt.reaped += 1 }; return false }
             return true
         }
     }
@@ -110,7 +108,7 @@ fn dl_reap_expired(mut dt: DeadlineTable, now_ns: u64) -> u64 {
     for i: u64 in 0..MAX_DEADLINES {
         if dt.slots[i].active && now_ns >= dt.slots[i].deadline_ns {
             dt.slots[i].active = false
-            dt.reaped += 1
+            if dt.reaped<std.u64.MAX { dt.reaped += 1 }
             n += 1
         }
     }
@@ -152,7 +150,7 @@ fn tw_advance_one(mut w: TwWheel) -> u64 {
     let n = w.counts[w.cur_tick].to_u64()
     w.counts[w.cur_tick] = 0
     w.total_active -= n
-    w.total_fired += n
+    w.total_fired += std.num.min(n,std.u64.MAX-w.total_fired)
     n
 }
 
@@ -183,6 +181,10 @@ fn sbox_counterexample() -> u64 {
     if socket_op_allowed(SOCK_CLASS_CONSOLE_PRIV, 1001, 1000, true) { return 7 }
     if !socket_op_allowed(SOCK_CLASS_CONSOLE_PRIV, 1000, 1000, true) { return 8 }
 
+    for class_id:u64 in 0..256 {
+        let c=class_id.to_u8()
+        if socket_op_allowed(c,4,5,false) || socket_op_allowed(c,5,5,false)!=(class_id<2) { return 925 }
+    }
     // Deadline table: rejects 0 or >60s timeout, reaps stalled request cleanly, spares timely request.
     let dt = DeadlineTable {}
     if dl_register(mut dt, 1, 1, 1000, 0) { return 9 }

@@ -18,6 +18,10 @@ STREAM_MUTATIONS = [
     ("STREAM", "channel.blood", "WINDOW:u32=268435456", "WINDOW:u32=33200000", 1),
     ("STREAM", "edge.blood", "if a*b<=0", "if a*b==0", 5),
 ]
+SESSION_MUTATIONS = [
+    ("TASKS", "observations.blood", "word64(out,2)>=253402300800", "word64(out,2)>=1", 4),
+    ("SESSION", "documents.blood", "if rows>35 { 35u64 }", "if rows>36 { 36u64 }", 1428),
+]
 MODEL_MUTATIONS = [
     ("WIRE", "wire.blood", "r.head = RING_MASK",
      "r.head = RING_MASK-1", 212),
@@ -116,16 +120,16 @@ MODEL_MUTATIONS = [
      "st.agent_evdev += 1", 32),
     ("PMA", "pma.blood", "if two_way_find(hays[0], b\"abab\") != naive_find(hays[0], b\"abab\") { return 100 }",
      "if two_way_find(hays[0], b\"abab\") == naive_find(hays[0], b\"abab\") { return 100 }", 100),
-    ("PMA", "pma.blood", "if s_exact <= s_far { return 200 }",
-     "if s_exact >= s_far { return 200 }", 200),
+    ("PMA", "pma.blood", "let run = m_prev[j - 1] + 4",
+     "let run = m_prev[j - 1]", 203),
     ("KIT", "kit.blood", "if !is_utf8_cont(ch) { break }",
      "break", 3),
     ("KIT", "kit.blood", "if (w.active_mask & (1u64 << w.cur.to_u64())) == 0 { return 0 }",
      "if true { return 0 }", 45),
-    ("TILE", "tile.blood", "if skipped != 4 { return 3 }",
-     "if skipped != 0 { return 3 }", 3),
-    ("ATLAS", "atlas.blood", "if !rolled { return 10 }",
-     "if rolled { return 10 }", 10),
+    ("TILE", "tile.blood", "CSR_NTILES * CSR_MAX_PRIMS",
+     "128", 7),
+    ("ATLAS", "atlas.blood", "a.hand=(a.hand+1)%RH_CAP\n        let keep0",
+     "a.hand=0\n        let keep0", 12),
     ("HVIF", "hvif.blood", "if hvif_decode_16(bad).valid { return 5 }",
      "if !hvif_decode_16(bad).valid { return 5 }", 5),
     ("EXTRAS", "extras.blood", "if palette_top_app(b\"dc\") != 1 { return 30 }",
@@ -154,8 +158,8 @@ MODEL_MUTATIONS = [
      "if sntp_parse_unix_utc(resp) == 1798091400 { return 41 }", 41),
     ("DEEP", "deep.blood", "if dc.head0_flips != f0_pre || dc.head1_flips <= f1_pre { return 50 }",
      "if dc.head0_flips == f0_pre { return 50 }", 50),
-    ("KITX", "kit_ext.blood", "if pt.orig[5] != 87 { return 4 }",
-     "if pt.orig[5] == 87 { return 4 }", 4),
+    ("KITX", "kit_ext.blood", "if pos>pt_len(pt) { return false }",
+     "if pos>pt_len(pt)+1 { return false }", 16),
     ("KITX", "kit_ext.blood", "if compute_scrollbar_thumb_offset(150, 50, 100) != 75 { return 22 }",
      "if compute_scrollbar_thumb_offset(150, 50, 100) == 75 { return 22 }", 22),
     ("QRYX", "query_ext.blood", "if intersect_sorted_u64(a, b, mut res) != 2 || res[0] != 3 || res[1] != 5 { return 10 }",
@@ -168,10 +172,10 @@ MODEL_MUTATIONS = [
      "if (bw.buf.view_of()[0] & 7) == 5 { return 40 }", 40),
     ("GPOS", "font_gpos.blood", "if gpos_kern_x_adv(tbl, 36, 57) != -80 { return 1 }",
      "if gpos_kern_x_adv(tbl, 36, 57) == -80 { return 1 }", 1),
-    ("GPOS", "font_gpos.blood", "if gpos_eval_pairpos(p2, 0, 36, 58) != -120 { return 10 }",
-     "if gpos_eval_pairpos(p2, 0, 36, 58) == -120 { return 10 }", 10),
-    ("DDYN", "deflate_dyn.blood", "if (zv[2] & 7) != 5 { return 11 }",
-     "if (zv[2] & 7) == 5 { return 11 }", 11),
+    ("GPOS", "font_gpos.blood", "let end=st_off+16+c1_cnt*c2_cnt*(s1+s2)",
+     "let end=st_off+16+c1_cnt*c2_cnt*s1", 12),
+    ("DDYN", "deflate_dyn.blood", "bw.buf.push_byte((a & 255).to_u8())",
+     "bw.buf.push_byte((a & 254).to_u8())", 13),
     ("DDYN", "deflate_dyn.blood", "if !huff_kraft_ok(ls, 7) { return 1 }",
      "if huff_kraft_ok(ls, 7) { return 1 }", 1),
     ("DMN", "daemon_core.blood", "if dmn_attach_shm(mut b, c1, 10, 640, 400, false) != DMN_ERR_UNSEALED { return 2 }",
@@ -186,8 +190,8 @@ MODEL_MUTATIONS = [
      "if c0.y1 == 30 || c9.y1 == 33 { return 1 }", 1),
     ("AUTH", "auth.blood", "if t.perm_mask != eff_perm || t.screen_mask != eff_screen || t.expires_at != eff_exp || t.prefix_len != eff_plen {",
      "if false {", 20),
-    ("AUTH", "auth.blood", "pre.len == path.len || path[pre.len] == 47 || (pre.len == 1 && pre[0] == 47)",
-     "true", 21),
+    ("AUTH", "auth.blood", "pre.len == path.len || path[pre.len] == 47 || pre[pre.len-1] == 47",
+     "true", 39),
     ("UIIC", "ui_theme_icons.blood", "if !meets_contrast(t.accent_fg, t.accent, CONTRAST_AA_TEXT_X100) { return 50 + id.to_u64() }",
      "if meets_contrast(t.accent_fg, t.accent, CONTRAST_AA_TEXT_X100) { return 50 + id.to_u64() }", 50),
     ("DMN", "daemon_core.blood", "kn >= b.children[i].max_restarts.to_u64()",
@@ -282,14 +286,14 @@ MODEL_MUTATIONS = [
 def platform_case(pkg,scope):
     # Re-run the same guard in the disposable package after both compile
     # stages rejected it. Leave all other obligations and imports intact.
-    source={"MEDIA":"media","MIX":"mixer","STREAM":"scanlines","REPLAY":"replay"}[scope]
+    source={"MEDIA":"media","MIX":"mixer","STREAM":"scanlines"}[scope]
     model=pkg/(source+".blood")
     call=scope.lower()+"_counterexample()"
     anchor="("+call+")"
     text=model.read_text()
     assert text.count(anchor)==1
     model.write_text(text.replace(anchor,"(0)"))
-    entry=pkg/("view_main.blood" if scope=="REPLAY" else "stream.blood")
+    entry=pkg/"stream.blood"
     entry.write_text(entry.read_text().split("pub fn main()")[0]+"""
 pub fn main()->u8 needs { std.sys.Stdio } {
     let b=std.bytes.Bytes.new()
@@ -306,6 +310,9 @@ def check_mutation(scope: str, fname: str, old: str, new: str, expected_id):
         if scope in {"MEDIA","MIX","STREAM"}:
             import link
             link.prepare(pkg,"rbd-stream")
+        elif scope in {"SESSION", "TASKS"}:
+            import session
+            session.package(pkg)
         else:
             build.package(pkg, "rbd-view" if scope=="REPLAY" else "rbd-core")
         target = pkg / fname
@@ -320,7 +327,7 @@ def check_mutation(scope: str, fname: str, old: str, new: str, expected_id):
             msg = proc.stdout + proc.stderr
             assert proc.returncode != 0, f"{scope} mutation passed {stage}: {old!r}"
             assert "invalid_const_expression" in msg, f"{scope} unexpected error on {stage}: {msg}"
-        actual = platform_case(pkg,scope) if scope in {"REPLAY","MEDIA","MIX","STREAM"} else build.replay(pkg,scope)
+        actual = platform_case(pkg,scope) if scope in {"MEDIA","MIX","STREAM"} else build.replay(pkg,scope)
         if expected_id is not None:
             assert actual == expected_id, f"{scope} expected case {expected_id}, got {actual} for {old!r}"
         else:
@@ -352,8 +359,9 @@ def main():
     print(f"Rejected {len(MODEL_MUTATIONS) + 1} faulty builds ({len(MODEL_MUTATIONS)} model faults at check+build)")
 
 if __name__ == "__main__":
-    if sys.argv[1:]==["--stream"]:
+    if sys.argv[1:] in (["--stream"], ["--session"]):
         sys.path.insert(0,str(ROOT/"platform"))
-        for row in STREAM_MUTATIONS: print(check_mutation(*row))
+        for row in (STREAM_MUTATIONS if sys.argv[1]=="--stream" else SESSION_MUTATIONS):
+            print(check_mutation(*row))
     else:
         main()

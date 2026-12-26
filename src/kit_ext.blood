@@ -47,12 +47,10 @@ fn pt_push_undo(mut pt: PieceTable) {
 }
 
 fn pt_undo(mut pt: PieceTable) -> bool {
-    if pt.undo_top == 0 { return false }
-    if pt.redo_top < 8 {
-        pt.redo_p[pt.redo_top] = pt.pieces
-        pt.redo_len[pt.redo_top] = pt.piece_len
-        pt.redo_top += 1
-    }
+    if pt.undo_top == 0 || pt.redo_top>=8 { return false }
+    pt.redo_p[pt.redo_top] = pt.pieces
+    pt.redo_len[pt.redo_top] = pt.piece_len
+    pt.redo_top += 1
     pt.undo_top -= 1
     pt.pieces = pt.undo_p[pt.undo_top]
     pt.piece_len = pt.undo_len[pt.undo_top]
@@ -60,12 +58,10 @@ fn pt_undo(mut pt: PieceTable) -> bool {
 }
 
 fn pt_redo(mut pt: PieceTable) -> bool {
-    if pt.redo_top == 0 { return false }
-    if pt.undo_top < 8 {
-        pt.undo_p[pt.undo_top] = pt.pieces
-        pt.undo_len[pt.undo_top] = pt.piece_len
-        pt.undo_top += 1
-    }
+    if pt.redo_top == 0 || pt.undo_top>=8 { return false }
+    pt.undo_p[pt.undo_top] = pt.pieces
+    pt.undo_len[pt.undo_top] = pt.piece_len
+    pt.undo_top += 1
     pt.redo_top -= 1
     pt.pieces = pt.redo_p[pt.redo_top]
     pt.piece_len = pt.redo_len[pt.redo_top]
@@ -91,6 +87,7 @@ fn pt_len(pt: PieceTable) -> u64 {
 }
 
 fn pt_insert(mut pt: PieceTable, pos: u64, data: [u8]) -> bool {
+    if pos>pt_len(pt) { return false }
     if data.len == 0 { return true }
     if data.len > 64 || pt.add_len > 64 - data.len { return false }
     // Coalesce contiguous PIECE_ADD append at end of an existing Add piece (O(1), zero piece bloat!).
@@ -104,7 +101,16 @@ fn pt_insert(mut pt: PieceTable, pos: u64, data: [u8]) -> bool {
             return true
         }
     }
-    if pt.piece_len + 2 > 16 { return false }
+    if pt.piece_len>=16 { return false }
+    if pt.piece_len==15 {
+        // Only a boundary insertion fits the last slot.
+        let edge=0u64
+        for i:u64 in 0..15 {
+            if edge==pos { break }
+            edge+=pt.pieces[i].len.to_u64()
+        }
+        if edge!=pos { return false }
+    }
     pt_push_undo(mut pt)
     let add_start = pt.add_len.to_u16()
     for i: u64 in 0..data.len { pt.add[pt.add_len + i] = data[i] }
@@ -138,7 +144,7 @@ fn pt_insert(mut pt: PieceTable, pos: u64, data: [u8]) -> bool {
 }
 
 fn pt_delete(mut pt: PieceTable, pos: u64, del_len: u64) -> bool {
-    if del_len == 0 { return true }
+    if del_len == 0 { return pos<=pt_len(pt) }
     let total = pt_len(pt)
     if pos >= total || del_len > total - pos { return false }
     let del_end = pos + del_len
@@ -315,6 +321,13 @@ fn kitx_counterexample() -> u64 {
     let dn = pt_snapshot(pt, mut dsnap)
     if !std.bytes.eq(dsnap[..dn], b"HELLOWORLD!?") { return 9 }
     if !pt_undo(mut pt) || pt_len(pt) != 13 { return 15 }
+    let many=pt_new(b"ab")
+    if pt_insert(mut many,3,b"x") || many.add_len!=0 || many.undo_top!=0 { return 16 }
+    for _:u64 in 0..14 { if !pt_insert(mut many,0,b"x") { return 17 } }
+    if pt_insert(mut many,15,b"!") || !pt_insert(mut many,14,b"!") || many.piece_len!=16 { return 18 }
+    for _:u64 in 0..8 { if !pt_undo(mut many) { return 19 } }
+    for _:u64 in 0..8 { if !pt_redo(mut many) { return 25 } }
+    if pt_len(many)!=17 { return 26 }
     // 2. SyntaxLang token classifier.
     if syntax_classify_token(b"fn") != TOK_KEYWORD { return 10 }
     if syntax_classify_token(b"// hi") != TOK_COMMENT { return 11 }

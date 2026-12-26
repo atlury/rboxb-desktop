@@ -71,7 +71,7 @@ async def protocol():
         source=asyncio.StreamReader()
         source.feed_data(data)
         source.feed_eof()
-        s=m.Session(None,SimpleNamespace(stdout=source),None,None)
+        s=m.Session(None,SimpleNamespace(stdout=source,stdin=None),None,None)
         response=s.pending=asyncio.get_running_loop().create_future()
         try: await s.events()
         except ValueError: assert not response.done() and data!=screen+tree+b'end\n'
@@ -80,7 +80,7 @@ async def protocol():
     stream=asyncio.StreamReader()
     stream.feed_data(m.U32.pack(1)+b"S")
     stream.feed_eof()
-    s=m.Session(SimpleNamespace(control=False,media="live"),None,stream,None)
+    s=m.Session(SimpleNamespace(control=False,media="live"),SimpleNamespace(stdin=None),stream,None)
     s.producer=SimpleNamespace(close=lambda:closed.append(True))
     closed=[]
     with contextlib.suppress(asyncio.IncompleteReadError): await s.control()
@@ -89,7 +89,7 @@ async def protocol():
         stream=asyncio.StreamReader()
         stream.feed_data(m.U32.pack(1+len(data))+tag+data)
         stream.feed_eof()
-        s=m.Session(SimpleNamespace(control=False,media=None),None,stream,None)
+        s=m.Session(SimpleNamespace(control=False,media=None),SimpleNamespace(stdin=None),stream,None)
         try: await s.control()
         except ValueError: pass
         else: raise AssertionError(tag)
@@ -123,7 +123,23 @@ def link(exe):
                 assert all(p.wait(5)!=0 and not p.stdout.read() for p in peers)
     print("SSH subsystem verified bidirectionally, rejected both pin mismatches and self-pin")
 
+async def ordered_output():
+    class Delayed:
+        busy=False
+        def write(self,data):
+            assert not self.busy
+            self.busy=True
+            sent.append(data)
+        async def drain(self):
+            await asyncio.sleep(0)
+            self.busy=False
+    sent=[]
+    stream=m.Output(Delayed())
+    await asyncio.gather(*(m.send(stream,k) for k in [b"F",b"M",b"Q"]))
+    assert [p[4:] for p in sent]==[b"F",b"M",b"Q"]
+
 signal.alarm(45)
+asyncio.run(ordered_output())
 replay(sys.argv[1])
 asyncio.run(protocol())
 print("Remote replay, delta, read-only, media and protocol checks passed")

@@ -12,6 +12,13 @@ struct VecCanvas {
     area_q16: [i32; 256] = [0i32; 256],
 }
 
+// The product of two endpoint distances fits u64 even across the i32 range.
+fn edge_x(x:i64,dx:i64,y:i64,dy:u64)->i64 {
+    let mag=if dx<0 { -dx } else { dx }
+    let step=(mag.to_u64()*y.to_u64()/dy).to_i64()
+    if dx<0 { x-step } else { x+step }
+}
+
 fn vec_add_edge(mut c: VecCanvas, x0_q8: i32, y0_q8: i32, x1_q8: i32, y1_q8: i32) {
     if y0_q8 == y1_q8 { return }
     let ax = x0_q8
@@ -26,64 +33,37 @@ fn vec_add_edge(mut c: VecCanvas, x0_q8: i32, y0_q8: i32, x1_q8: i32, y1_q8: i32
     }
     let y_start = (if ay < 0 { 0 } else { ay >> 8 }).to_i64()
     let y_end = (if by > (VEC_DIM.to_i32() << 8) { VEC_DIM.to_i32() } else { (by + 255) >> 8 }).to_i64()
-    let dy_total = by - ay
-    let dx_total = bx - ax
-    for row: i64 in y_start..y_end {
-        let r0 = row.to_i32() << 8
-        let r1 = r0 + 256
-        let cy0 = if ay > r0 { ay } else { r0 }
-        let cy1 = if by < r1 { by } else { r1 }
-        if cy1 <= cy0 { continue }
-        let h_q8 = cy1 - cy0
-        // Exact multi-column analytic trapezoid walk (Levien 2015 / font-rs):
-        // preserves exact zero-loss winding across shallow diagonals crossing multiple columns!
-        let x_top = ax + ((dx_total.to_i64() * (cy0 - ay).to_i64()) / dy_total.to_i64()).to_i32()
-        let x_bot = ax + ((dx_total.to_i64() * (cy1 - ay).to_i64()) / dy_total.to_i64()).to_i32()
-        let x_min = if x_top < x_bot { x_top } else { x_bot }
-        let x_max = if x_top > x_bot { x_top } else { x_bot }
-        let c0 = x_min >> 8
-        let c1 = x_max >> 8
-        let row_base = row.to_u64() * VEC_DIM
-        if c0 == c1 || x_max == x_min {
-            let xm_q8 = (x_min + x_max) >> 1
-            let col = xm_q8 >> 8
-            let signed_h = dir * h_q8 * 256
-            if col < 0 {
-                c.area_q16[row_base] += signed_h
-            } else if col < VEC_DIM.to_i32() {
-                let frac = xm_q8 & 255
-                let base = row_base + col.to_u64()
-                c.area_q16[base] += dir * h_q8 * (256 - frac)
-                if col.to_u64() + 1 < VEC_DIM {
-                    c.area_q16[base + 1] += dir * h_q8 * frac
+    let dy=(by.to_i64()-ay.to_i64()).to_u64()
+    let dx=bx.to_i64()-ax.to_i64()
+    for row:i64 in y_start..y_end {
+        let top=if ay.to_i64()>row*256 { ay.to_i64() } else { row*256 }
+        let bot=if by.to_i64()<(row+1)*256 { by.to_i64() } else { (row+1)*256 }
+        let x0=edge_x(ax.to_i64(),dx,top-ay.to_i64(),dy)
+        let x1=edge_x(ax.to_i64(),dx,bot-ay.to_i64(),dy)
+        let lo=if x0<x1 { x0 } else { x1 }
+        let hi=if x0>x1 { x0 } else { x1 }
+        let span=hi-lo
+        let h=bot-top
+        // Integrate the covered width in each pixel. Subtract successive
+        // rounded areas so no rounding residue goes to a zero-width slab.
+        let prev=0i64
+        for col:u64 in 0..VEC_DIM {
+            let l=col.to_i64()*256
+            let r=l+256
+            if r<=lo { continue }
+            let area=h*256
+            if l<hi {
+                if span==0 { area=h*(r-lo) }
+                else {
+                    let start=if lo>l { lo } else { l }
+                    let end=if hi<r { hi } else { r }
+                    let twice=512*(start-lo)+(2*r-start-end)*(end-start)
+                    area=(h*twice+span)/(2*span)
                 }
             }
-        } else {
-            let x_span = (x_max - x_min).to_i64()
-            let h_rem = h_q8
-            let col = c0
-            while col <= c1 {
-                let cl = col << 8
-                let cr = cl + 256
-                let sx0 = if x_min > cl { x_min } else { cl }
-                let sx1 = if x_max < cr { x_max } else { cr }
-                let h_slab = if col == c1 { h_rem }
-                    else { ((h_q8.to_i64() * (sx1 - sx0).to_i64()) / x_span).to_i32() }
-                h_rem -= h_slab
-                if h_slab > 0 {
-                    if col < 0 {
-                        c.area_q16[row_base] += dir * h_slab * 256
-                    } else if col < VEC_DIM.to_i32() {
-                        let local_mid = ((sx0 + sx1) >> 1) - cl
-                        let base = row_base + col.to_u64()
-                        c.area_q16[base] += dir * h_slab * (256 - local_mid)
-                        if col.to_u64() + 1 < VEC_DIM {
-                            c.area_q16[base + 1] += dir * h_slab * local_mid
-                        }
-                    }
-                }
-                col += 1
-            }
+            c.area_q16[row.to_u64()*VEC_DIM+col]+=dir*(area-prev).to_i32()
+            if l>=hi { break }
+            prev=area
         }
     }
 }
@@ -393,6 +373,15 @@ fn vector_counterexample() -> u64 {
     vec_add_edge(mut diag, 14 << 8, 5 << 8, 0, 5 << 8)
     vec_add_edge(mut diag, 0, 5 << 8, 0, 2 << 8)
     let da = vec_resolve(diag)
+    let slope=VecCanvas {}
+    vec_add_edge(mut slope,0,0,4096,255)
+    let sum=0i32
+    for i:u64 in 0..16 {
+        sum+=slope.area_q16[i]
+        if sum!=255*(8+i.to_i32()*16) { return 46 }
+    }
+    vec_add_edge(mut slope,4096,255,0,0)
+    for i:u64 in 0..16 { if slope.area_q16[i]!=0 { return 47 } }
     if da[2 * VEC_DIM + 2] == 0 || da[2 * VEC_DIM + 12] == 255 { return 45 }
     0
 }

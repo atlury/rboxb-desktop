@@ -17,6 +17,7 @@ int main(void) {
     assert(!publish(d,"Clip.wav","invalid",7,1));
     win.win_id=APP_MEDIA;
     assert(!attach_service());
+    assert(rbd_fetch("audio",5,data,sizeof data)==2 && data[0]==10 && !data[1]);
     assert(rbd_fetch("output",6,data,sizeof data)==2 && data[1]==1);
     assert(rbd_fetch("output",6,data,sizeof data)==2 && data[1]==2);
     for (int i=0;i<20;i++) {

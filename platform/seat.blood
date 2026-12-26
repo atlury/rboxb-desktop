@@ -57,6 +57,16 @@ fn read_status(mut s:Seat) needs { std.os.Libc } fails { std.os.Errno } {
     }
     drain_status(mut s)?
 }
+// Drain at most one bounded batch per picture segment even when both
+// directions remain continuously ready. Never block on an idle session.
+fn pending_status(mut s:Seat) needs { std.os.Libc } fails { std.os.Errno } {
+    if s.at!=s.end { drain_status(mut s)?;return }
+    let p=std.os.poll_batch(0,std.os.POLLIN)
+    let n=try { std.os.Libc.poll(mut p,std.ffi.CNfds.from_u64(1),0)? } catch {
+        std.os.Errno { code }=>{ if code==std.os.EINTR || code==std.os.EAGAIN { return };fail std.os.Errno { code } },
+    }
+    if n>0 { read_status(mut s)? }
+}
 fn seat_ready(mut s:Seat,fd:i32,events:i16,end:u64) needs { Stream,std.os.Libc } fails { std.os.Errno } {
     loop {
         let now=stream_time()?

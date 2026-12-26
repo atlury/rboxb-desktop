@@ -15,7 +15,8 @@ fn read_place(mut app: PanelState,place: [u8],page: u32) needs { PanelIO } {
 
 fn tracker_rows(h: i32) -> u64 {
     let rows=(h-136)/24
-    if rows>36 { 36u64 } else if rows<1 { 1u64 } else { rows.to_u64() }
+    // 48 nodes include the root, four menus, six places and two paging actions.
+    if rows>35 { 35u64 } else if rows<1 { 1u64 } else { rows.to_u64() }
 }
 
 fn tracker_move(mut app: PanelState,forward: bool,rows: u64) needs { PanelIO } {
@@ -180,6 +181,43 @@ fn document_wrap(ch:u8,size:i32,room:i32) -> bool {
     ch==10 || (ch!=13 && aa_char_adv(ch,size)>room)
 }
 
+// Measure the caret and emit visible runs using the same kerning as RBV1.
+// Splitting at the caret preserves its paint order without one command per byte.
+fn document_text(mut fb:Framebuffer,text:[u8],cursor:u64,term:bool,ink:Rgba,caret:Rgba,area:Rect,mut line:u64,mut col:u64) {
+    let left:i32=if term { 32 } else { 22 }
+    let step:i32=if term { 16 } else { 19 }
+    let size:i32=if term { 0 } else { 14 }
+    let top:i32=if term { 85 } else { 52 }
+    let x=left
+    let y=top
+    for i: u64 in 0..cursor {
+        let ch=text[i]
+        let kern=if i>0 { aa_kern_px(text[i-1],ch,size) } else { 0 }
+        if document_wrap(ch,size,area.x2-16-x-kern) { x=left; y+=step } else { x+=kern }
+        if ch==10 { line+=1; col=1 }
+        if ch>=32 && ch<=126 { x+=aa_char_adv(ch,size); col+=1 }
+    }
+    x=left
+    y=if y+step>area.y2 { top+area.y2-y-step } else { top }
+    let start=0u64
+    let pen=left
+    for i:u64 in 0..text.len+1 {
+        let ch=if i<text.len { text[i] } else { 0u8 }
+        let printable=ch>=32 && ch<=126
+        let kern=if i>0 { aa_kern_px(text[i-1],ch,size) } else { 0 }
+        let wrap=document_wrap(ch,size,area.x2-16-x-kern)
+        if !printable || wrap || i==cursor {
+            if start<i && y+64>area.y1 && y-32<area.y2 { aa_draw_text(mut fb,pen,y,text[start..i],size,false,ink,area) }
+            if i==cursor { fb_fill_rect(mut fb,rect_new(x,y-2,x+(if term { 7 } else { 2 }),y+14),area,caret) }
+            if i==text.len { break }
+            start=if printable { i } else { i+1 }
+        }
+        if wrap { x=left; y+=step } else { x+=kern }
+        if i==start { pen=x }
+        if printable { x+=aa_char_adv(ch,size) }
+    }
+}
+
 fn paint_document(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs { PanelIO } {
     let term=app.id==PANEL_TERM
     let bg=if term { t.term_bg } else { t.surface }
@@ -213,30 +251,7 @@ fn paint_document(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs 
     let text=body.view_of()
     let line=1u64
     let col=1u64
-    let left:i32=if term { 32 } else { 22 }
-    let step:i32=if term { 16 } else { 19 }
-    let size:i32=if term { 0 } else { 14 }
-    let top:i32=if term { 85 } else { 52 }
-    let x=left
-    let y=top
-    for i: u64 in 0..cursor {
-        let ch=text[i]
-        if document_wrap(ch,size,area.x2-16-x) { x=left; y+=step }
-        if ch==10 { line+=1; col=1 }
-        if ch>=32 && ch<=126 { x+=aa_char_adv(ch,size); col+=1 }
-    }
-    x=left
-    y=if y+step>area.y2 { top+area.y2-y-step } else { top }
-    for i: u64 in 0..text.len+1 {
-        if i==cursor { fb_fill_rect(mut fb,rect_new(x,y-2,x+(if term { 7 } else { 2 }),y+14),area,t.accent) }
-        if i==text.len { break }
-        let ch=text[i]
-        if document_wrap(ch,size,area.x2-16-x) { x=left; y+=step }
-        if ch>=32 && ch<=126 {
-            aa_draw_text(mut fb,x,y,text[i..i+1],size,false,ink,area)
-            x+=aa_char_adv(ch,size)
-        }
-    }
+    document_text(mut fb,text,cursor,term,ink,t.accent,area,mut line,mut col)
     if term {
         let style=t
         if app.status<0 { style.ok=if app.status== -4 { t.warn } else { t.err } }
@@ -259,4 +274,17 @@ fn paint_document(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs 
         else if app.status==1 { b"Saved privately"[..] }
         else if app.dirty { b"Modified    Ctrl+S to save"[..] } else { document_name(app.id) }
     ui_statusbar(mut fb,rect_new(0,c.y2-24,c.x2,c.y2),msg,right.view_of(),t,c)
+}
+
+test "full virtual text and scrolled lines fit a single drawing" {
+    let fb=Framebuffer { width:1280,height:800,pixels:std.bytes.Bytes.new(),surface:std.SharedRwHandle.empty(),recording:true }
+    let area=fb_bounds(fb)
+    let text=[65u8;4096]
+    for i:u64 in 0..2048 { text[2*i]=84 }
+    for term in [true,false] {
+        view_start(mut fb)
+        let row=1u64; let col=1u64
+        document_text(mut fb,text,2048,term,rgba_black(),rgba_black(),area,mut row,mut col)
+        assert !fb.failed && fb.pixels.len()>8 && fb.pixels.len()<16384 && row==1 && col==2049
+    }
 }

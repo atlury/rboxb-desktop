@@ -1,6 +1,6 @@
 """End-to-end verification for rbd-desk (B4 full desktop suite + live PNG)."""
 from pathlib import Path
-import hashlib, subprocess as sp, sys
+import hashlib, random, struct, subprocess as sp, sys, zlib
 from golden import decode_and_verify_png
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,9 +40,36 @@ def live_frames(desk):
         assert focus == expected and overlap[px:px+4] == reference[px:px+4]
     print("Live frames OK (focus, modal, hidden and rolled windows, recovery, overlapping paint and hit order)")
 
+def pair_positions(desk):
+    # Two kern lookups, both referenced more than once by the feature.
+    def words(*values):
+        return struct.pack(">"+len(values)*"H", *(x & 65535 for x in values))
+
+    def lookup(value):
+        return words(2,0,1,8, 1,12,4,0,1,18, 1,1,36, 1,57,value)
+
+    header=words(1,0,10,12,32,0)
+    for order in [(0,1,1,0), (1,0,1,0)]:
+        feature=words(1)+b"kern"+words(8,0,4,*order)
+        lookups=words(2,6,38)+lookup(-80)+lookup(20)
+        data=words(36,57,36,58,37,57,57,36)+header+feature+lookups
+        got=sp.check_output([desk,"--gpos-stdin"],input=data,timeout=5)
+        assert list(map(int,got.split()))==[-60,0,0,0]
+    print("GPOS duplicate and reordered kern references applied once per lookup")
+
 def main():
     desk = Path(sys.argv[1]).resolve()
     live_frames(desk)
+    pair_positions(desk)
+    # Check BFINAL as well as BTYPE. A mixed input needs more than one token buffer.
+    noise=random.Random(191).randbytes(65539)
+    for raw, header in [(b"RBOXB-DESKTOP! "*4+b"1234", 5), (noise, 0),
+                        (noise[:3000]+b"abc"*50000, 4), (b"Z"*600000, 4)]:
+        packed=sp.check_output([desk,"--zlib-dyn"],input=raw,timeout=15)
+        assert packed[2]&7==header
+        decoder=zlib.decompressobj()
+        assert decoder.decompress(packed)==raw and decoder.eof and not decoder.unused_data
+    print("DEFLATE single and multiblock dynamic and stored output round-tripped with zlib")
     out = sp.check_output([str(desk)], text=True, timeout=15)
     lines = out.strip().splitlines()
     assert "deskbar apps=6 focused=Terminal" in lines, lines

@@ -73,6 +73,10 @@ int main(void) {
     assert(response(data,LIMIT,deadline_ms())<0);
     assert(request(FETCH,"refresh",7,data,LIMIT)<0 && service<0);
     close(service_pair[1]);
+    assert(!socketpair(AF_UNIX,SOCK_SEQPACKET,0,service_pair));
+    service=service_pair[0];
+    close(service_pair[1]);
+    assert(request(FETCH,"refresh",7,data,LIMIT)<0 && service<0);
     int d=notes_dir();
     assert(d>=0);
     directory_fd=d;
@@ -99,7 +103,7 @@ int main(void) {
         if (!check) {
             win.win_id=role==2?APP_TERM:APP_CLOCK;
             if (role==2) assert(dup2(d,5)==5);
-            assert(!restrict_panel(role!=0));
+            assert(!restrict_panel(role==2?3:role));
             if (role==2) {
                 assert(close(5)<0 && errno==EPERM);
                 assert(dup3(d,5,O_CLOEXEC)<0 && errno==EPERM);

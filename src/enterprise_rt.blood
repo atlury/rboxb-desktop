@@ -69,7 +69,6 @@ struct UsbRule { active: bool = false, vid: u16 = 0, pid: u16 = 0, usb_class: u8
 
 @derive(Copy)
 struct DevicePolicy {
-    block_mass_storage: bool = true,
     allow_hubs: bool = true,
     rules: [UsbRule; 8] = [UsbRule {}; 8],
     denied_count: u64 = 0,
@@ -77,23 +76,16 @@ struct DevicePolicy {
 }
 
 fn usb_eval_policy(mut pol: DevicePolicy, vid: u16, pid: u16, usb_class: u8) -> u8 {
-    // Explicit policy: Mass Storage (0x08) blocked unless explicitly allowlisted by (vid, pid, class)!
-    for i: u64 in 0..8 {
-        let r = pol.rules[i]
-        if r.active && r.vid == vid && r.pid == pid && r.usb_class == usb_class {
-            pol.allowed_count += 1
-            return USB_VERDICT_ALLOW
-        }
+    // Only hubs may be allowed by class alone.
+    let allow=usb_class==USB_CLASS_HUB && pol.allow_hubs
+    for r in pol.rules {
+        if r.active && r.vid==vid && r.pid==pid && r.usb_class==usb_class { allow=true; break }
     }
-    if usb_class == USB_CLASS_MASS_STORAGE && pol.block_mass_storage {
-        pol.denied_count += 1
-        return USB_VERDICT_DENY
-    }
-    if usb_class == USB_CLASS_HUB && pol.allow_hubs {
-        pol.allowed_count += 1
+    if allow {
+        if pol.allowed_count<std.u64.MAX { pol.allowed_count+=1 }
         return USB_VERDICT_ALLOW
     }
-    pol.denied_count += 1 // deny-by-default (blocks spoofed HID BadUSB & unknown devices!)
+    if pol.denied_count<std.u64.MAX { pol.denied_count+=1 }
     USB_VERDICT_DENY
 }
 
@@ -276,7 +268,7 @@ fn sched_fire_due(mut t: ScheduleTable, now_s: u64, policy: u8, current: Schedul
         if j.interval_s > 0 {
             let overdue = now_s - j.next_fire_s
             let missed = overdue / j.interval_s
-            if policy == MISSED_SKIP && missed > 0 { count = 0 }
+            if policy == MISSED_SKIP && overdue % j.interval_s != 0 { count = 0 }
             if policy == MISSED_CATCH_UP { count = if missed >= 7 { 8u64 } else { missed + 1 } }
             let delta = j.interval_s - overdue % j.interval_s
             if delta < g.expires_s - now_s && delta < current.expires_s - now_s {
@@ -284,7 +276,7 @@ fn sched_fire_due(mut t: ScheduleTable, now_s: u64, policy: u8, current: Schedul
                 t.jobs[i].active = true
             }
         }
-        t.jobs[i].runs += count
+        t.jobs[i].runs = if count>std.u64.MAX-j.runs { std.u64.MAX } else { j.runs+count }
         fired += count
     }
     fired
@@ -307,6 +299,11 @@ fn entp_counterexample() -> u64 {
     if usb_eval_policy(mut pol, 0xfeed, 0xbad0, USB_CLASS_HID) != USB_VERDICT_DENY { return 4 } // BadUSB!
     if usb_eval_policy(mut pol, 0x05ac, 0x024f, USB_CLASS_HID) != USB_VERDICT_ALLOW { return 5 }
     if usb_eval_policy(mut pol, 0x1d6b, 0x0003, USB_CLASS_HUB) != USB_VERDICT_ALLOW { return 6 }
+
+    pol.allowed_count=std.u64.MAX; pol.denied_count=std.u64.MAX
+    if usb_eval_policy(mut pol,0,0,USB_CLASS_HUB)!=USB_VERDICT_ALLOW ||
+       usb_eval_policy(mut pol,0,0,USB_CLASS_MASS_STORAGE)!=USB_VERDICT_DENY ||
+       pol.allowed_count!=std.u64.MAX || pol.denied_count!=std.u64.MAX { return 43 }
 
     // 3. Authenticated chat anti-replay rejects unauthenticated & replayed messages!
     let cs = ChatState {}
@@ -370,6 +367,11 @@ fn entp_counterexample() -> u64 {
     }
     if sched_fire_due(mut st2, 2200, MISSED_COALESCE_ONE, g, rev) != 1 { return 38 }
     if sched_fire_due(mut st2, 2200, MISSED_COALESCE_ONE, g, rev) != 0 { return 39 }
+    let ticks=st2
+    ticks.jobs[0].runs=std.u64.MAX
+    if sched_fire_due(mut ticks,2800,MISSED_SKIP,g,rev)!=1 || ticks.jobs[0].runs!=std.u64.MAX ||
+       sched_next_wakeup_s(ticks)!=3100 { return 44 }
+    if sched_fire_due(mut ticks,3101,MISSED_SKIP,g,rev)!=0 || sched_next_wakeup_s(ticks)!=3400 { return 45 }
     if sched_fire_due(mut st2, 5000, MISSED_CATCH_UP, g, rev) != 0 || sched_next_wakeup_s(st2) != 0 { return 40 }
     if !sched_add(mut st, 3, 10, 100, 0xffffffffffffffff) { return 41 }
     if sched_fire_due(mut st, 4900, MISSED_CATCH_UP, g, rev) != 9 || sched_next_wakeup_s(st) != 0 { return 42 }

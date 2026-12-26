@@ -2,7 +2,12 @@
 # Run full rboxb-desktop verification inside the Linux x86_64 Docker VM (colima rboxv).
 set -eu
 ROOT=$(cd "$(dirname "$0")" && pwd -P)
-docker run --rm --network=none -e BLOOD_THREADS=2 -e BLOOD_JOBS=2 \
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+python3 -B "$ROOT/tests/integration_packages.py" "$work"
+# The host temp directory need not be shared with the Docker VM.
+(cd "$work" && COPYFILE_DISABLE=1 tar -cf - gate-session gate-stream gate-player) |
+docker run -i --rm --network=none -e BLOOD_THREADS=2 -e BLOOD_JOBS=2 \
   -v rbd-linux-blood:/cache:ro \
   -v "$ROOT:/work:ro" \
   rbd-linux:24.04 bash -euo pipefail -c '
@@ -14,6 +19,9 @@ docker run --rm --network=none -e BLOOD_THREADS=2 -e BLOOD_JOBS=2 \
     export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
     export BLOOD_CACHE_DIR="$tmp/cache" BLOOD_STD_STORE="$compiler/std-store"
     export PATH="$compiler:$PATH"
+    tar -xf - -C "$tmp"
+    test -d "$tmp/gate-session" && test -d "$tmp/gate-stream" && test -d "$tmp/gate-player" || exit 1
+    for pkg in "$tmp"/gate-*; do (cd "$pkg" && blood check && blood test); done
     echo "=== Linux Kernel ==="
     uname -a
     blood --version

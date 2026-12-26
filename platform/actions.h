@@ -38,8 +38,8 @@ static int audio_worker(void) {
     pid_t owner=getpid(),pid=fork();
     if (!pid) {
         if (prctl(PR_SET_PDEATHSIG,SIGKILL) || getppid()!=owner ||
-            dup2(p[1],3)!=3 || dup2(app,5)!=5 || fcntl(5,F_SETFD,0) ||
-            syscall(SYS_close_range,6u,~0u,0u) || restrict_panel(2)) _exit(126);
+            dup2(p[1],3)!=3 || dup2(app,5)!=5 || fcntl(5,F_SETFD,FD_CLOEXEC) ||
+            syscall(SYS_close_range,6u,~0u,0u) || pin_execution(5,1) || restrict_panel(2)) _exit(126);
         close(4);
         fexecve(5,(char *[]){"rbd-audio","local",NULL},
                 (char *[]){"LC_ALL=C","HOME=/nonexistent",NULL});
@@ -128,15 +128,19 @@ int rbd_operation(const char *cmd,size_t n,uint8_t *data,size_t cap) {
     if (n==1 && *cmd=='-') { usb_view=0; return 0; }
     if (n) {
         int64_t now=deadline_ms();
-        if (pending_until || now<0 || TEMP_FAILURE_RETRY(send(actions,cmd,n,MSG_DONTWAIT|MSG_NOSIGNAL))!=(ssize_t)n) return -1;
+        if (pending_until || now<0) return -1;
+        if (TEMP_FAILURE_RETRY(send(actions,cmd,n,MSG_DONTWAIT|MSG_NOSIGNAL))!=(ssize_t)n) {
+            close(actions); actions=-1; usb_view=0; return -1;
+        }
         pending_until=now+100000;
-        usb_view=n==3 && !memcmp(cmd,"usb",3);
+        usb_view=(n==3 && !memcmp(cmd,"usb",3)) ||
+                 (usb_view && n>6 && (!memcmp(cmd,"allow ",6) || !memcmp(cmd,"block ",6)));
         return 0;
     }
     if (!pending_until) return -1;
     int64_t end=pending_until;
     pending_until=0;
-    ssize_t r=recv(actions,data,cap,MSG_TRUNC|MSG_DONTWAIT);
+    ssize_t r=TEMP_FAILURE_RETRY(recv(actions,data,cap,MSG_TRUNC|MSG_DONTWAIT));
     int64_t now=deadline_ms();
     if (r>0 && r<=(ssize_t)cap && now>=0 && now<end) return (int)r;
     close(actions);actions=-1;usb_view=0;

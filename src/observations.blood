@@ -59,6 +59,8 @@ fn read_task(root:std.os.DirFd,name:[u8],pid:u64) -> rb.TaskStatus needs { std.o
 // Byte 31 stores the ASCII state and a flag for two extra high words.
 // Ordinary rows still fit 127 processes in the shared 4 KiB reply.
 fn task_record(mut out:[u8],t:rb.TaskStatus) -> u64 {
+    if t.pid>4294967295 || t.rss>4294967295 || t.anon>4294967295 ||
+       t.threads>4294967295 || t.uid>4294967295 || t.state>=128 { return 0 }
     let wide=t.threads>65535 || t.uid>65535
     let size=if wide { 36u64 } else { 32u64 }
     if out.len<size { return 0 }
@@ -80,14 +82,15 @@ fn task_record(mut out:[u8],t:rb.TaskStatus) -> u64 {
 fn task_header(mut out:[u8],seen:u64,missed:u64,threads:u64) {
     store_le(mut out,0,seen,8)
     store_le(mut out,8,missed,8)
-    store_le(mut out,16,0,8)
+    // The observation broker supplied word 2 before the /proc scan.
+    if word64(out,2)>=253402300800 { store_le(mut out,16,0,8) }
     store_le(mut out,24,threads,8)
 }
 
 fn task_next(data:[u8],p:u64) -> u64 { p+32+4*(data[p+31]>>7).to_u64() }
 
 fn task_frame(data:[u8]) -> bool {
-    if data.len<32 || data.len>4096 || word64(data,2)!=0 { return false }
+    if data.len<32 || data.len>4096 || word64(data,2)>=253402300800 { return false }
     let p=32u64; let rows=0u64
     while p<data.len {
         if data.len-p<32 { return false }
@@ -116,6 +119,7 @@ fn task_report(mut out:[u8]) -> i32 needs { std.os.Libc } fails { std.os.Errno }
         if at!=name.len || pid==0 || pid>2147483647 { continue }
         let t=try { read_task(dir,name,pid)? } catch { _=>{ missed+=1; continue } }
         if t.rss>4294967295 || t.anon>4294967295 { missed+=1; continue }
+        if t.threads>std.u64.MAX-threads { return -1 }
         seen+=1; threads+=t.threads
         if rows.len()<127 { rows.push(t); continue }
         let slot=0u64
@@ -143,6 +147,12 @@ fn task_counterexample() -> u64 {
     let out=[255u8;68]
     task_header(mut out,1,2,4294967296)
     if word64(out,0)!=1 || word64(out,1)!=2 || word64(out,2)!=0 || word64(out,3)!=4294967296 { return 1 }
+    store_le(mut out,16,1767225600,8)
+    task_header(mut out,1,2,4294967296)
+    if word64(out,2)!=1767225600 { return 4 }
+    if task_record(mut out[32..],rb.TaskStatus {uid:0,state:128})!=0 ||
+       task_record(mut out[32..],rb.TaskStatus {uid:4294967296,state:82})!=0 ||
+       task_record(mut out[32..],rb.TaskStatus {uid:0,threads:4294967296,state:82})!=0 { return 5 }
     for uid in [0u64,65535u64,65536u64,4294967295u64] {
         for threads in [1u64,65535u64,65536u64,4294967295u64] {
             let t=rb.TaskStatus {pid:9,uid,threads,rss:4294967295,anon:65537,state:82}
@@ -173,9 +183,10 @@ test "Tasks preserves wide UIDs, thread counts, names and row boundaries" {
         }
         let wide=if i==2 { 127u64 } else { i }
         let total=127+wide*65535
+        store_le(mut app.data,16,1767225600,8)
         app.count=task_pack(mut app.data,mut rows,127,0,total).to_u64()
         let data=app.data[..app.count]
-        assert task_frame(data) && sample(app,3)==total
+        assert task_frame(data) && sample(app,3)==total && sample(app,2)==1767225600
         assert app.count==(if i==0 { 4096u64 } else if i==1 { 4068u64 } else { 4064u64 })
         if i==1 {
             assert std.bytes.eq(task_name(data,32),b"abcdefghijklmno") && task_uid(data,68)==65535

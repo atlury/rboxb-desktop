@@ -6,7 +6,7 @@ import toolchain
 from rboxb import CLI, sources
 
 SERVICES=CLI.with_name("rboxb-services")
-REVISION="b56a727bdc55dd0f4660d279ad8c056e5b770cb9"
+REVISION="4bea5ef1a20a979aabb1a98c148bf425c1de5345"
 
 def service_sources(*paths):
     return sources(*paths,repository=SERVICES,revision=REVISION)

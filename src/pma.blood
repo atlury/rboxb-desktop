@@ -239,10 +239,10 @@ fn gotoh_fuzzy_score(query: [u8], cand: [u8]) -> i32 {
             let g_ext = g_cur[j - 1] - 1
             g_cur[j] = if g_open > g_ext { g_open } else { g_ext }
             if qc == cc {
-                let best_prev = if i == 1 { 0 } else if m_prev[j - 1] > g_prev[j - 1] { m_prev[j - 1] } else { g_prev[j - 1] }
+                let run = m_prev[j - 1] + 4
+                let best_prev = if i == 1 { 0 } else if run > g_prev[j - 1] { run } else { g_prev[j - 1] }
                 if best_prev > neg_inf / 2 {
                     let bonus = 10i32
-                    if i > 1 && m_prev[j - 1] >= g_prev[j - 1] { bonus += 4 } // consecutive run
                     if is_word_boundary(cand, j - 1) { bonus += 6 }
                     if j == 1 { bonus += 8 } // start-of-string prefix bonus
                     if query[i - 1] == cand[j - 1] { bonus += 2 }
@@ -308,6 +308,8 @@ fn pma_counterexample() -> u64 {
     let s_pref = gotoh_fuzzy_score(b"term", b"Terminal")
     let s_gap = gotoh_fuzzy_score(b"term", b"Tracker Menu")
     if s_pref <= s_gap { return 202 }
+    // The second 'a' starts two points behind, then wins the four-point run bonus.
+    if gotoh_fuzzy_score(b"ab",b"a___ab")!=34 { return 203 }
     0
 }
 

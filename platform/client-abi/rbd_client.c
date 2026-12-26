@@ -155,7 +155,8 @@ int rbd_accept(RbdClientWin *w, int sock, uint32_t width, uint32_t height) {
         rbd_recv_attach_dbl(sock,&h,fds)) return -1;
     *w=(RbdClientWin){.sock=sock,.win_id=h.win_id,.width=width,.height=height,.epoch=h.epoch,
         .memfd={fds[0],fds[1]},.release_evfd=fds[2],.packet_release=1,.size=h.len};
-    if (h.len!=width*height*4 || !h.win_id || h.epoch!=1) goto fail;
+    if (h.len!=width*height*4 || !h.win_id || h.epoch!=1 ||
+        getsockopt(fds[2],SOL_SOCKET,SO_TYPE,&type,&n) || n!=sizeof type || type!=SOCK_SEQPACKET) goto fail;
     struct stat st[2];
     int required=F_SEAL_SHRINK|F_SEAL_GROW|F_SEAL_SEAL;
     for (int i=0;i<2;i++) {
@@ -214,16 +215,24 @@ static uint64_t release_value(uint32_t epoch) { return ((uint64_t)epoch << 32) |
 int rbd_win_wait_release(RbdClientWin *w, int timeout_ms) {
     if (!w || !w->pending || timeout_ms < 0) { errno = EINVAL; return -1; }
     struct pollfd fds[] = {{ w->release_evfd, POLLIN, 0 }, { w->sock, POLLRDHUP, 0 }};
-    int n = poll(fds, 2, timeout_ms);
-    if (n < 0) return -1; // EINTR leaves the commit outstanding.
-    if (!n) { errno = ETIMEDOUT; return -1; }
-    if (!(fds[0].revents & POLLIN)) { errno = EPIPE; return -1; }
+    int64_t start=monotonic_ms();
+    if (start<0) return -1;
     uint64_t val;
-    // A packet with a valid prefix and extra bytes is not a release.
-    // Legacy client-created windows still use an eight-byte eventfd read.
-    ssize_t got=w->packet_release?recv(w->release_evfd,&val,sizeof val,MSG_TRUNC|MSG_DONTWAIT)
+    ssize_t got;
+    for (int left=timeout_ms;;) {
+        int n=poll(fds,2,left);
+        if (!n) { errno=ETIMEDOUT; return -1; }
+        if (n>0) {
+            if (!(fds[0].revents&POLLIN)) { errno=EPIPE; return -1; }
+            got=w->packet_release?recv(w->release_evfd,&val,sizeof val,MSG_TRUNC|MSG_DONTWAIT)
                                  :read(w->release_evfd,&val,sizeof val);
-    if (got<0) return -1;
+            if (got>=0) break;
+        }
+        if (errno!=EINTR && errno!=EAGAIN) return -1;
+        int64_t t=monotonic_ms();
+        if (t<start || t-start>=timeout_ms) { errno=ETIMEDOUT; return -1; }
+        left=timeout_ms-(int)(t-start);
+    }
     if (got!=sizeof val || val!=release_value(w->epoch)) { errno = EPROTO; return -1; }
     w->pending = 0;
     return 0;

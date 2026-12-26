@@ -102,7 +102,7 @@ fn live_event(net:i32,mut m:Mixer,mut sound:Track,snapshot:bool)->u8
         let now=stream_time()?
         let buffered=m.a.used>=4 || m.b.used>=4
         // Give independent producers a short initial alignment interval.
-        if buffered && (m.due==0 || (idle && now>m.due+PERIOD)) { m.due=now+8000000 }
+        if buffered && (m.due==0 || (idle && now>=m.due)) { m.due=now+8000000 }
         let event=live_action(p.items[0].revents!=0,p.items[1].revents!=0,buffered && now>=m.due)
         if event==AUDIO_EVENT {
             mix(mut m,mut sound)

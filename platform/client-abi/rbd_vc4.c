@@ -147,7 +147,11 @@ int rbd_vc4_prepare(void (*draw)(void *),void *scene) {
 void rbd_vc4_close(void) {
     // A failed wait can leave the worker using job.fd or a flip in flight.
     // Keep the adapter intact for a subsequent retirement attempt.
-    if (!win.size || retire()!=Success) return;
+    if (!win.size) return;
+    // A completed copy error belongs to the frame. Only an outstanding
+    // wait or scanout still owns storage at teardown.
+    (void)finish();
+    if (job.active || (displayed && scan_frame(-1,0)!=Success)) return;
     rbd_vc4_input(NULL);
     focus=0;
     job.fd=-1;

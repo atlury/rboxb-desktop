@@ -189,7 +189,12 @@ int main(void) {
     }
     source_fd=fd;
     overlap(&server);
-    assert(begins==4 && ends==4 && !XFreeGC(display,gc));
+    assert(begins==4 && ends==4);
+    // A worker reporting a completed failed frame must still join.
+    assert(!job.active && !displayed);
+    job.active=1; job.result=BadAccess;
+    assert(!sem_post(&job.done));
+    assert(!XFreeGC(display,gc) && !win.size && !job.active);
     rbd_vc4_close();
     rbd_win_destroy(&server);
     munmap(image,size); close(fd); close(sock[0]); close(sock[1]);

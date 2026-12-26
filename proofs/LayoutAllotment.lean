@@ -1,4 +1,4 @@
--- Focused Lean 4 proof mirroring rboxb-desktop/src/layout.blood (zero sorry, zero axioms).
+-- Integer identities for allocation, redistribution and clamping in src/layout.blood.
 namespace RbdLayout
 
 /-- Exact Euclidean floor-division telescoping allotment (Balinski-Young 1982). -/
@@ -46,6 +46,31 @@ theorem allot_zero_seam (delta totalW : Int) (cws : List Int)
   rw [go_sum, hlast]
   simp only [Int.sub_zero]
   exact Int.mul_ediv_cancel delta (Int.ne_of_gt hpos)
+
+-- In a glue_solve growth pass a violating share freezes its box at
+-- the maximum. The shrink case is symmetric. Other deltas wait for
+-- redistribution. This models one box and the final aggregate update.
+def freeze (growing : Bool) (lo hi base share : Int) : Int × Bool :=
+  if growing && base + share > hi then (hi, true)
+  else if !growing && base + share < lo then (lo, true)
+  else (base, false)
+
+theorem freeze_bounds (g : Bool) (lo hi base share : Int)
+    (low : lo ≤ base) (high : base ≤ hi)
+    (sign : if g then 0 ≤ share else share ≤ 0) :
+    let result := freeze g lo hi base share
+    let change := result.1 - base
+    lo ≤ result.1 ∧ result.1 ≤ hi ∧
+    (if result.2 then (if g then 0 ≤ change ∧ change < share
+                                else share < change ∧ change ≤ 0)
+     else lo ≤ base + share ∧ base + share ≤ hi) := by
+  cases g <;> simp [freeze] at * <;> split <;> simp <;> omega
+
+theorem glue_final_sum (base target weight : Int) (sums : List Int)
+    (pos : weight > 0) (last : sums.getLast? = some weight) :
+    base + (allot (target-base) sums weight).foldl (· + ·) 0 = target := by
+  rw [allot_zero_seam _ _ _ pos last]
+  omega
 
 /-- Work-area clamping for a single axis. -/
 def clamp1D (x w lo hi : Int) : Int :=

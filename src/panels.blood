@@ -269,6 +269,11 @@ fn run_panel() -> u8 needs { PanelIO, std.sys.Fs, std.os.Libc } {
     1
 }
 
+fn panel_notice(app:PanelState)->i32 {
+    if app.status<0 || ((app.id==PANEL_PREFS || app.id==PANEL_KEYMAP) && app.status==2) || app.locked { -1 }
+    else if app.dirty { 1 } else { 0 }
+}
+
 fn panel_surface(mut app:PanelState,mut t:UiTheme,mut image:std.bytes.Bytes) -> u8
     needs { PanelIO, std.sys.Fs, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
     let id=app.id
@@ -301,7 +306,7 @@ fn panel_surface(mut app:PanelState,mut t:UiTheme,mut image:std.bytes.Bytes) -> 
         if fb.recording {
             if fb.failed { fb.pixels.clear() } else { fb.pixels.push_byte(0) }
         } else if fb.failed { return 1 }
-        if PanelIO.post(if app.status<0 || (id==PANEL_PREFS && app.status==2) || app.locked { -1 } else if app.dirty { 1 } else { 0 },fb.pixels.view_of())!=0 { return 1 }
+        if PanelIO.post(panel_notice(app),fb.pixels.view_of())!=0 { return 1 }
         loop {
             let n=PanelIO.wait(mut data)
             if n==0 { continue }

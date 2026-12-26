@@ -33,10 +33,16 @@ enum { SWAP_YZ=1, NO_REPEAT=2, RIGHT_HAND_BUTTON=4, INVERT_WHEEL=8, FAST_POINTER
 static atomic_int layout;
 void rbd_keymap(int settings) { atomic_store(&layout,settings); }
 
+static int inherited,managed,active,input_dir=-1;
+static int mailbox(const void *data,size_t n) {
+    // A managed seat must always be able to revoke devices. Other seats
+    // can use the bounded send timeout set by the session.
+    int flags=MSG_NOSIGNAL|(managed?MSG_DONTWAIT:0);
+    return TEMP_FAILURE_RETRY(send(seat.fd,data,n,flags))==(ssize_t)n?0:-1;
+}
+
 static int emit(const char *cmd) {
-    size_t n=strlen(cmd);
-    // Backpressure is local to the input mailbox, never a client IPC wait.
-    return TEMP_FAILURE_RETRY(send(seat.fd,cmd,n,MSG_NOSIGNAL))==(ssize_t)n?0:-1;
+    return mailbox(cmd,strlen(cmd));
 }
 
 static int key(struct device *d,int code,int value) {
@@ -124,16 +130,25 @@ static int motion(struct device *d) {
 
 static int game_event(unsigned generation,unsigned type,unsigned code,int value) {
     struct { unsigned marker,generation; RbdGameEvent e; } packet={0,generation,{type,code,value}};
-    return TEMP_FAILURE_RETRY(send(seat.fd,&packet,sizeof packet,MSG_NOSIGNAL))==sizeof packet?0:-1;
+    return mailbox(&packet,sizeof packet);
+}
+
+static int release_keys(const struct device *d) {
+    unsigned g=d->generation;
+    if (g && g==atomic_load(&grab)) for (int k=0;k<=KEY_MAX;k++)
+        if ((d->held[k>>3]&(1U<<(k&7))) && game_event(g,EV_KEY,k,0)) return -1;
+    return 0;
 }
 
 static int translate(struct device *d,struct input_event e) {
     unsigned g=atomic_load(&grab);
     if (g!=d->generation) {
+        if (g) memset(d->held,0,sizeof d->held);
         d->generation=g;
         d->primary=d->dx=d->dy=d->wheel=d->ctrl=d->alt=d->shift=0;
     }
     if (e.type==EV_SYN && e.code==SYN_DROPPED) {
+        if (release_keys(d)) return -1;
         *d=(struct device){.skip=1};
         return emit("cancel");
     }
@@ -177,7 +192,6 @@ static int translate(struct device *d,struct input_event e) {
 // Physical seats consume the exact inherited snapshot. Only an explicitly
 // managed seat can open eventN relative to the launcher's pinned directory.
 enum { CONTROL=4, INPUT_DIR=9, SWITCH=DEVICES+2 };
-static int inherited,managed,active,input_dir=-1;
 static unsigned granted;
 
 static int directory_ok(void) {
@@ -253,9 +267,10 @@ static void devices(struct pollfd *f) {
 static int drop_input(struct pollfd *f,struct device *d) {
     int failed=0;
     if (f->fd>=0) {
-        if (managed && ioctl(f->fd,EVIOCREVOKE,0UL)<0 && errno!=ENODEV) failed=1;
+        if (managed && TEMP_FAILURE_RETRY(ioctl(f->fd,EVIOCREVOKE,0UL))<0 && errno!=ENODEV) failed=1;
         if (close(f->fd)) failed=1;
     }
+    if (release_keys(d)) failed=1;
     *f=(struct pollfd){.fd=-1};
     *d=(struct device){0};
     return failed;
@@ -300,7 +315,7 @@ static int refresh(struct pollfd *f,struct device *d) {
 // A release closes the directory permanently, even if sending the reply fails.
 static int switch_inputs(struct pollfd *f,struct device *d) {
     uint8_t packet[9];
-    if (recv(CONTROL,packet,sizeof packet,MSG_TRUNC|MSG_DONTWAIT)!=sizeof packet) return -1;
+    if (TEMP_FAILURE_RETRY(recv(CONTROL,packet,sizeof packet,MSG_TRUNC|MSG_DONTWAIT))!=sizeof packet) return -1;
     int op=packet[0];
     if (op=='A') {
         if (refresh(f,d)) return -1;
@@ -312,7 +327,7 @@ static int switch_inputs(struct pollfd *f,struct device *d) {
         input_dir=-1;
         if (close(INPUT_DIR)) return -1;
     }
-    if (send(CONTROL,packet,sizeof packet,MSG_DONTWAIT|MSG_NOSIGNAL)!=sizeof packet) return -1;
+    if (TEMP_FAILURE_RETRY(send(CONTROL,packet,sizeof packet,MSG_DONTWAIT|MSG_NOSIGNAL))!=sizeof packet) return -1;
     return op=='R';
 }
 

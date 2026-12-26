@@ -117,7 +117,19 @@ async def child(*args,**opts):
     try: yield p
     finally: await stop(p)
 
+class Output:
+    """One frame and its drain own the writer together."""
+    def __init__(self,writer):
+        self.writer=writer
+        self.lock=aio.Lock()
+
+    async def write(self,b):
+        async with self.lock:
+            await write(self.writer,b)
+
 async def write(w,b):
+    if isinstance(w,Output):
+        return await w.write(b)
     w.write(b)
     await aio.wait_for(w.drain(),10)
 
@@ -195,7 +207,8 @@ def clip(d):
 
 class Session:
     def __init__(self,args,proc,r,w):
-        self.args,self.p,self.r,self.w=args,proc,r,w
+        self.args,self.p,self.r,self.w=args,proc,r,Output(w)
+        self.commands=Output(proc.stdin)
         self.dirty=aio.Event()
         self.dirty.set()
         self.ack=aio.Event()
@@ -236,7 +249,7 @@ class Session:
             self.dirty.clear()
             self.pending=aio.get_running_loop().create_future()
             reply=self.pending
-            await write(self.p.stdin,b"snapshot\n")
+            await write(self.commands,b"snapshot\n")
             data,tree=await aio.wait_for(reply,6)
             if not data:
                 # A renderer may still be committing. Never keep accepting
@@ -262,7 +275,7 @@ class Session:
                 require(not self.ack.is_set() and data==U32.pack(self.version))
                 self.ack.set()
             elif tag==b"C" and self.args.control:
-                await write(self.p.stdin,command(data))
+                await write(self.commands,command(data))
             elif tag==b"P" and self.args.media and not data:
                 require(not self.play.is_set() and not self.live_used)
                 self.dismissed=False
@@ -366,9 +379,11 @@ async def browser(args,r,w):
     token=os.urandom(32).hex()
     finished=aio.get_running_loop().create_future()
     claimed=False
+    ready=False
+    w=Output(w)
     clients=set()
     async def http(reader,writer):
-        nonlocal claimed
+        nonlocal claimed,ready
         task=aio.current_task()
         if len(clients)>=12:
             writer.close()
@@ -399,10 +414,11 @@ async def browser(args,r,w):
             if rows[0]=="POST /view HTTP/1.1" and not claimed and size==0:
                 owner=claimed=True
                 await send(w,b"B")
+                ready=True
                 await write(writer,header+b"Content-Type: application/octet-stream\r\n\r\n")
                 async with child(args.bin/"rbd-view") as view:
                     await race(present(view,r,writer),reader.read(1))
-            elif rows[0]=="POST /event HTTP/1.1" and claimed and 1<=size<=97:
+            elif rows[0]=="POST /event HTTP/1.1" and ready and 1<=size<=97:
                 data=await aio.wait_for(reader.readexactly(size),3)
                 require(data[0:1] in (b"A",b"C",b"P",b"S",b"J",b"Q"))
                 await send(w,data[:1],data[1:])

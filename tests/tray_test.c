@@ -1,9 +1,46 @@
 // Exercise the real service and event loop without opening a display.
+#define drmModeAtomicAddProperty record_property
+#define rbd_keymap record_keymap
 #include "../platform/hdmi.c"
 #include <assert.h>
 
+static int layout;
+void record_keymap(int value) { layout=value; }
+static uint64_t properties[4];
+int record_property(drmModeAtomicReq *req,uint32_t obj,uint32_t key,uint64_t value) {
+    assert(!req && obj==41 && key>0 && key<4);
+    properties[key]=value;
+    return 0;
+}
+
+static void controls(void) {
+    RbdPanel *p=&clients[APP_KEYMAP].panel;
+    p->count=5;
+    p->nodes[0].flags=RBD_FLAG_OPTION;
+    for (int i=1;i<=4;i++) {
+        p->nodes[i].role=RBD_ROLE_CHECK;
+        p->nodes[i].flags=RBD_FLAG_CHECKED;
+    }
+    assert(rbd_setting(APP_KEYMAP)==31 && layout==31);
+    p->count=1; p->nodes[0].flags=RBD_FLAG_NOTICE;
+    rbd_setting(APP_KEYMAP);
+    assert(layout==31);
+    p->count=0;
+    W=2560; H=1600;
+    const unsigned mib=1024*1024;
+    assert(fits(W,H,0) && fits(1792,1024,14*mib));
+    assert(!fits(1793,1024,14*mib) && !fits(2048,1024,14*mib));
+    assert(!fits(2048,1024,17*mib));
+    uint8_t pixel;
+    clients[1].front=&pixel;
+    clients[1].panel.win.size=16*mib;
+    assert(fits(2048,1024,0) && !fits(2049,1024,0));
+    clients[1]=(struct client){0};
+}
+
 int main(void) {
     uint8_t data[LINE];
+    controls();
     headless=1;
     assert(!socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,queue));
     // A click queued before the widget changed names is stale, not malformed.
@@ -64,6 +101,9 @@ int main(void) {
     assert(recv(ack[1],&event,sizeof event,MSG_DONTWAIT)==sizeof event && event==((13ULL<<32)|1));
     assert(complete_page(257)<0 && !until);
     close(ack[0]);close(ack[1]);
+    scan.plane=41; scan.fb_id=1; scan.x_id=2; scan.y_id=3;
+    set_overlay(NULL,9,123,45);
+    assert(properties[1]==9 && properties[2]==123 && properties[3]==45);
     scan.fb=0; scanning=NULL;
     // Under continuous primary damage, a waiting game gets one turn.
     struct client *game=clients+APP_END;
@@ -71,6 +111,14 @@ int main(void) {
     game->front=buf; game->pidfd=-1; game->panel.win.sock=queue[0];
     assert(!game_turn(1,&turn));
     assert(send(queue[1],"g",1,0)==1);
+    // A second F12 cannot skip a queued disable. The waiting request
+    // remains readable when the retirement completes.
+    scan.fb=6;
+    assert(!rbd_game(0) && !game_turn(1,&turn));
+    assert(!rbd_game(1) && !game_turn(1,&turn));
+    scan.next=0; scan.changing=1; until=millis()+2000;
+    assert(!complete_page(cookie) && !scan.disable && !scan.fb);
+    assert(!rbd_game(0));
     assert(!game_turn(0,&turn) && game_turn(1,&turn) && (turn.revents&POLLIN));
     assert(recv(turn.fd,data,1,0)==1 && data[0]=='g');
     game->front=NULL;
@@ -110,6 +158,12 @@ int main(void) {
     dim_due=millis()-1;
     assert(rbd_next(data,sizeof data)==206 && dimmed && !dim_due);
     assert(output_rgb(0xff8041)==0x3f2010);
+    uint32_t cursor[25]={0};
+    struct page target={.pitch=20,.data=(uint8_t *)cursor};
+    H=5;
+    assert(!rbd_cursor(0,0));
+    draw_cursor(&target);
+    assert(cursor[20]==0x050505 && cursor[21]==0x3f3f3f);
     assert(send(queue[1],"tray",4,0)==4);
     assert(rbd_next(data,sizeof data)==206 && !dimmed && dim_due);
     assert(output_rgb(0xff8041)==0xff8041);

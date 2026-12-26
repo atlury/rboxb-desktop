@@ -214,7 +214,6 @@ fn wal_v2_compact(raw: [u8], mut out: std.bytes.Bytes) -> WalCompactRes {
     let vlens: [u64; 16] = [0u64; 16]
     let alive: [bool; 16] = [false; 16]
     let nslots = 0u64
-    let overflow = false
     let pos = 8u64
     while pos < end {
         let op = raw[pos + 2]
@@ -232,13 +231,16 @@ fn wal_v2_compact(raw: [u8], mut out: std.bytes.Bytes) -> WalCompactRes {
                     found = k; break
                 }
             }
+            if found == 16 {
+                for k:u64 in 0..nslots { if !alive[k] { found=k; break } }
+            }
             if found == 16 && nslots < 16 { found = nslots; nslots += 1 }
             if found < 16 {
                 for b: u64 in 0..nlen { childs[found][b] = child[b] }; clens[found] = nlen
                 for b: u64 in 0..alen { attrs[found][b] = attr[b] }; alens[found] = alen
                 for b: u64 in 0..vlen { vals[found][b] = val[b] }; vlens[found] = vlen
                 alive[found] = true
-            } else { overflow = true }
+            } else { return WalCompactRes { written:0, overflow:true, complete:false } }
         } else if op == WAL_OP_DEL_ATTR {
             for k: u64 in 0..nslots {
                 if alive[k] && clens[k] == nlen && alens[k] == alen
@@ -255,17 +257,19 @@ fn wal_v2_compact(raw: [u8], mut out: std.bytes.Bytes) -> WalCompactRes {
         }
         pos = pos + 18 + nlen + alen + vlen + 4
     }
-    wal_v2_init(mut out)
+    let fresh=std.bytes.Bytes.new()
+    wal_v2_init(mut fresh)
     let written = 0u64
     let seq = 1u64
     for k: u64 in 0..nslots {
         if alive[k] {
-            if wal_v2_append(mut out, WAL_OP_SET_ATTR, seq, childs[k][..clens[k]], attrs[k][..alens[k]], vals[k][..vlens[k]]) {
+            if wal_v2_append(mut fresh, WAL_OP_SET_ATTR, seq, childs[k][..clens[k]], attrs[k][..alens[k]], vals[k][..vlens[k]]) {
                 written += 1; seq += 1
-            }
+            } else { return WalCompactRes { written:0, overflow:false, complete:false } }
         }
     }
-    WalCompactRes { written, overflow, complete: !ar.torn_tail && !overflow }
+    out=fresh
+    WalCompactRes { written, overflow:false, complete: !ar.torn_tail }
 }
 
 // ---------- 5. Compact Zero-Alloc Compound BfsPredicate Evaluator ----------
@@ -351,4 +355,23 @@ const QRYX_OK: Verified = Verified(qryx_counterexample())
 
 test "query_ext edit script posting algebra ordered u64 and wal compact" {
     assert qryx_counterexample() == 0
+    for reuse in [false,true] {
+        let log=std.bytes.Bytes.new()
+        let compact=std.bytes.Bytes.new()
+        compact.push_bytes(b"keep")
+        wal_v2_init(mut log)
+        for i:u64 in 0..17 {
+            let key=[(65+i).to_u8()]
+            assert wal_v2_append(mut log,WAL_OP_SET_ATTR,2*i+1,key,b"T",b"value")
+            if reuse && i<16 { assert wal_v2_append(mut log,WAL_OP_DEL_ENTRY,2*i+2,key,b"",b"") }
+        }
+        let result=wal_v2_compact(log.view_of(),mut compact)
+        if reuse {
+            assert result.complete && !result.overflow && result.written==1
+            assert compact.view_of()[26]==81 && !wal_v2_replay_atomic(compact.view_of()).torn_tail
+        } else {
+            assert result.overflow && !result.complete && result.written==0
+            assert std.bytes.eq(compact.view_of(),b"keep")
+        }
+    }
 }

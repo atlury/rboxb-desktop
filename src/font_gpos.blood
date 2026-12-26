@@ -57,13 +57,15 @@ fn gpos_coverage_index(tbl: [u8], cov_off: u64, gid: u16) -> i32 {
     -1
 }
 
-// OpenType ClassDef table Format 1 (array) & Format 2 (ranges) -> class ID (default 0).
+// Class zero is a real fallback. 65535 cannot index any u16-sized class array.
 fn gpos_class_def(tbl: [u8], cd_off: u64, gid: u16) -> u16 {
-    if cd_off + 6 > tbl.len { return 0 }
+    if cd_off + 4 > tbl.len { return 65535 }
     let fmt = gpos_u16_be(tbl, cd_off)
     if fmt == 1 {
+        if cd_off+6>tbl.len { return 65535 }
         let start_g = gpos_u16_be(tbl, cd_off + 2)
         let count = gpos_u16_be(tbl, cd_off + 4)
+        if cd_off+6+count.to_u64()*2>tbl.len { return 65535 }
         if gid >= start_g && gid - start_g < count {
             let pos = cd_off + 6 + (gid - start_g).to_u64() * 2
             return gpos_u16_be(tbl, pos)
@@ -72,21 +74,22 @@ fn gpos_class_def(tbl: [u8], cd_off: u64, gid: u16) -> u16 {
     }
     if fmt == 2 {
         let count = gpos_u16_be(tbl, cd_off + 2).to_u64()
+        if cd_off+4+count*6>tbl.len { return 65535 }
         let lo = 0u64
         let hi = count
         while lo < hi {
             let mid = lo + (hi - lo) / 2
             let pos = cd_off + 4 + mid * 6
-            if pos + 6 > tbl.len { return 0 }
             let s = gpos_u16_be(tbl, pos)
             let e = gpos_u16_be(tbl, pos + 2)
-            if e < s { return 0 } // reject malformed inverted range!
+            if e < s { return 65535 }
             if gid < s { hi = mid }
             else if gid > e { lo = mid + 1 }
             else { return gpos_u16_be(tbl, pos + 4) }
         }
+        return 0
     }
-    0
+    65535
 }
 
 // Byte width of an OpenType ValueRecord (bits 0..7 -> 2 bytes each).
@@ -118,6 +121,7 @@ fn gpos_eval_pairpos_opt(tbl: [u8], st_off: u64, l_gid: u16, r_gid: u16) -> Pair
     if cov_idx < 0 { return PairPosRes {} }
     let vf1 = gpos_u16_be(tbl, st_off + 4)
     let vf2 = gpos_u16_be(tbl, st_off + 6)
+    if vf1>255 || vf2>255 { return PairPosRes {} }
     let s1 = gpos_val_rec_size(vf1)
     let s2 = gpos_val_rec_size(vf2)
     if fmt == 1 {
@@ -151,7 +155,9 @@ fn gpos_eval_pairpos_opt(tbl: [u8], st_off: u64, l_gid: u16, r_gid: u16) -> Pair
         let c2 = gpos_class_def(tbl, cd2_off, r_gid).to_u64()
         if c1 >= c1_cnt || c2 >= c2_cnt { return PairPosRes {} }
         let rec_off = st_off + 16 + (c1 * c2_cnt + c2) * (s1 + s2)
-        if rec_off + s1 > tbl.len { return PairPosRes {} }
+        // The complete matrix includes both value records in each cell.
+        let end=st_off+16+c1_cnt*c2_cnt*(s1+s2)
+        if end>tbl.len || cov_off<end || cd1_off<end || cd2_off<end { return PairPosRes {} }
         return PairPosRes { found: true, val: gpos_val_x_adv(tbl, rec_off, vf1) }
     }
     PairPosRes {}
@@ -192,29 +198,32 @@ fn gpos_kern_x_adv(tbl: [u8], l_gid: u16, r_gid: u16) -> i16 {
             if li >= lkup_cnt || li >= 512 { continue }
             let word = li >> 6
             let bit = 1u64 << (li & 63).to_u32()
-            if (seen[word] & bit) != 0 { continue }
             seen[word] = seen[word] | bit
-            let lk_ptr = lkup_off + 2 + li * 2
-            if lk_ptr + 2 > tbl.len { continue }
-            let lk = lkup_off + gpos_u16_be(tbl, lk_ptr).to_u64()
-            if lk + 6 > tbl.len { continue }
-            let ltype = gpos_u16_be(tbl, lk)
-            let sc_raw = gpos_u16_be(tbl, lk + 4).to_u64()
-            let sc = if sc_raw > 64 { 64u64 } else { sc_raw }
-            for s: u64 in 0..sc {
-                let st_ptr = lk + 6 + s * 2
-                if st_ptr + 2 > tbl.len { break }
-                let st = lk + gpos_u16_be(tbl, st_ptr).to_u64()
-                if ltype == 2 {
-                    let res = gpos_eval_pairpos_opt(tbl, st, l_gid, r_gid)
+        }
+    }
+    // Apply the selected lookups once each in LookupList order.
+    for li:u64 in 0..lkup_cnt {
+        if (seen[li>>6] & (1u64 << (li&63).to_u32()))==0 { continue }
+        let lk_ptr = lkup_off + 2 + li * 2
+        if lk_ptr + 2 > tbl.len { continue }
+        let lk = lkup_off + gpos_u16_be(tbl, lk_ptr).to_u64()
+        if lk + 6 > tbl.len { continue }
+        let ltype = gpos_u16_be(tbl, lk)
+        let sc_raw = gpos_u16_be(tbl, lk + 4).to_u64()
+        let sc = if sc_raw > 64 { 64u64 } else { sc_raw }
+        for s: u64 in 0..sc {
+            let st_ptr = lk + 6 + s * 2
+            if st_ptr + 2 > tbl.len { break }
+            let st = lk + gpos_u16_be(tbl, st_ptr).to_u64()
+            if ltype == 2 {
+                let res = gpos_eval_pairpos_opt(tbl, st, l_gid, r_gid)
+                if res.found { total += res.val.to_i32(); break }
+            } else if ltype == 9 && st + 8 <= tbl.len && gpos_u16_be(tbl, st) == 1 {
+                let ext_type = gpos_u16_be(tbl, st + 2)
+                let ext_off = st + gpos_u32_be(tbl, st + 4).to_u64()
+                if ext_type == 2 {
+                    let res = gpos_eval_pairpos_opt(tbl, ext_off, l_gid, r_gid)
                     if res.found { total += res.val.to_i32(); break }
-                } else if ltype == 9 && st + 8 <= tbl.len && gpos_u16_be(tbl, st) == 1 {
-                    let ext_type = gpos_u16_be(tbl, st + 2)
-                    let ext_off = st + gpos_u32_be(tbl, st + 4).to_u64()
-                    if ext_type == 2 {
-                        let res = gpos_eval_pairpos_opt(tbl, ext_off, l_gid, r_gid)
-                        if res.found { total += res.val.to_i32(); break }
-                    }
                 }
             }
         }
@@ -264,8 +273,8 @@ fn gpos_counterexample() -> u64 {
     if gpos_kern_x_adv(tbl, 36, 58) != 0 { return 2 }
     if gpos_kern_x_adv(tbl, 37, 57) != 0 { return 3 }
     // Verify PairPos Format 2 (ClassDef Format 2 range + 2x2 class matrix -> -120 = 0xff88):
-    //   0..16 header: fmt=2, cov=16, vf1=4, vf2=0, cd1=22, cd2=32, c1=2, c2=2
-    //   16..24 class matrix (row-major 2x2 i16): [0, 0, 0, -120] -> wait put cov/cd after!
+    //   0..16 header: fmt=2, cov=24, vf1=4, vf2=0, cd1=30, cd2=40, c1=2, c2=2
+    //   16..24 class matrix (row-major 2x2 i16): [0, 0, 0, -120]
     let p2: [u8; 50] = [
         0,2, 0,24, 0,4, 0,0, 0,30, 0,40, 0,2, 0,2,
         0,0, 0,0, 0,0, 0xff,0x88,
@@ -275,6 +284,15 @@ fn gpos_counterexample() -> u64 {
     ]
     if gpos_eval_pairpos(p2, 0, 36, 58) != -120 { return 10 }
     if gpos_eval_pairpos(p2, 0, 36, 10) != 0 { return 11 }
+    let short=p2
+    short[7]=4 // A second XAdvance requires another eight bytes in the matrix.
+    if gpos_eval_pairpos_opt(short,0,36,58).found { return 12 }
+    let both:[u8;58]=[0u8;58]
+    for i:u64 in 0..16 { both[i]=short[i] }
+    both[3]=32; both[9]=38; both[11]=48; both[28]=0xff; both[29]=0x88
+    for i:u64 in 24..50 { both[i+8]=p2[i] }
+    if gpos_eval_pairpos(both,0,36,58)!= -120 { return 13 }
+    if gpos_eval_pairpos_opt(both[..57],0,36,58).found { return 14 }
     // Verify Coverage Format 2 range lookup:
     let cov2: [u8; 10] = [0,2, 0,1, 0,10, 0,20, 0,5]
     if gpos_coverage_index(cov2, 0, 13) != 8 || gpos_coverage_index(cov2, 0, 21) != -1 { return 20 }

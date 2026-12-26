@@ -10,7 +10,7 @@ const CSR_TX: u64 = 4
 const CSR_TY: u64 = 4
 const CSR_NTILES: u64 = 16
 const CSR_MAX_PRIMS: u64 = 16
-const CSR_MAX_REFS: u64 = 128
+const CSR_MAX_REFS: u64 = CSR_NTILES * CSR_MAX_PRIMS
 
 @derive(Copy)
 struct TilePrim {
@@ -24,7 +24,7 @@ struct TilePrim {
 @derive(Copy)
 struct CsrBins {
     offsets: [u16; 17] = [0u16; 17],
-    indices: [u16; 128] = [0u16; 128],
+    indices: [u16; 256] = [0u16; 256],
     total: u64 = 0,
     overflow: bool = false,
 }
@@ -45,6 +45,7 @@ fn tile_fully_covered(p: TilePrim, tx: u64, ty: u64) -> bool {
 
 fn csr_bin_prims(prims: [TilePrim], count: u64) -> CsrBins {
     let b = CsrBins {}
+    if count>CSR_MAX_PRIMS || count>prims.len { b.overflow=true; return b }
     let counts: [u16; 16] = [0u16; 16]
     // Pass 1: exact per-tile counts using bounding-box tile range clipping (>> 5, Laine & Karras 2011!).
     for i: u64 in 0..count {
@@ -157,6 +158,9 @@ fn tile_counterexample() -> u64 {
     let bins = csr_bin_prims(prims, 3)
     if bins.overflow { return 1 }
     // prim0 touches 16 tiles, prim1 touches 4 tiles, prim2 touches 4 tiles => 24 refs exact!
+    let full=[prims[0];16]
+    let packed=csr_bin_prims(full,16)
+    if packed.overflow || packed.total!=256 || packed.indices[255]!=15 || !csr_bin_prims(full,17).overflow { return 7 }
     if bins.total != 24 || bins.offsets[16] != 24 { return 2 }
     // Tile (0,0) has all 3 prims; opaque prim1 covers tile (0,0) so prim0 MUST be skipped!
     let px: [u32; 16384] = [0u32; 16384]
@@ -178,4 +182,9 @@ const TILE_OK: Verified = Verified(tile_counterexample())
 
 test "csr 32x32 tile binning and opaque interior skip" {
     assert tile_counterexample() == 0
+    let layers=[TilePrim {x2:128,y2:128};16]
+    layers[15].color.r=123
+    let dst=[0u32;16384]
+    assert csr_raster_128(layers,16,mut dst)==240
+    assert dst[0]>>24==123 && dst[16383]>>24==123
 }

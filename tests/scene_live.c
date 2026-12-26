@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include "rbd_scene.h"
 #include <assert.h>
+#include <errno.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -15,6 +16,35 @@ enum { ROW=PANEL_W*4 };
 static unsigned char frame[2*ROW*PANEL_H], before[sizeof frame];
 static RbdPanel panels[2];
 static struct pollfd sockets[2];
+
+static volatile sig_atomic_t release_fd;
+static void interrupt_wait(int sig) {
+    (void)sig;
+    int saved=errno;
+    uint64_t ack=(1ULL<<32)|1;
+    if (write(release_fd,&ack,sizeof ack)==sizeof ack) release_fd=-1;
+    errno=saved;
+}
+
+static void releases(void) {
+    int f[2];
+    RbdClientWin w,other;
+    assert(!socketpair(AF_UNIX,SOCK_SEQPACKET,0,f));
+    // The legacy eventfd works for its owner, never as a packet release.
+    assert(!rbd_win_create(&w,f[0],1,1,1));
+    assert(rbd_accept(&other,f[1],1,1)<0);
+    w.pending=1;
+    assert(rbd_win_wait_release(&w,0)<0 && errno==ETIMEDOUT && w.pending);
+    struct sigaction action={.sa_handler=interrupt_wait},old;
+    sigemptyset(&action.sa_mask);
+    assert(!sigaction(SIGALRM,&action,&old));
+    release_fd=w.release_evfd;
+    ualarm(10000,0);
+    assert(!rbd_win_wait_release(&w,2000) && !w.pending && release_fd==-1);
+    assert(!sigaction(SIGALRM,&old,NULL));
+    rbd_win_destroy(&w);
+    close(f[0]); close(f[1]);
+}
 
 static int client(void) {
     RbdClientWin w;
@@ -87,6 +117,7 @@ int main(int argc,char **argv) {
     if (argc==2 && !strcmp(argv[1],"--panel")) return client();
     assert(argc==1 || argc==3);
     boundary();
+    releases();
     pid_t a=launch(0,argc==3?argv[1]:argv[0]);
     pid_t b=launch(1,argc==3?argv[2]:argv[0]);
     pump(2,2);

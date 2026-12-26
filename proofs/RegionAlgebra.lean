@@ -1,4 +1,4 @@
--- Focused Lean 4 proof mirroring rboxb-desktop/src/region.blood (zero sorry, zero axioms).
+-- Integer bounds for the rectangle and overflow branches of src/region.blood.
 namespace RbdRegion
 
 structure Rect where
@@ -43,5 +43,37 @@ theorem canonical_spans_disjoint {a b : Rect} (hsep : a.x2 ≤ b.x1) (x y : Int)
     ¬ (contains a x y ∧ contains b x y) := by
   unfold contains
   omega
+
+-- On capacity overflow, bound the whole operation using input extents.
+-- The sweep itself is outside this model.
+def hull (a b : Rect) : Rect :=
+  if empty b then a else if empty a then b else
+    ⟨min a.x1 b.x1, min a.y1 b.y1, max a.x2 b.x2, max a.y2 b.y2⟩
+
+theorem mem_hull {a b : Rect} {x y : Int}
+    (h : contains a x y ∨ contains b x y) : contains (hull a b) x y := by
+  unfold hull
+  split
+  · simp [contains, empty] at *
+    omega
+  · split <;> simp [contains, empty] at * <;> omega
+
+inductive Op | union | inter | subtract
+def fallback (a b : Rect) : Op → Rect
+  | .union => hull a b
+  | .inter => intersect a b
+  | .subtract => a
+
+theorem conservative (a b : Rect) (x y : Int) (op : Op) (left right : Prop)
+    (ha : left → contains a x y) (hb : right → contains b x y)
+    (member : match op with
+      | .union => left ∨ right
+      | .inter => left ∧ right
+      | .subtract => left ∧ ¬right) :
+    contains (fallback a b op) x y := by
+  cases op with
+  | union => exact mem_hull (Or.imp ha hb member)
+  | inter => exact (mem_intersect a b x y).mpr ⟨ha member.1, hb member.2⟩
+  | subtract => exact ha member.1
 
 end RbdRegion

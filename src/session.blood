@@ -673,6 +673,14 @@ fn session_counterexample() -> u64 {
     tasks.data[63]=82; tasks.data[95]=82
     if !tasks_action(mut tasks,b"key down",205) || tasks.scroll!=1 { return 1421 }
     if task_limit(2,500)!=0 || task_limit(24,385)!=14 { return 1422 }
+    if !media_repaint(1,b"refresh") || !media_repaint(2,b"refresh") || media_repaint(2,b"reset") { return 1431 }
+    if tracker_rows(1000)!=35 || tracker_rows(2160)+13>48 { return 1428 }
+    for i in [PANEL_KEYMAP,PANEL_PREFS,PANEL_EDIT] {
+        if panel_notice(PanelState {id:i,status:2})!=(if i==PANEL_EDIT { 0 } else { -1 }) { return 1429 }
+    }
+    for h in [313i32,319i32,428i32] {
+        if keymap_top(h)<234 || keymap_top(h)+51>h-24 { return 1430 }
+    }
     if event_time(b"\x01\x02\x03\x04")!=67305985 { return 1423 }
     if mul_div_u64_safe(2308,18014398509481983u64,18014398509481983u64)!=2308 { return 1424 }
     if panel_layout(1280,800).wins[PANEL_TERM.to_u64()-1].min_w!=528 { return 1425 }

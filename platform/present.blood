@@ -50,7 +50,7 @@ fn picture(mut out:Sink,slot:u64,b:[u8])->u64 needs { Device } fails { std.os.Er
 }
 
 struct Sink {
-    engine:u64=0,node:u64=0,format:u64=0,latency:u64=0,
+    engine:u64=0,node:u64=0,format:u64=0,
     view:u64=0,rgb:u64=0
 }
 fn finish(p:Player) needs { Device } {
@@ -68,9 +68,6 @@ fn open_audio(mut p:Sink) needs { Pcm,Device } fails { std.os.Errno } {
     let _=Device.three(p.engine,Device.sel(b"connect:to:format:\0"),p.node,mixer,p.format)
     send(p.engine,b"prepare\0")
     if Device.one(p.engine,Device.sel(b"startAndReturnError:\0"),0)&1==0 { fail bad() }
-    let delay=Pcm.latency(p.node,Device.sel(b"outputPresentationLatency\0"))
-    if !(delay>=0.0 && delay<=2.0) { fail bad() }
-    p.latency=(delay*48000.0).to_u64()
 }
 fn schedule(p:Sink,pcm:[u8],_started:bool) needs { Pcm,Device } fails { std.os.Errno } {
     if get(p.engine,b"isRunning\0")&1==0 && Device.one(p.engine,Device.sel(b"startAndReturnError:\0"),0)&1==0 { fail bad() }
@@ -106,13 +103,16 @@ fn ready(mut out:Sink)->bool needs { Device } fails { std.os.Errno } {
 }
 fn play(out:Sink) needs { Device } fails { std.os.Errno } { send(out.node,b"play\0") }
 fn stop(out:Sink) needs { Device } fails { std.os.Errno } { send(out.node,b"stop\0");send(out.engine,b"pause\0") }
-fn elapsed(out:Sink,sent:u64)->u64 needs { Device } fails { std.os.Errno } {
+fn elapsed(out:Sink,sent:u64)->u64 needs { Pcm,Device } fails { std.os.Errno } {
     let stamp=get(out.node,b"lastRenderTime\0")
     if stamp==0 { return 0 }
     let time=Device.one(out.node,Device.sel(b"playerTimeForNodeTime:\0"),stamp)
     let n=get(time,b"sampleTime\0")
-    if n<out.latency || n>=8589934592 { return 0 }
-    n-out.latency
+    let delay=Pcm.latency(out.node,Device.sel(b"outputPresentationLatency\0"))
+    if !(delay>=0.0 && delay<=2.0) { fail bad() }
+    let latency=(delay*48000.0).to_u64()
+    if n<latency || n>=8589934592 { return 0 }
+    n-latency
 }
 fn draw(mut out:Sink,img:u64,skip:bool) needs { Device } fails { std.os.Errno } {
     if !skip {
@@ -163,7 +163,7 @@ fn present(av:bool,live:bool,hold:bool,report:bool) needs { Pcm,Device,std.os.Li
         let cycle=get(Device.cls(b"NSAutoreleasePool\0"),b"new\0")
         defer send(cycle,b"drain\0")
         events(app,mode)
-        if visible && get(window,b"isVisible\0")&1==0 && get(window,b"isMiniaturized\0")&1==0 { break }
+        if visible && get(app,b"isHidden\0")&1==0 && get(window,b"isVisible\0")&1==0 && get(window,b"isMiniaturized\0")&1==0 { break }
         if r.until!=0 && now()?>=r.until { fail bad() }
         refresh(mut p,r.eof)?
         if !visible && p.shown!=0 {
@@ -176,7 +176,7 @@ fn present(av:bool,live:bool,hold:bool,report:bool) needs { Pcm,Device,std.os.Li
         }
         if get(arrived,b"count\0")!=0 { send(arrived,b"removeAllObjects\0");r.waiting=false }
         if !r.eof && can_read(p) {
-            if read_some(mut r,av)? {
+            if read_batch(mut r,av)? {
                 if r.len!=0 && r.pos==r.len {
                     queue(mut p,r.data.view_of(),av)?
                     r.until=0;r.pos=0;r.len=0

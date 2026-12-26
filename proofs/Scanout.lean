@@ -6,6 +6,8 @@ inductive Plane | primary | overlay
 structure Held where
   image : Nat
   version : Nat
+  x : Int
+  y : Int
 
 abbrev Snapshot := Plane → Option Held
 structure State where
@@ -77,6 +79,60 @@ theorem acquireSafe (s : State) (i : Nat)
   rintro b ⟨p, h | ⟨f, hf, h⟩⟩
   · exact live p b h
   · exact next f p b hf h
+
+-- A matching flip installs all the pending overlay fields atomically,
+-- including a change in position that reuses the same image and version.
+def position (f : Snapshot) : Option (Int × Int) :=
+  (f .overlay).map (fun b => (b.x, b.y))
+
+theorem appliedPosition {s t : State} {f : Snapshot} (step : Step s t)
+    (before : s.queued = some f) (after : t.queued = none) :
+    position t.live = position f := by
+  cases step <;> simp_all
+
+-- rbd_game latches a disable when the live or submitted overlay loses
+-- capture. Re-enabling capture leaves that request in place. A matching
+-- disable flip clears it and the live overlay together in complete_page.
+def requestDisable (pending live submitted enable : Bool) : Bool :=
+  pending || (!enable && (live || submitted))
+
+def pendingAfterFlip (pending changing nextLive : Bool) : Bool :=
+  pending && (!changing || nextLive)
+
+def retiringOverlay (live pending captured : Bool) : Bool :=
+  live && (pending || !captured)
+
+-- Local poll decision in hdmi.c. Other ready descriptors may still run
+-- first, so this is a priority decision, without a scheduling guarantee.
+inductive Turn | normal | damage | game deriving DecidableEq
+def afterFlip (queued primary live pending captured front watchingPid ready : Bool) : Turn :=
+  if !queued then .normal
+  else if !primary || retiringOverlay live pending captured || !front || watchingPid then .damage
+  else if ready then .game else .damage
+
+theorem gameTurn (queued primary live pending captured front watchingPid ready : Bool) :
+    afterFlip queued primary live pending captured front watchingPid ready = .game ↔
+    queued ∧ primary ∧ (¬live ∨ (¬pending ∧ captured)) ∧ front ∧ ¬watchingPid ∧ ready := by
+  grind [afterFlip, retiringOverlay]
+
+theorem overlayYields (live pending captured front watchingPid ready : Bool) :
+    afterFlip true false live pending captured front watchingPid ready = .damage := by
+  decide +revert
+
+-- F12 twice before an outstanding frame arrives. Even a ready game with
+-- capture restored must yield to the primary damage that disables the plane.
+theorem recaptureYields (pending live submitted changing : Bool)
+    (visible : (if changing then submitted else live) = true) :
+    let lost := requestDisable pending live submitted false
+    let again := requestDisable lost live submitted true
+    let stillPending := pendingAfterFlip again changing submitted
+    afterFlip true true true stillPending true true false true = .damage := by
+  decide +revert
+
+theorem retiredAllowsGame (pending captured : Bool) :
+    let cleared := pendingAfterFlip pending true false
+    cleared = false ∧ afterFlip true true false cleared captured true false true = .game := by
+  decide +revert
 
 -- Kernel events carry the low 32 bits of the vblank sequence. Assume the
 -- event and each reference are less than half a counter cycle apart.

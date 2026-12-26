@@ -40,9 +40,9 @@ static int game_fd=-1;
 static unsigned capture_id;
 static int direct,trace_flips;
 static struct {
-    uint32_t plane,fb,next,fb_id;
+    uint32_t plane,fb,next,fb_id,x_id,y_id;
     struct { uint32_t handle,fb; } images[4];
-    int changing;
+    int changing,disable;
     RbdClientWin *ack;
     uint64_t count;
 } scan;
@@ -172,7 +172,7 @@ static int complete_page(uintptr_t token) {
         !token || token!=cookie) return -1;
     if (submitted) scanning=submitted;
     if (scan.changing) {
-        if (!scan.next) discard_images();
+        if (!scan.next) { discard_images(); scan.disable=0; }
         scan.fb=scan.next;
         scan.changing=0;
         if (scan.fb) scan.count++;
@@ -232,16 +232,29 @@ int rbd_cursor(int x,int y) {
 static uint32_t output_rgb(uint32_t rgb) {
     return dimmed?(rgb&0xfcfcfc)>>2:rgb;
 }
+static void draw_cursor(struct page *p) {
+    if (pointer_on && !capture_id) for (unsigned j=0;j<16 && py+j<H;j++) {
+        uint32_t *row=(uint32_t *)(p->data+(size_t)(py+j)*p->pitch);
+        for (unsigned i=0;i<=j/2 && px+i<W;i++)
+            row[px+i]=output_rgb((!i || i==j/2 || j==15)?0x151515:0xffffff);
+    }
+}
+static int retiring_overlay(void) {
+    return scan.fb && (scan.disable || !capture_id);
+}
 static void set_overlay(drmModeAtomicReq *req,uint32_t fb,int x,int y) {
     uint32_t p=scan.plane,t=DRM_MODE_OBJECT_PLANE;
     if (!scan.fb_id) scan.fb_id=property(p,t,"FB_ID",NULL);
     if (drmModeAtomicAddProperty(req,p,scan.fb_id,fb)<0) fail("overlay framebuffer");
-    if (fb && scan.fb) return;
-    add(req,p,t,"CRTC_ID",fb?crtc:0);
-    if (!fb) return;
+    if (!fb) { add(req,p,t,"CRTC_ID",0); return; }
+    if (!scan.x_id) scan.x_id=property(p,t,"CRTC_X",NULL);
+    if (!scan.y_id) scan.y_id=property(p,t,"CRTC_Y",NULL);
+    if (drmModeAtomicAddProperty(req,p,scan.x_id,x)<0 ||
+        drmModeAtomicAddProperty(req,p,scan.y_id,y)<0) fail("overlay position");
+    if (scan.fb) return;
+    add(req,p,t,"CRTC_ID",crtc);
     add(req,p,t,"SRC_X",0); add(req,p,t,"SRC_Y",0);
     add(req,p,t,"SRC_W",640<<16); add(req,p,t,"SRC_H",480<<16);
-    add(req,p,t,"CRTC_X",x); add(req,p,t,"CRTC_Y",y);
     add(req,p,t,"CRTC_W",640); add(req,p,t,"CRTC_H",480);
 }
 
@@ -269,11 +282,7 @@ static void present(const uint8_t *rgba, struct area d) {
             ((uint32_t *)row)[x/4]=output_rgb(rgb);
         }
     }
-    if (pointer_on && !capture_id) for (unsigned j=0;j<16 && py+j<H;j++) {
-        uint32_t *row=(uint32_t *)(p->data+(size_t)(py+j)*p->pitch);
-        for (unsigned i=0;i<=j/2 && px+i<W;i++)
-            row[px+i]=(!i || i==j/2 || j==15)?0x151515:0xffffff;
-    }
+    draw_cursor(p);
     drmModeAtomicReq *req=drmModeAtomicAlloc();
     if (!req || drmModeAtomicAddProperty(req,plane,fb_prop,p->fb)<0) fail("framebuffer");
     uint32_t flags=0,blob=0;
@@ -295,7 +304,7 @@ static void present(const uint8_t *rgba, struct area d) {
         if (drmModeAtomicCommit(card,req,flags|DRM_MODE_ATOMIC_TEST_ONLY,NULL)) fail("test modeset");
         printf("validated native %ux%u @ %u\n",W,H,mode.vrefresh);
     }
-    if (scan.fb && !capture_id) {
+    if (retiring_overlay()) {
         set_overlay(req,0,0,0);
         scan.changing=1; scan.next=0;
     }
@@ -526,9 +535,16 @@ int rbd_stop(unsigned id) {
 
 // Budget includes transient swapchains during a resize. Each pixel also has
 // a server snapshot plus the sealed transfer buffers.
-static int fits(unsigned w,unsigned h) {
+static int fits(unsigned w,unsigned h,size_t old) {
     if (!w || !h || w>W || h>H) return 0;
-    size_t bytes=w*h*4;
+    size_t bytes=(size_t)w*h*4;
+    // Three old mappings (two ABI, one Blood) overlap the new pair.
+    // Reserve 40 MiB of RLIMIT_AS for everything else. Budget the reverse
+    // transition too, so a maximized window still has room to restore.
+    const size_t limit=56*1024*1024, page=64*1024; // largest supported Linux page
+    size_t mapped=(bytes+page-1)/page*page;
+    old=(old+page-1)/page*page;
+    if (3*old+2*mapped>limit || 2*old+3*mapped>limit) return 0;
     for (unsigned i=1;i<=CLIENTS;i++)
         if (clients[i].front) bytes+=clients[i].panel.win.size+clients[i].next.size;
     return bytes<=24*1024*1024;
@@ -546,7 +562,8 @@ int rbd_setting(unsigned id) {
             if (p->nodes[i].flags&RBD_FLAG_CHECKED) value|=bit;
             bit*=2;
         }
-        rbd_keymap(value);
+        // A failed load publishes no complete set of layout controls.
+        if (!p->count || bit==32) rbd_keymap(value);
     }
     else night=value;
     return value;
@@ -558,7 +575,7 @@ int rbd_resize(unsigned id,unsigned w,unsigned h) {
     RbdClientWin *win=&c->panel.win;
     if (c->next.size) return -1;
     if (win->width==w && win->height==h) return 0;
-    if (id>NATIVE_CLIENTS || !fits(w,h)) return -1;
+    if (id>NATIVE_CLIENTS || !fits(w,h,win->size)) return -1;
     RbdWireHdr req={RBD_PROTO_MAGIC,RBD_OP_RESIZE,id,win->epoch,w+h*65536};
     if (TEMP_FAILURE_RETRY(send(win->sock,&req,sizeof req,MSG_NOSIGNAL|MSG_DONTWAIT))!=sizeof req) return -1;
     if (rbd_offer(&c->next,win->sock,id,w,h)) {
@@ -595,7 +612,7 @@ static int inherit_fd(int from,int to) {
 }
 
 int rbd_launch(unsigned id,unsigned w,unsigned h) {
-    if (id<APP_TRACKER || id>CLIENTS || clients[id].front || !fits(w,h)) return -1;
+    if (id<APP_TRACKER || id>CLIENTS || clients[id].front || !fits(w,h,0)) return -1;
     // A game is an already running peer. Only --game-direct permits PRIME imports.
     if (id==APP_END && game_fd>=0) {
         int sock=game_fd;
@@ -880,6 +897,8 @@ static int seat_event(RbdGameEvent e) {
 
 int rbd_game(int enable) {
     static unsigned serial;
+    // A second F12 while a flip is pending cannot cancel the retirement.
+    if (!enable && (scan.fb || scan.next)) scan.disable=1;
     capture_id=0;
     rbd_grab(0);
     int mode=enable?(scan.plane && direct?RBD_DIRECT:RBD_GRAB):RBD_FREE;
@@ -1007,7 +1026,7 @@ int rbd_minute(int mode) {
 // continuous desktop damage. An overlay-only flip always yields to damage.
 static int game_turn(int primary,struct pollfd *slot) {
     struct client *game=clients+APP_END;
-    if (!primary || !game->front || game->pidfd>=0) return 0;
+    if (!primary || retiring_overlay() || !game->front || game->pidfd>=0) return 0;
     *slot=(struct pollfd){game->panel.win.sock,POLLIN,0};
     return poll(slot,1,0)>0;
 }

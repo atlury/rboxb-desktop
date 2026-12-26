@@ -3,6 +3,14 @@ namespace rb
 fn bad()->std.os.Errno { std.os.Errno { code:std.os.EINVAL } }
 // All deadlines reserve space for at most 15 seconds of lookahead.
 fn usable_time(t:u64)->bool { t!=0 && t<=std.u64.MAX-15000000000 }
+fn player_counterexample()->u64 {
+    let limit=std.u64.MAX-15000000000
+    if usable_time(0) || !usable_time(1) || !usable_time(limit) || usable_time(limit+1) || usable_time(std.u64.MAX) { return 1 }
+    0
+}
+type PlayerVerified=u64 where self==0
+const PLAYER_OK:PlayerVerified=PlayerVerified(player_counterexample())
+test "monotonic timestamp reserves room for all deadlines" { assert player_counterexample()==0 }
 fn now()->u64 needs { Device } fails { std.os.Errno } {
     let t=stamp()?
     if !usable_time(t) { fail bad() }
@@ -109,6 +117,15 @@ fn read_some(mut r:Reader,av:bool) -> bool needs { Device,std.os.Libc } fails { 
     true
 }
 
+// Amortize GUI dispatch across a burst of short pipe reads. Stop at the
+// record boundary, the first would-block or a bounded input turn.
+fn read_batch(mut r:Reader,av:bool) -> bool needs { Device,std.os.Libc } fails { std.os.Errno } {
+    for i:u64 in 0..8 {
+        if !read_some(mut r,av)? { return i!=0 }
+        if r.eof || (r.len!=0 && r.pos==r.len) { break }
+    }
+    true
+}
 fn stats(p:Player) needs { std.os.Libc } fails { std.os.Errno } {
     let b=std.bytes.Bytes.new()
     b.push_str("presented=");b.push_u64(p.shown);b.push_str(" skipped=");b.push_u64(p.skipped)
@@ -116,6 +133,7 @@ fn stats(p:Player) needs { std.os.Libc } fails { std.os.Errno } {
     let _=std.os.Libc.write(2,b.view_of())?
 }
 pub fn main()->u8 needs { std.sys.Env,std.os.Libc } {
+    let _=PLAYER_OK
     let _=MEDIA_OK
     let av=false;let live=false;let hold=false;let report=false
     for a in std.os.args_bytes() {

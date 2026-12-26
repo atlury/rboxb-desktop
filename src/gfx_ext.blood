@@ -104,10 +104,9 @@ fn truncate_ellipsis_px(src: [u8], max_px: i32, char_w_px: i32, mut out: [u8; 64
 }
 
 // ---------- 5. Real RFC 1951 BTYPE=10 Dynamic Huffman Bitstream Header Emitter ----------
-fn emit_btype10_header(mut bw: BitWriter, hlit_codes: u32, hdist_codes: u32, hclen_codes: u32) {
+fn emit_btype10_header(mut bw: BitWriter, last: bool, hlit_codes: u32, hdist_codes: u32, hclen_codes: u32) {
     if hlit_codes < 257 || hlit_codes > 286 || hdist_codes < 1 || hdist_codes > 30 || hclen_codes < 4 || hclen_codes > 19 { return }
-    // BFINAL=1 (1 bit) + BTYPE=10 (2 bits -> 0b10 = 2).
-    bw_put(mut bw, 1, 1)
+    bw_put(mut bw, if last { 1u32 } else { 0u32 }, 1)
     bw_put(mut bw, 2, 2)
     // HLIT = hlit_codes - 257 (5b), HDIST = hdist_codes - 1 (5b), HCLEN = hclen_codes - 4 (4b).
     bw_put(mut bw, hlit_codes - 257, 5)
@@ -173,7 +172,7 @@ fn gfxx_counterexample() -> u64 {
     if truncate_ellipsis_px(b"ABCDEFGHIJ", 48, 6, mut eb) != 8 { return 30 }
     // 5. Real BTYPE=10 DEFLATE dynamic Huffman header bits (BFINAL=1, BTYPE=10 => low 3 bits = 0b101 = 5).
     let bw = BitWriter { buf: std.bytes.Bytes.new() }
-    emit_btype10_header(mut bw, 257, 1, 4)
+    emit_btype10_header(mut bw, true, 257, 1, 4)
     bw_flush(mut bw)
     if (bw.buf.view_of()[0] & 7) != 5 { return 40 }
     // 6. PXSF header, DrmColorCtm warmth matrix & 30-slot PaletteCache.

@@ -36,8 +36,16 @@ fn accessory_start(mut app: PanelState) needs { PanelIO } {
     }
 }
 
+fn media_repaint(status:i32,line:[u8])->bool {
+    status>0 && std.bytes.eq(line,b"refresh")
+}
+
 fn accessory_action(mut app: PanelState,line: [u8]) -> bool needs { PanelIO } {
-    if app.id==PANEL_MEDIA && app.status==1 && std.bytes.eq(line,b"refresh") { return true }
+    // A show notification refreshes the view. Only Reset discards a completed clip.
+    if app.id==PANEL_MEDIA {
+        if media_repaint(app.status,line) { return true }
+        if std.bytes.eq(line,b"reset") && app.status!=1 { accessory_start(mut app); return true }
+    }
     if std.bytes.eq(line,b"refresh") { accessory_start(mut app); return true }
     if app.id==PANEL_VIEWER {
         if std.bytes.eq(line,b"zoom") { app.scroll=(app.scroll+1)%3; app.pan_x=0; app.pan_y=0 }
@@ -96,7 +104,7 @@ fn paint_accessory(mut fb: Framebuffer,mut app: PanelState,t: UiTheme,c: Rect,mu
     let x=14i32
     let action: [u8]=if app.id==PANEL_VIEWER { b"Zoom"[..] }
         else if app.id==PANEL_MEDIA && !fb.recording { b"Play"[..] } else if app.id==PANEL_AGENTS { b"Switch"[..] } else { b"x"[..0] }
-    panel_menu(mut fb,mut x,b"Reset",b"refresh",t,c)
+    panel_menu(mut fb,mut x,b"Reset",if app.id==PANEL_MEDIA { b"reset"[..] } else { b"refresh"[..] },t,c)
     panel_menu(mut fb,mut x,b"Close",b"close",t,c)
     if app.id==PANEL_VIEWER { panel_menu(mut fb,mut x,action,b"zoom",t,c) }
     if app.id==PANEL_MEDIA && !fb.recording {
@@ -118,7 +126,8 @@ fn paint_accessory(mut fb: Framebuffer,mut app: PanelState,t: UiTheme,c: Rect,mu
         aa_draw_text(mut fb,20,56,msg,16,true,t.ink,c)
         aa_draw_text(mut fb,20,96,b"Private storage    /    No overwrite",14,false,t.muted,c)
     } else if app.id==PANEL_MEDIA {
-        if app.status==1 || app.status==2 {
+        if app.status==2 { blit_preview(mut fb,image.view_of(),app,c) }
+        else if app.status==1 {
             let rgb=image.slice_mut(0,172800)
             let pos=PanelIO.frame(mut rgb)
             if pos<0 { app.status=-1 }

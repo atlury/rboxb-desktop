@@ -5,6 +5,10 @@ fn document_name(id: u8) -> [u8] {
     if id==PANEL_NOTES { b"Notes.txt" } else if id==PANEL_PEOPLE { b"People.txt" } else { b"Note.txt" }
 }
 
+fn keymap_top(height:i32)->i32 {
+    if height<319 { height-77 } else { 242 }
+}
+
 fn utility_refresh(mut app: PanelState,cmd: [u8]) needs { PanelIO } {
     app.status=0
     if app.id<=PANEL_CALENDAR { app.scroll=2048 }
@@ -381,7 +385,7 @@ fn paint_utility(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs {
             let labels:[str;4]=["Disable repeat","Right button primary","Reverse scrolling","Double pointer speed"]
             for i:u64 in 0..4 {
                 let x=20+(i%2).to_i32()*(w+14)
-                let y=242+(i/2).to_i32()*27
+                let y=keymap_top(c.y2)+(i/2).to_i32()*27
                 let box=rect_new(x,y,x+w,y+24)
                 let on=(app.data[0]&(2u8<<i.to_u8()))!=0
                 let cmd="input $i"

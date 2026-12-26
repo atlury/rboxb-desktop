@@ -1,5 +1,22 @@
-#include "../platform/input.c"
+#define _GNU_SOURCE
+#include <sys/ioctl.h>
 #include <assert.h>
+static int revoke_once(int fd,unsigned long op,...);
+#define ioctl revoke_once
+#include "../platform/input.c"
+static int revocations;
+static int revoke_once(int fd,unsigned long op,...) {
+    assert(fd>=0 && op==EVIOCREVOKE);
+    if (++revocations==1) { errno=EINTR; return -1; }
+    return 0;
+}
+
+static void expect_key(int fd,int value) {
+    struct { unsigned marker,generation; RbdGameEvent e; } packet;
+    assert(recv(fd,&packet,sizeof packet,MSG_TRUNC|MSG_DONTWAIT)==sizeof packet);
+    RbdGameEvent expected={EV_KEY,KEY_W,value};
+    assert(!packet.marker && packet.generation==18 && !memcmp(&packet.e,&expected,sizeof expected));
+}
 
 int main(void) {
     assert(seat_inherit()==-1 && !inherited);
@@ -83,6 +100,27 @@ int main(void) {
     EVENT(EV_KEY,KEY_W,2);
     EVENT(EV_KEY,KEY_W,0);
     assert(recv(f[1],cmd,sizeof cmd,MSG_DONTWAIT)<0 && errno==EAGAIN);
+    // A lost report and managed suspension both release a held game key.
+    rbd_grab(18);
+    EVENT(EV_KEY,KEY_W,1);
+    EVENT(EV_SYN,SYN_DROPPED,0);
+    EVENT(EV_KEY,KEY_X,1);
+    EVENT(EV_SYN,SYN_REPORT,0);
+    expect_key(f[1],1); expect_key(f[1],0);
+    assert(recv(f[1],cmd,sizeof cmd,MSG_DONTWAIT)==6 && !memcmp(cmd,"cancel",6));
+    EVENT(EV_KEY,KEY_W,1);
+    struct pollfd devices[DEVICES];
+    struct device state[DEVICES]={0};
+    state[0]=d;
+    for (int i=0;i<DEVICES;i++) devices[i]=(struct pollfd){.fd=-1};
+    int fd=devices[0].fd=dup(f[1]);
+    managed=active=1;
+    assert(fd>=0 && !suspend_inputs(devices,state) && !active && revocations==2);
+    assert(devices[0].fd<0 && fcntl(fd,F_GETFD)<0 && errno==EBADF);
+    expect_key(f[1],1); expect_key(f[1],0);
+    assert(recv(f[1],cmd,sizeof cmd,MSG_DONTWAIT)==6 && !memcmp(cmd,"cancel",6));
+    managed=0;
+    rbd_grab(0);
     int stream[2];
     assert(!pipe(stream) && dup2(stream[0],0)==0);
     assert(write(stream[1],"tree\n",5)==5);

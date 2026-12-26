@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
+#include <semaphore.h>
 #include <pty.h>
 #include <signal.h>
 #include <stdio.h>
@@ -69,6 +70,7 @@ int rbd_connect(void) {
 
 int rbd_size(void) { return win.width+win.height*65536; }
 
+_Static_assert(PANEL_NODES==48,"Blood control budget");
 static RbdNode nodes[PANEL_NODES];
 static char commands[PANEL_NODES][96];
 static unsigned count;
@@ -273,11 +275,7 @@ static int wait_before(struct pollfd *fd,int64_t end) {
     }
 }
 
-static int diagnostic(const char *cmd,size_t len,char *dst,size_t cap) {
-    if (win.win_id!=APP_TERM || !cap || cap>LIMIT) return -1;
-    int i=0;
-    while (i<5 && (len!=strlen(tools[i]) || memcmp(cmd,tools[i],len))) i++;
-    if (i==5) return -1;
+static int run_pinned(unsigned i,char *dst,size_t cap) {
     const char *name=tools[i];
     int exe=5+i;
     int fd;
@@ -315,6 +313,44 @@ static int diagnostic(const char *cmd,size_t len,char *dst,size_t cap) {
     close(child);
     if (TEMP_FAILURE_RETRY(waitpid(pid,&status,WNOHANG))!=pid || !ok || !WIFEXITED(status) || WEXITSTATUS(status)) return -1;
     return n;
+}
+
+// The request parser has no launch syscalls or executable descriptors.
+// Its private launcher accepts exactly one byte, never strings or arguments.
+static int tool_port=-1;
+static int start_tools(void) {
+    int pair[2];
+    if (signal(SIGCHLD,SIG_IGN)==SIG_ERR || socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,pair)) return -1;
+    pid_t owner=getpid(),pid=fork();
+    if (pid<0) return -1;
+    if (pid) { close(pair[1]);tool_port=pair[0];return 0; }
+    if (signal(SIGCHLD,SIG_DFL)==SIG_ERR || prctl(PR_SET_PDEATHSIG,SIGKILL) || getppid()!=owner ||
+        prctl(PR_SET_NAME,"rbd-tools") || dup3(pair[1],3,O_CLOEXEC)!=3 ||
+        syscall(SYS_close_range,4u,~0u,0u) || pin_tools() || pin_execution(5,5) || restrict_panel(3)) _exit(1);
+    for (;;) {
+        unsigned char i;
+        if (TEMP_FAILURE_RETRY(recv(3,&i,1,MSG_TRUNC))!=1 || i>=5) _exit(0);
+        char data[LIMIT];
+        int n=run_pinned(i,data,sizeof data);
+        if (n<0) n=0;
+        if (TEMP_FAILURE_RETRY(send(3,data,n,MSG_DONTWAIT|MSG_NOSIGNAL))!=n) _exit(1);
+    }
+}
+
+static int diagnostic(const char *cmd,size_t len,char *dst,size_t cap) {
+    if (win.win_id!=APP_TERM || tool_port<0 || cap!=LIMIT) return -1;
+    unsigned char i=0;
+    while (i<5 && (len!=strlen(tools[i]) || memcmp(cmd,tools[i],len))) i++;
+    int64_t now=deadline_ms();
+    if (i==5 || now<0) return -1;
+    struct pollfd f={tool_port,POLLIN,0};
+    if (TEMP_FAILURE_RETRY(send(tool_port,&i,1,MSG_NOSIGNAL|MSG_DONTWAIT))==1 && wait_before(&f,now+3000)==1) {
+        ssize_t n=TEMP_FAILURE_RETRY(recv(tool_port,dst,cap,MSG_TRUNC|MSG_DONTWAIT));
+        if (!n && !(f.revents&POLLHUP)) return -1;
+        if (n>0 && (size_t)n<=cap) return n;
+    }
+    close(tool_port);tool_port=-1;
+    return -1;
 }
 
 static DIR *directory(const char *path) {
@@ -378,6 +414,7 @@ static int fetch(unsigned id,const char *cmd,unsigned char *out) {
                 struct metrics live;
                 uint64_t ram[FIELDS],loads[3],threads,uptime,utc;
             } stats={.threads=s.procs,.uptime=s.uptime,.utc=display_time()};
+            _Static_assert(sizeof stats==200,"Activity wire layout");
             measure(&stats.live,&counters,stats.ram);
             for (int i=0;i<3;i++) stats.loads[i]=(s.loads[i]*100+32768)>>16;
             memcpy(out,&stats,sizeof stats);
@@ -482,9 +519,9 @@ static int serve(struct message *m,size_t n) {
     return -1;
 }
 
-static void *audio_loop(void *unused) {
-    (void)unused;
-    if (!restrict_panel(1)) media_loop(work,tick,sound);
+static void *audio_loop(void *ready) {
+    if (restrict_panel(1) || sem_post(ready)) _exit(1);
+    media_loop(work,tick,sound);
     _exit(1);
 }
 
@@ -527,10 +564,13 @@ static int attach_service(void) {
         sound=audio_worker();
         pthread_t worker;
         work=eventfd(0,EFD_CLOEXEC);
-        if (work<0 || pthread_create(&worker,NULL,audio_loop,NULL)) _exit(1);
-        pthread_detach(worker);
+        // Finish worker setup before installing the broker filter and
+        // accepting the first command. Both threads set process limits.
+        sem_t ready;
+        if (work<0 || sem_init(&ready,0,0) || pthread_create(&worker,NULL,audio_loop,&ready) ||
+            pthread_detach(worker) || TEMP_FAILURE_RETRY(sem_wait(&ready)) || sem_destroy(&ready)) _exit(1);
     }
-    if ((win.win_id==APP_TERM && pin_tools()) || restrict_panel(1)) _exit(1);
+    if ((win.win_id==APP_TERM && start_tools()) || restrict_panel(1)) _exit(1);
     if (win.win_id==APP_TASKS || win.win_id==APP_TRACKER) return 256+win.win_id;
     for (;;) {
         struct message m={0};
@@ -605,7 +645,9 @@ static int request(int op,const void *input,size_t n,void *out,size_t cap) {
     struct message m={.op=op};
     if (n) memcpy(m.data,input,n);
     size_t size=sizeof op+n;
-    if (TEMP_FAILURE_RETRY(send(service,&m,size,MSG_NOSIGNAL|MSG_DONTWAIT))!=(ssize_t)size) return -1;
+    if (TEMP_FAILURE_RETRY(send(service,&m,size,MSG_NOSIGNAL|MSG_DONTWAIT))!=(ssize_t)size) {
+        close(service); service=-1; return -1;
+    }
     int64_t now=deadline_ms();
     ssize_t got=now<0?-1:response(&m,sizeof m,now+4000);
     int bytes=m.op>0?(op==LIST?LIMIT:m.op):0;

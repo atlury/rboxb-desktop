@@ -105,7 +105,7 @@ for i in $(seq 1 15); do
     test "$stopping" = 0 || exit 1
     if grep -q "^$old[[:space:]]*stopped[*][[:space:]]*-" /run/rust-init/status; then
         run() {
-            if test "$duration" -gt 0; then set -- timeout -k 2 "$duration" "$@"; fi
+            # The desktop stays the direct child in both short and view modes.
             exec 8<&0
             "$@" <&8 8<&- &
             child=$!
@@ -121,7 +121,7 @@ for i in $(seq 1 15); do
             return "$rc"
         }
         run setpriv --nnp /usr/bin/python3 -IS -c '
-import os, pwd, grp, stat, sys, time
+import ctypes, os, pwd, grp, signal, stat, sys, time
 uid=pwd.getpwnam("nobody").pw_uid
 groups=[grp.getgrnam(g).gr_gid for g in ("video","input","audio")]
 home=sys.argv[1]
@@ -145,14 +145,19 @@ if not stat.S_ISDIR(s.st_mode) or s.st_uid!=uid or s.st_mode&0o077:
 os.setgroups(groups)
 os.setgid(groups[0])
 os.setuid(uid)
+if ctypes.CDLL(None).prctl(1,signal.SIGKILL,0,0,0) or os.getppid()!=int(sys.argv[3]):
+    raise SystemExit("trial parent unavailable")
 os.chdir(home)
 # Optional host UTC for display only on boards without a set clock.
 stamp=os.environ.pop("RBD_USB_UTC","")
 os.environ.pop("RBD_TIME_BASE",None)
 if time.time()<1577836800 and stamp.isdecimal() and len(stamp)==10 and 1577836800<=int(stamp)<4102444800:
     os.environ["RBD_TIME_BASE"]=str(int(stamp)-int(time.clock_gettime(time.CLOCK_BOOTTIME)))
+if int(sys.argv[2]):
+    signal.signal(signal.SIGALRM,signal.SIG_DFL)
+    signal.alarm(int(sys.argv[2]))
 os.execv(app,["rbd-session","--trial"])
-' "$home" 9>&- <>private/control
+' "$home" "$duration" "$$" 9>&- <>private/control
         exit 0
     fi
     sleep 1

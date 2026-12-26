@@ -234,6 +234,7 @@ fn broadcast(mut t:Transport,grant:bool,stats:bool,desk:bool,av:bool,pair:bool) 
         let i=0u64
         while i<body.len {
             let j=if body.len-i>32768 { i+32768 } else { body.len }
+            if desk { pending_status(mut seat)? }
             data_packet(mut t,body[i..j])?;i=j
         }
         let ack=credit(HEADER+sound.audio.len()+body.len+tree)

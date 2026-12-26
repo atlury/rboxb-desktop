@@ -74,7 +74,7 @@ fn view_read(data:[u8],mut pixels:std.bytes.Bytes,desktop:bool,slots:[u8],mut bu
             cost=(r.x2-x+2).to_i64()*(r.y2-y+2).to_i64()
         } else if op==V_TEXT {
             if arg!=0 || sz<0 || sz>64 || q[3]<0 || q[3]>1 { return false }
-            cost=1024*n.to_i64()
+            for ch in bytes { cost+=glyph_work(ch,sz,q[3]==1) }
         } else if op==V_ICON {
             if arg>=24 || (sz!=16 && (sz!=44 || arg>=12)) || q[3]!=0 { return false }
             cost=sz.to_i64()*sz.to_i64()

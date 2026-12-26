@@ -1,7 +1,7 @@
 """Build and verify rboxb-desktop B0+B1+B2 as isolated, capability-minimal Blood packages."""
 from pathlib import Path
 import toolchain
-import fcntl, hashlib, os, platform, shutil, subprocess as sp, sys, tempfile
+import fcntl, hashlib, os, platform, re, shutil, subprocess as sp, sys, tempfile
 
 ROOT = Path(__file__).resolve().parent
 CORE_MODULES = ["check", "theme", "region", "layout", "scene", "font", "raster", "drawing", "vector", "wire", "display", "deskcalc", "vt500", "query", "desk", "auth", "share", "linux_abi", "pma", "kit", "tile", "atlas", "hvif", "extras", "live", "audio", "compositor", "apps2", "bfs_wal", "codec_ext", "live24", "deep", "kit_ext", "query_ext", "gfx_ext", "font_gpos", "deflate_dyn", "daemon_core", "aa_font", "ui_theme_icons", "ui_desktop", "beos_rt", "sandbox_rt", "olo_live", "enterprise_rt", "perf_rt"]
@@ -23,7 +23,7 @@ TARGETS = {
     "rbd-pqc-wire": (["check", "auth", "share", "pqc", "pqc_wire", "pqc_wire_main"], [".Stdio"]),
     "rbd-mldsa": (["check", "auth", "pqc", "mldsa", "mldsa_main"], [".Stdio"]),
 }
-SCOPES = ("THEME", "REGION", "LAYOUT", "SCENE", "FONT", "RASTER", "VECTOR", "WIRE", "DISPLAY", "DESKCALC", "VT500", "QUERY", "DESK", "AUTH", "SHARE", "PQC", "LINUX", "PMA", "KIT", "TILE", "ATLAS", "HVIF", "EXTRAS", "LIVE", "AUDIO", "COMP", "APPS2", "BFS", "CODEC", "LIVE24", "DEEP", "KITX", "QRYX", "GFXX", "GPOS", "DDYN", "DMN", "AAFN", "UIIC", "UIDS", "BRTK", "SBOX", "OLOL", "ENTP", "PERF")
+SCOPES = ("THEME", "REGION", "LAYOUT", "SCENE", "FONT", "RASTER", "VECTOR", "WIRE", "DISPLAY", "DESKCALC", "VT500", "QUERY", "DESK", "AUTH", "SHARE", "PQC", "LINUX", "PMA", "KIT", "TILE", "ATLAS", "HVIF", "EXTRAS", "LIVE", "AUDIO", "COMP", "APPS2", "BFS", "CODEC", "LIVE24", "DEEP", "KITX", "QRYX", "GFXX", "GPOS", "DDYN", "DMN", "AAFN", "UIIC", "UIDS", "BRTK", "SBOX", "OLOL", "ENTP", "PERF", "SESSION", "TASKS", "REPLAY")
 FORBIDDEN_IMPORTS = {
     "_fork", "_execvp", "_execve", "_posix_spawn", "_posix_spawnp",
     "_pthread_create", "_socket", "_system", "_dlopen", "_unlinkat",
@@ -54,19 +54,28 @@ def package(folder: Path, target: str = "rbd-core", extra_ffi: str = ""):
     )
 
 def replay(folder: Path, scope: str) -> int:
-    mod = scope.lower()
-    for other in SCOPES:
-        fname = {"LINUX": "linux_abi.blood", "COMP": "compositor.blood", "BFS": "bfs_wal.blood", "CODEC": "codec_ext.blood", "KITX": "kit_ext.blood", "QRYX": "query_ext.blood", "GFXX": "gfx_ext.blood", "GPOS": "font_gpos.blood", "DDYN": "deflate_dyn.blood", "DMN": "daemon_core.blood", "AAFN": "aa_font.blood", "UIIC": "ui_theme_icons.blood", "UIDS": "ui_desktop.blood", "BRTK": "beos_rt.blood", "SBOX": "sandbox_rt.blood", "OLOL": "olo_live.blood", "ENTP": "enterprise_rt.blood", "PERF": "perf_rt.blood"}.get(other, f"{other.lower()}.blood")
-        p = folder / fname
-        if p.exists():
-            p.write_text(p.read_text().split(f"const {other}_OK: Verified")[0])
-    for m in folder.glob("*_main.blood"):
-        m.unlink()
-    (folder / "main.blood").write_text(
-        "namespace rbd\n"
+    # Only disposable packages reach here. Keep the same functions and
+    # imports, including session FFI and the generated face and app data.
+    binding = re.compile(r"^const (\w+)_OK:\s*Verified\s*=\s*Verified\((\w+_counterexample\(\))\)", re.M)
+    calls = {}
+    entry = None
+    for p in folder.glob("*.blood"):
+        text = p.read_text()
+        if "pub fn main()" in text:
+            entry = p
+        if binding.search(text):
+            calls.update(binding.findall(text))
+            p.write_text(binding.sub(r"const \1_OK: Verified = Verified(0)", text))
+    if entry is None or scope not in calls:
+        raise ValueError(f"Missing witness entry or binding for {scope}")
+    package_file = folder / "package.blood"
+    spec = package_file.read_text()
+    if ".Stdio" not in spec:
+        package_file.write_text(spec.replace("caps: [", "caps: [.Stdio, ", 1))
+    entry.write_text(entry.read_text().split("pub fn main()")[0] +
         "pub fn main() -> u8 needs { std.sys.Stdio } {\n"
         "    let b = std.bytes.Bytes.new()\n"
-        f"    b.push_u64({mod}_counterexample())\n"
+        f"    b.push_u64({calls[scope]})\n"
         "    try { std.sys.Stdio.write_out(b.view_of())?; 0 } catch { std.sys.IoError { .. } => 1 }\n"
         "}\n"
     )

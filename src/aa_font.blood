@@ -150,6 +150,7 @@ fn fb_blend_cov(mut fb: Framebuffer, x: i32, y: i32, col: Rgba, cov: u8, clip: R
 
 // Smooth anti-aliased vertical linear gradient fill (exact rounded interpolation).
 fn aa_fill_grad_v(mut fb: Framebuffer, r: Rect, clip: Rect, top: Rgba, bot: Rgba) {
+    if rect_empty(r) { return }
     if fb.recording { view_op(mut fb,V_GRAD,r,clip,top,opaque_word(bot),b""); return }
     let fw = fb.width.to_i32()
     let fh = fb.height.to_i32()
@@ -206,6 +207,7 @@ fn cov_from_sdf_q8(d_q8: i64) -> u8 {
 // Smooth anti-aliased rounded rectangle fill (solid color).
 // Splits opaque interior into <=3 row-span fb_fill_rect calls; only 4 rad*rad corners run SDF!
 fn aa_fill_rrect(mut fb: Framebuffer, r: Rect, rad_px: i32, col: Rgba, clip: Rect) {
+    if rect_empty(r) || col.a==0 { return }
     if fb.recording { view_op(mut fb,V_ROUND,r,clip,col,rad_px.to_u32(),b""); return }
     let x1 = if r.x1 > clip.x1 { r.x1 } else { clip.x1 }
     let y1 = if r.y1 > clip.y1 { r.y1 } else { clip.y1 }
@@ -262,8 +264,8 @@ fn aa_fill_rrect(mut fb: Framebuffer, r: Rect, rad_px: i32, col: Rgba, clip: Rec
 // Smooth anti-aliased 1px rounded rectangle border stroke.
 // Skips strictly interior pixels outside the 2px border/corner bands (100% bit-identical).
 fn aa_stroke_rrect(mut fb: Framebuffer, r: Rect, rad_px: i32, col: Rgba, clip: Rect) {
+    if rect_empty(r) || col.a==0 { return }
     if fb.recording { view_op(mut fb,V_EDGE,r,clip,col,rad_px.to_u32(),b""); return }
-    if r.x2 <= r.x1 || r.y2 <= r.y1 || col.a == 0 { return }
     let x1 = if r.x1 - 1 > clip.x1 { r.x1 - 1 } else { clip.x1 }
     let y1 = if r.y1 - 1 > clip.y1 { r.y1 - 1 } else { clip.y1 }
     let x2 = if r.x2 + 1 < clip.x2 { r.x2 + 1 } else { clip.x2 }
@@ -274,47 +276,20 @@ fn aa_stroke_rrect(mut fb: Framebuffer, r: Rect, rad_px: i32, col: Rgba, clip: R
     let rad_c = if rad_px < 0 { 0 } else if rad_px > r_lim { r_lim } else { rad_px }
     let rad = rad_c.to_i64() << 8
     let rx1 = r.x1.to_i64(); let ry1 = r.y1.to_i64(); let rx2 = r.x2.to_i64(); let ry2 = r.y2.to_i64()
-    let band = rad_c + 2
-    let ty_end = r.y1 + band
-    let by_start = r.y2 - band
-    let lx_end = r.x1 + band
-    let rx_start = r.x2 - band
-    for y: i32 in y1..y2 {
-        let py = (y.to_i64() << 8) + 128
-        if y < ty_end || y >= by_start {
-            let full_row = y < r.y1 + 2 || y >= r.y2 - 2
-            if full_row {
-                for x: i32 in x1..x2 {
-                    let d = sdf_rrect_q8((x.to_i64() << 8) + 128, py, rx1, ry1, rx2, ry2, rad)
-                    let ad = if d + 128 < 0 { -(d + 128) } else { d + 128 }
-                    if ad < 256 { fb_blend_cov(mut fb, x, y, col, cov_from_sdf_q8(ad - 128), clip) }
-                }
-            } else {
-                let lx2 = if lx_end < x2 { lx_end } else { x2 }
-                for x: i32 in x1..lx2 {
-                    let d = sdf_rrect_q8((x.to_i64() << 8) + 128, py, rx1, ry1, rx2, ry2, rad)
-                    let ad = if d + 128 < 0 { -(d + 128) } else { d + 128 }
-                    if ad < 256 { fb_blend_cov(mut fb, x, y, col, cov_from_sdf_q8(ad - 128), clip) }
-                }
-                let rx_s = if rx_start > x1 { rx_start } else { x1 }
-                for x: i32 in rx_s..x2 {
-                    let d = sdf_rrect_q8((x.to_i64() << 8) + 128, py, rx1, ry1, rx2, ry2, rad)
-                    let ad = if d + 128 < 0 { -(d + 128) } else { d + 128 }
-                    if ad < 256 { fb_blend_cov(mut fb, x, y, col, cov_from_sdf_q8(ad - 128), clip) }
-                }
-            }
-        } else {
-            let el2 = if r.x1 + 2 < x2 { r.x1 + 2 } else { x2 }
-            for x: i32 in x1..el2 {
-                let d = sdf_rrect_q8((x.to_i64() << 8) + 128, py, rx1, ry1, rx2, ry2, rad)
-                let ad = if d + 128 < 0 { -(d + 128) } else { d + 128 }
-                if ad < 256 { fb_blend_cov(mut fb, x, y, col, cov_from_sdf_q8(ad - 128), clip) }
-            }
-            let er1 = if r.x2 - 2 > x1 { r.x2 - 2 } else { x1 }
-            for x: i32 in er1..x2 {
-                let d = sdf_rrect_q8((x.to_i64() << 8) + 128, py, rx1, ry1, rx2, ry2, rad)
-                let ad = if d + 128 < 0 { -(d + 128) } else { d + 128 }
-                if ad < 256 { fb_blend_cov(mut fb, x, y, col, cov_from_sdf_q8(ad - 128), clip) }
+    for y:i32 in y1..y2 {
+        let py=(y.to_i64()<<8)+128
+        let band=if y<r.y1+2 || y>=r.y2-2 { r.x2-r.x1+1 }
+            else if y<r.y1+rad_c+2 || y>=r.y2-rad_c-2 { rad_c+2 } else { 2 }
+        // Clipping can move the split point. Never blend the same pixel twice.
+        let left_end=if r.x1+band<x2 { r.x1+band } else { x2 }
+        let right=if r.x2-band>x1 { r.x2-band } else { x1 }
+        for side:u8 in 0..2 {
+            let start=if side==0 { x1 } else if right>left_end { right } else { left_end }
+            let end=if side==0 { left_end } else { x2 }
+            for x:i32 in start..end {
+                let d=sdf_rrect_q8((x.to_i64()<<8)+128,py,rx1,ry1,rx2,ry2,rad)
+                let ad=if d+128<0 { -(d+128) } else { d+128 }
+                if ad<256 { fb_blend_cov(mut fb,x,y,col,cov_from_sdf_q8(ad-128),clip) }
             }
         }
     }
@@ -343,8 +318,8 @@ fn aa_fill_circle_q8(mut fb: Framebuffer, cx_q8: i64, cy_q8: i64, rad_q8: i64, c
 
 // Smooth soft multi-ring drop shadow beneath a rounded window rect.
 fn aa_draw_shadow(mut fb: Framebuffer, r: Rect, rad: i32, spread: i32, max_a: u8, oy: i32, clip: Rect) {
+    if rect_empty(r) || spread<=0 || max_a==0 { return }
     if fb.recording { view_op(mut fb,V_SHADOW,r,clip,Rgba { r:rad.to_u8(),g:spread.to_u8(),b:oy.to_u8(),a:max_a },0,b""); return }
-    if spread <= 0 || max_a == 0 { return }
     let sr = rect_new(r.x1 - spread, r.y1 - spread + oy, r.x2 + spread, r.y2 + spread + oy)
     let x1 = if sr.x1 > clip.x1 { sr.x1 } else { clip.x1 }
     let y1 = if sr.y1 > clip.y1 { sr.y1 } else { clip.y1 }
@@ -354,11 +329,12 @@ fn aa_draw_shadow(mut fb: Framebuffer, r: Rect, rad: i32, spread: i32, max_a: u8
     let sp_q8 = (spread.to_i64() << 8)
     let rx1 = r.x1.to_i64(); let ry1 = (r.y1 + oy).to_i64()
     let rx2 = r.x2.to_i64(); let ry2 = (r.y2 + oy).to_i64()
+    let inset = if rad > 2 { rad } else { 2 }
     let in_l = if r.x1 + 2 < x2 { r.x1 + 2 } else { x2 }
     let in_r = if r.x2 - 2 > x1 { r.x2 - 2 } else { x1 }
     for y: i32 in y1..y2 {
         let py = (y.to_i64() << 8) + 128
-        if y >= r.y1 + 2 && y < r.y2 - 2 {
+        if y >= r.y1 + inset && y < r.y2 - inset && r.x2-r.x1>=4 {
             // Skip strictly interior pixels (opaque window paints right over them).
             for x: i32 in x1..in_l {
                 let d = sdf_rrect_q8((x.to_i64() << 8) + 128, py, rx1, ry1, rx2, ry2, rad_q8)
@@ -391,7 +367,7 @@ fn aa_draw_shadow(mut fb: Framebuffer, r: Rect, rad: i32, spread: i32, max_a: u8
 
 // Capsule-SDF anti-aliased line segment in Q8 px coordinates (zero floats, round caps & joins!).
 // Exact fast paths: skip 64-bit div on H/V strokes, skip 32-step isqrt outside max_d2!
-fn aa_line_q8_cov(mut buf: [u8; 480], bw: i32, bh: i32, ax: i64, ay: i64, bx: i64, by: i64, rad_q8: i64) {
+fn aa_line_q8_cov(mut buf: [u8; 3500], bw: i32, bh: i32, ax: i64, ay: i64, bx: i64, by: i64, rad_q8: i64) {
     let abx = bx - ax; let aby = by - ay
     let len2 = abx * abx + aby * aby
     let min_x = (((if ax < bx { ax } else { bx }) - rad_q8 - 256) >> 8).to_i32()
@@ -432,7 +408,7 @@ fn aa_line_q8_cov(mut buf: [u8; 480], bw: i32, bh: i32, ax: i64, ay: i64, bx: i6
             let c = cov_from_sdf_q8(d)
             if c > 0 {
                 let idx = row_i + x.to_u64()
-                if idx < 480 && c > buf[idx] { buf[idx] = c }
+                if c > buf[idx] { buf[idx] = c }
             }
         }
     }
@@ -524,6 +500,19 @@ fn label_width(s:[u8],size_px:i32,bold:bool) -> i32 {
     w
 }
 
+// Stroke coordinates lie in [0,17] × [0,24]. Allow a three-pixel
+// antialiasing margin and the whole RBV1 size domain (0 through 64).
+fn glyph_dim(sz:i32,units:i32)->i32 { (sz*units)/23+3 }
+
+fn glyph_work(ch:u8,sz:i32,bold:bool)->i64 {
+    let p=face_slot(ch,sz,bold)
+    if p!=0 { return 1024+FACE_DATA[p+3].to_i64()*FACE_DATA[p+4].to_i64() }
+    if ch>=140 { return 1024 }
+    // Each opcode byte accounts for at most one line scan (six per seven-byte quad).
+    let scans=1+AA_LEN[ch.to_u64()].to_i64()
+    1024+scans*glyph_dim(sz,17).to_i64()*glyph_dim(sz,24).to_i64()
+}
+
 // Rasterize one crisp anti-aliased proportional vector glyph directly onto Framebuffer.
 fn aa_draw_glyph(mut fb: Framebuffer, ox: i32, oy: i32, ch: u8, size_px: i32, bold: bool, col: Rgba, clip: Rect) -> i32 {
     let idx = ch.to_u64()
@@ -548,11 +537,11 @@ fn aa_draw_glyph(mut fb: Framebuffer, ox: i32, oy: i32, ch: u8, size_px: i32, bo
     let olen = AA_LEN[idx].to_u64()
     if olen == 0 { return adv }
     let ooff = AA_OFF[idx].to_u64()
-    // 20x24 local coverage scratch (fits full descenders on g,j,p,q,y,(),;,[] up to 16px cleanly!).
-    let cov: [u8; 480] = [0u8; 480]
-    let bw = 20i32
-    let bh = 24i32
-    let sz = size_px.to_i64()
+    if size_px<0 || size_px>64 { return adv }
+    let cov=[0u8;3500]
+    let bw=glyph_dim(size_px,17)
+    let bh=glyph_dim(size_px,24)
+    let sz=size_px.to_i64()
     let rad_q8 = if bold { (sz * 22 + 11) / 23 * 16 } else { (sz * 13 + 11) / 23 * 16 }
     // Clamp stroke radius so thin 11-15px UI text stays razor-sharp (never muddy or too faint).
     let r_q8 = if bold {
@@ -619,6 +608,7 @@ fn aa_draw_glyph(mut fb: Framebuffer, ox: i32, oy: i32, ch: u8, size_px: i32, bo
 }
 
 fn aa_draw_text(mut fb: Framebuffer, x: i32, y: i32, s: [u8], size_px: i32, bold: bool, col: Rgba, clip: Rect) {
+    if s.len==0 || col.a==0 { return }
     if fb.recording { view_op(mut fb,V_TEXT,Rect { x1:x,y1:y,x2:size_px,y2:if bold { 1 } else { 0 } },clip,col,0,s); return }
     let cx = x
     let prev = 0u8
@@ -631,6 +621,18 @@ fn aa_draw_text(mut fb: Framebuffer, x: i32, y: i32, s: [u8], size_px: i32, bold
 }
 
 fn aafn_counterexample() -> u64 {
+    if glyph_dim(64,17)*glyph_dim(64,24)>3500 || glyph_work(103,64,false)<=glyph_work(103,14,false) { return 7 }
+    let pos=0u64
+    while pos<AA_OPS.len {
+        let op=AA_OPS[pos]
+        let end=pos+(if op==1 { 5u64 } else if op==2 { 7u64 } else { 3u64 })
+        if op<1 || op>3 || end>AA_OPS.len { return 8 }
+        pos+=1
+        while pos<end {
+            if AA_OPS[pos]>17 || AA_OPS[pos+1]>24 { return 9 }
+            pos+=2
+        }
+    }
     // 1. All core ASCII glyphs present with valid positive advance.
     if aa_char_adv(65, 13) <= 0 || aa_char_adv(105, 13) >= aa_char_adv(77, 13) { return 1 } // 'i' narrower than 'M'
     // 2. Optical kerning tightens ('A','V').
@@ -649,5 +651,24 @@ const AAFN_OK: Verified = Verified(aafn_counterexample())
 
 test "aa_font proportional mixed-case vector glyphs kerning and sdf" {
     assert aafn_counterexample() == 0
+    let fb=fb_new(64,72,rgba_black())
+    let c=fb_bounds(fb)
+    aa_draw_text(mut fb,0,0,b"g",64,false,rgba_white(),c)
+    let desc=false
+    for j:u64 in 56*64*4..68*64*4 { if j%4==0 && fb.pixels.view_of()[j]!=0 { desc=true; break } }
+    assert desc
+    let line=fb_new(8,8,rgba_black())
+    aa_stroke_rrect(mut line,rect_new(2,1,3,7),0,Rgba {r:255,g:0,b:0,a:128},c)
+    assert line.pixels.view_of()[(3*8+2)*4]==128
+    let shadow=fb_new(48,48,rgba_white())
+    aa_draw_shadow(mut shadow,rect_new(4,4,44,44),16,8,96,0,c)
+    assert shadow.pixels.view_of()[(6*48+6)*4]<255
+    fb.recording=true
+    view_start(mut fb)
+    aa_fill_grad_v(mut fb,Rect {},c,rgba_black(),rgba_white())
+    aa_fill_rrect(mut fb,Rect {},3,rgba_black(),c)
+    aa_stroke_rrect(mut fb,Rect {},3,rgba_black(),c)
+    aa_draw_shadow(mut fb,c,3,0,128,1,c)
+    assert !fb.failed && fb.pixels.len()==8
 }
 

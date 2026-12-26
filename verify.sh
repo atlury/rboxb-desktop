@@ -12,4 +12,7 @@ trap 'exit 1' HUP INT TERM
 export HOME="$work" XDG_CACHE_HOME="$work/.cache" BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
 unset BLOOD_STD_SNAPSHOT BLOOD_DB
 export BLOOD_CACHE_DIR="$work/cache" BLOOD_STD_STORE="$compiler/std-store"
-PATH="$compiler:$PATH" python3 -B -u build.py
+export PATH="$compiler:$PATH"
+python3 -B tests/integration_packages.py "$work"
+for pkg in "$work"/gate-*; do (cd "$pkg" && blood check && blood test); done
+python3 -B -u build.py
