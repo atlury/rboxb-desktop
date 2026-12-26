@@ -11,7 +11,7 @@ does not start a listener. The existing Linux desktop still uses its OS adapters
 
 For host, view, desk or drive, substitute **fd 7** for the IP address and port to use a connected, ordered SOCK_STREAM provided by a trusted local launcher. Keep the identity on 3, the pinned peer key on 4 and any live media feeds on 5 and 6. Hand off a dedicated socket and close the launcher's copy. The program sets nonblocking mode. It rejects datagram sockets and other descriptor numbers. Both parties still complete the same pinned SSH handshake and negotiate the desktop subsystem. A wrong pin or interrupted stream ends the session. There is no unencrypted fallback.
 
-Use the --stream --fd-only build of platform/link.py to produce **rbd-stream-fd** for supervised deployments. It accepts only the socket handoff. The ordinary build also offers direct TCP through the shared service endpoint. For the fd 7 path, the [optional Blood transport workers](https://github.com/atlury/rboxb-services/blob/754d2002acbb20767ecfb820897f3946cb291e8d/NETWORK.md) implement a single-stream QUIC v1 profile, an RTP/RTCP RIST profile with private delivery credit, Linux Homa RPCs and software iWARP Send. These are experimental profiles for provisioned endpoints. The desktop has no provider discovery or automatic protocol downgrade.
+Use the --stream --fd-only build of platform/link.py to produce **rbd-stream-fd** for supervised deployments. It accepts only the socket handoff. The ordinary build also offers direct TCP through the shared service endpoint. For the fd 7 path, the [optional Blood transport workers](https://github.com/atlury/rboxb-services/blob/fd1c7e5744e5a0850207579942f5e7c685b24c4d/NETWORK.md) implement a single-stream QUIC v1 profile, an RTP/RTCP RIST profile with private delivery credit, Linux Homa RPCs and software iWARP Send. These are experimental profiles for provisioned endpoints. The desktop has no provider discovery or automatic protocol downgrade.
 
 A trusted launcher creates a private Unix stream pair. Give one end to rbd-stream on 7 and the other to the chosen worker on 3. The worker also needs its own network socket on 4. Use the linked per-worker contract for descriptor 5. QUIC requires a separate pinned ML-DSA identity for TLS. Keep the inner SSH channel and its own identity in every case. Supervise both processes, close redundant descriptors and terminate the pair on errors. The standard Pi trial starts no network worker.
 
@@ -332,6 +332,16 @@ It yields 24, 56 and 74. Paired residuals preserve each 2×2 mean. Output
 scratch space is two rows, at most 30,720 bytes, in addition to the current
 and reference images and transport buffers. No NPU runtime, external weights,
 pretrained ESPCN or FSRCNN checkpoint is involved.
+
+The scanline decoder checks dimensions, row alignment, prior-frame size
+and the minimum and maximum encoded lengths before reserving output.
+Each token must fit the remaining row. References must also fit the
+previous frame. The maximum decoded RGBA frame is 33,177,600 bytes.
+The build checks the run-length guard on 900 small combinations and
+probes maximum dimensions and integer boundaries. Runtime tests cover
+round trips, truncated input, invalid sizes and missing references.
+Valid frames can expand substantially. The cap bounds a single output
+buffer. Previous frames, inputs and drawing surfaces need separate memory.
 
 This is for private evaluation. One connection has a 1 GiB application frame
 budget and uses mutually pinned ML-DSA-65, ML-KEM-768 and the existing SSH

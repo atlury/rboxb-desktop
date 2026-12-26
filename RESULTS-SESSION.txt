@@ -1,3 +1,26 @@
+Desktop resource checks | 2026-12-26
+  Service source         fd1c7e5744e5a0850207579942f5e7c685b24c4d
+  ARM64 VM program         Bytes   SHA-256
+  rbd-session             612808   e51f0e13cf5c70f6a4d11e7247fbcb3cc66a68df4c6517882d8ece3a7aefc9f4
+  rbd-services            452712   a7f6b90eab9f61091152f21558435e5872d7d7f3212da03355879432dfc382e6
+  rbd-seat                153704   27cbb0426a023f4e0da6cc4b0994bcac3969bec0164c24037d0fba02e34f6f45
+  rbd-time                178200   10a9643f38eec4ebe230c23bb5c5b0c382705a27b02ce44057cdc3c8fdc3f6ad
+  rbd-audio               112664   f1dbe3ad349663318cda70d57ae5763a1796019fcefacd36a96cfd5aa1315c17
+  rbd-present-ipc         129048   011144261016a0c81212d4ee993ad88c4e147b13d3edda7f83beef3ba8ae04fa
+
+  Stream decoder         Both native builds passed 15 Blood tests each.
+                         Two disposable scanline boundary edits failed
+                         check and build with expected cases 7 and 8.
+  Desktop media          Multiplexing, idle audio, interactive input, frame
+                         timing and the descriptor-only handoff passed.
+  Disposable ARM64 VM    The stale test ticket stopped the update workflow.
+                         A fresh signed fixture passed update and rollback,
+                         archive and sealed-file round trips, local playback,
+                         missing key and virtual device refusals, and IPC
+                         playback. The desktop had no clock privileges.
+  Limits                 No Pi deployment or physical A/V measurement in
+                         this run. Earlier measurements follow.
+
 Separate OS services | ARM64 QEMU, Linux x86-64 and macOS ARM64 | 2026-12-26
   Applet source          b1792859e9a660383ebff212717296084564f1d2
   Service source         a9004fd9dd77b85e8e7ca7c5f9a369d781e18ef9

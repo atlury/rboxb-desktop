@@ -5,7 +5,7 @@ from arm64 import program
 from rboxb import CLI, sources
 
 SERVICES=CLI.with_name("rboxb-services")
-REVISION="754d2002acbb20767ecfb820897f3946cb291e8d"
+REVISION="fd1c7e5744e5a0850207579942f5e7c685b24c4d"
 
 def service_sources(*paths):
     return sources(*paths,repository=SERVICES,revision=REVISION)

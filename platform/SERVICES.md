@@ -1,6 +1,6 @@
 # Optional desktop services
 
-The [separate OS project](https://github.com/atlury/rboxb-services/tree/754d2002acbb20767ecfb820897f3946cb291e8d) supplies the workers. The [desktop build adapter](services.py) takes their sources from that exact Git commit in the adjacent rboxb-services checkout. Uncommitted changes in either sibling checkout do not change a pinned build.
+The [separate OS project](https://github.com/atlury/rboxb-services/tree/fd1c7e5744e5a0850207579942f5e7c685b24c4d) supplies the workers. The [desktop build adapter](services.py) takes their sources from that exact Git commit in the adjacent rboxb-services checkout. Uncommitted changes in either sibling checkout do not change a pinned build.
 
 **Updates** manages a private installation. **Preferences → Devices** and **Drive Setup → Manage** use the account's existing permissions. Each window gets a separate Blood worker on demand. The default USB trial leaves these workers off. Virtual sessions never start them. Keymap and Media work independently.
 
@@ -62,7 +62,7 @@ Local Media validates clips and applies gain. It sends 20 ms PCM blocks to a sep
 
 ## Clock sources
 
-The local NTP reading in Preferences is informational. For a display estimate, a trusted launcher can start the [signed time client](https://github.com/atlury/rboxb-services/blob/main/NETWORK.md#signed-time-reference). Connect its report channel to a dedicated local Unix stream, wait for a successful exit and pass the prequeued report to the session on fd 8 with **RBD_TIME_REPORT=8**. The launcher must protect this handoff. The session rejects inconsistent boot times, samples with a round trip over two seconds and samples older than five seconds. A malformed grant aborts startup. This is a one-time estimate. The desktop never sets the system clock or receives clock privileges.
+The local NTP reading in Preferences is informational. For a display estimate, a trusted launcher can start the [signed time client](https://github.com/atlury/rboxb-services/blob/main/NETWORK.md#signed-time-reference). Connect its report channel to a dedicated local Unix stream, wait for a successful exit and pass the prequeued report to the session on fd 8 with **RBD_TIME_REPORT=8**. The launcher must protect this handoff. The session rejects inconsistent boot times, samples with a round trip over two seconds and samples older than five seconds. A malformed grant aborts startup. This is a one-time estimate. The desktop never sets the system clock or receives clock privileges. For continuous signed samples, keep the WATCH001 report stream at the service supervisor. If enabled, SLEW0001 also belongs exclusively to that supervisor. The desktop consumes only the one-shot record.
 
 ## Installation and tests
 

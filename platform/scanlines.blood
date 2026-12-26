@@ -51,6 +51,13 @@ fn compress(src:[u8],prev:[u8],stride:u64,mut out:std.bytes.Bytes) {
         pos+=stride
     }
 }
+// Prove a bounded output layout before reserving the frame. Even an
+// unchanged scanline needs a two-byte header. A raw row is the largest.
+fn packed_layout(stride:u64,h:u64,n:u64,prior:u64)->bool {
+    stride%4==0 && dimensions(stride/4,h) && n>=2*h && n<=(stride+2)*h &&
+        (prior==0 || prior==stride*h)
+}
+fn run_fits(at:u64,n:u64,end:u64)->bool { n!=0 && at<=end && n<=end-at }
 fn expand_row(row:[u8],prev:[u8],pos:u64,stride:u64,mut out:std.bytes.Bytes) fails { std.os.Errno } {
     let i=0u64
     while i<row.len {
@@ -59,7 +66,7 @@ fn expand_row(row:[u8],prev:[u8],pos:u64,stride:u64,mut out:std.bytes.Bytes) fai
         i+=2
         let n=(word&16383).to_u64()*4
         let at=out.len()
-        if n==0 || at+n>pos+stride { fail invalid() }
+        if !run_fits(at,n,pos+stride) { fail invalid() }
         if word<REPEAT {
             if n>row.len-i { fail invalid() }
             out.push_bytes(row[i..i+n]);i+=n
@@ -69,7 +76,7 @@ fn expand_row(row:[u8],prev:[u8],pos:u64,stride:u64,mut out:std.bytes.Bytes) fai
             i+=4
             for _:u64 in 0..(n/4) { out.push_u32_le(value) }
         } else {
-            if word>=49152 || at+n>prev.len { fail invalid() }
+            if word>=49152 || !run_fits(at,n,prev.len) { fail invalid() }
             out.push_bytes(prev[at..at+n])
         }
     }
@@ -77,6 +84,7 @@ fn expand_row(row:[u8],prev:[u8],pos:u64,stride:u64,mut out:std.bytes.Bytes) fai
 }
 fn decompress(wire:[u8],prev:[u8],stride:u64,h:u64) -> std.bytes.Bytes fails { std.os.Errno } {
     let out=std.bytes.Bytes.new()
+    if !packed_layout(stride,h,wire.len,prev.len) { fail invalid() }
     out.reserve(stride*h)
     let i=0u64
     for y:u64 in 0..h {
@@ -118,6 +126,18 @@ fn stream_counterexample() -> u64 {
             }
         }
     }
+    for end:u64 in 0..9 {
+        for used:u64 in 0..10 {
+            for n:u64 in 0..10 {
+                if run_fits(used,n,end)!=(n>0 && used+n<=end) { return 7 }
+            }
+        }
+    }
+    let limit=MAX_PIXELS+2*MAX_H
+    if !packed_layout(MAX_W*4,MAX_H,limit,MAX_PIXELS) ||
+        packed_layout(MAX_W*4,MAX_H,limit+1,0) || packed_layout(4,1,1,0) ||
+        packed_layout(4,1,2,3) || packed_layout(5,1,2,0) ||
+        packed_layout(4,std.u64.MAX,2,0) || run_fits(1,std.u64.MAX,std.u64.MAX) { return 8 }
     let p=Pace {}
     for i:u64 in 0..14 {
         feedback(mut p,if i<2 { 50000001u64 } else { 21999999u64 })
