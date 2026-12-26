@@ -11,6 +11,49 @@ static int owned(int fd,int dir) {
         (dir?S_ISDIR(s.st_mode):S_ISREG(s.st_mode) && s.st_nlink==1 && (s.st_mode&0111));
 }
 
+static int sibling_dir(void) {
+    char path[4096];
+    ssize_t n=readlink("/proc/self/exe",path,sizeof path);
+    if (n<=0 || n>=(ssize_t)sizeof path) return -1;
+    path[n]=0;
+    char *slash=strrchr(path,'/');
+    if (!slash) return -1;
+    *slash=0;
+    int d=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
+    if (owned(d,1)) return d;
+    if (d>=0) close(d);
+    return -1;
+}
+
+// This is called only by the local Media broker before it creates threads.
+static int audio_worker(void) {
+    int d=sibling_dir(),p[2];
+    if (d<0 || !geteuid()) { if (d>=0) close(d); return -1; }
+    int app=openat(d,"rbd-audio",O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+    close(d);
+    if (!owned(app,0) || socketpair(AF_UNIX,SOCK_CLOEXEC|SOCK_SEQPACKET,0,p)) {
+        if (app>=0) close(app);
+        return -1;
+    }
+    pid_t owner=getpid(),pid=fork();
+    if (!pid) {
+        if (prctl(PR_SET_PDEATHSIG,SIGKILL) || getppid()!=owner ||
+            dup2(p[1],3)!=3 || dup2(app,5)!=5 || fcntl(5,F_SETFD,0) ||
+            syscall(SYS_close_range,6u,~0u,0u) || restrict_panel(2)) _exit(126);
+        close(4);
+        fexecve(5,(char *[]){"rbd-audio","local",NULL},
+                (char *[]){"LC_ALL=C","HOME=/nonexistent",NULL});
+        _exit(126);
+    }
+    close(app);close(p[1]);
+    struct timeval timeout={1,0};
+    if (pid<0 || setsockopt(p[0],SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof timeout) ||
+        setsockopt(p[0],SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof timeout)) {
+        close(p[0]);return -1;
+    }
+    return p[0];
+}
+
 static void start_actions(void) {
     const char *role=win.win_id==APP_PREFS?"devices":win.win_id==APP_DRIVE?"drives":
                      win.win_id==APP_UPDATES?"updates":win.win_id==APP_EXPANDER?"archives":NULL;
@@ -19,15 +62,8 @@ static void start_actions(void) {
     int mode=O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK;
     int workdir=open(role,mode|O_DIRECTORY),d=-1,app=-1,tools_fd=-1,tool[4]={-1,-1,-1,-1},p[2];
     struct stat st;
-    char path[4096];
-    ssize_t n=readlink("/proc/self/exe",path,sizeof path);
-    if (workdir<0 || fstat(workdir,&st) || st.st_uid!=geteuid() || (st.st_mode&07777)!=0700 ||
-        n<=0 || n>=(ssize_t)sizeof path) goto out;
-    path[n]=0;
-    char *slash=strrchr(path,'/');
-    if (!slash) goto out;
-    *slash=0;
-    d=open(path,mode|O_DIRECTORY);
+    if (workdir<0 || fstat(workdir,&st) || st.st_uid!=geteuid() || (st.st_mode&07777)!=0700) goto out;
+    d=sibling_dir();
     if (!owned(d,1) || !owned(app=openat(d,"rbd-services",mode),0)) goto out;
     const char *names[4]={"tar","zip","unzip","rb-seal"};
     const char *files=getenv("RBD_FILE_KEYS");

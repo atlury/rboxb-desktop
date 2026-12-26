@@ -17,7 +17,7 @@ def builder(*args):
 def check_elf(report, session, audio=False):
     needed=set(re.findall(r"\(NEEDED\).*?\[([^]]+)\]",report))
     allowed={"libc.so.6","libm.so.6","ld-linux-aarch64.so.1","libgcc_s.so.1"}
-    if session or audio: allowed.add("libasound.so.2")
+    if audio: allowed.add("libasound.so.2")
     if session: allowed.add("libdrm.so.2")
     if (not re.search(r"Machine:\s+AArch64",report) or not re.search(r"Type:\s+DYN",report)
         or not re.search(r"GNU_STACK\s+.*\sRW\s+0x",report) or "GNU_RELRO" not in report

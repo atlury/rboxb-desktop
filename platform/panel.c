@@ -39,7 +39,7 @@ int __wrap_fstat(int fd,struct stat *st) { return syscall(SYS_fstat,fd,st); }
 
 static RbdClientWin win;
 #include <sys/eventfd.h>
-static int tick=-1,work=-1;
+static int tick=-1,work=-1,sound=-1;
 static unsigned preference,paused;
 
 static int attach_service(void);
@@ -440,10 +440,10 @@ static int fetch(unsigned id,const char *cmd,unsigned char *out) {
         if (strcmp(cmd,"refresh")) return -1;
         out[0]=saved_setting(id); return 1;
     }
-    if (id==APP_DIFF || id==APP_HEX || id==APP_EXPANDER) {
+    if (id==APP_DIFF || id==APP_HEX) {
         int d=notes_dir();
         if (d<0) return -1;
-        int n=private_read(d,id==APP_EXPANDER?"Inbox.tar":id==APP_DIFF && !strcmp(cmd,"other")?"Notes.txt":"Note.txt",out,LIMIT);
+        int n=private_read(d,id==APP_DIFF && !strcmp(cmd,"other")?"Notes.txt":"Note.txt",out,LIMIT);
         close(d); return n;
     }
     return -1;
@@ -454,46 +454,20 @@ static int fetch(unsigned id,const char *cmd,unsigned char *out) {
 static int service=-1;
 enum { FRAME_CHUNK=960*10 };
 _Static_assert(RGB_BYTES%FRAME_CHUNK==0,"complete frame packets");
-enum { LIST=1, RUN, LOAD, SAVE, FETCH, RECOVER, EXPAND, IMAGE };
+enum { LIST=1, RUN, LOAD, SAVE, FETCH, RECOVER, IMAGE=8 };
 struct message { int op; unsigned char data[LIMIT]; };
-
-// Re-read the single text member under the publication lock. Never accept
-// renderer output that differs from the file the user authorized.
-static int octal(const unsigned char *p,int n) {
-    int v=0,digits=0;
-    while (n && *p==' ') { p++; n--; }
-    while (n && *p>='0' && *p<='7') {
-        if (v>65535) return -1;
-        v=v*8+*p++-'0'; n--; digits++;
-    }
-    while (n--) { if (*p && *p!=' ') return -1; p++; }
-    return digits?v:-1;
-}
-static int member(int d,const unsigned char *text,size_t len) {
-    unsigned char h[LIMIT];
-    int n=private_read(d,"Inbox.tar",h,sizeof h);
-    if (n<1536 || n%512 || len>(size_t)n-1536 || !h[0] || h[0]=='.' ||
-        memcmp(h+257,"ustar\00000",8) || h[345] || (h[156] && h[156]!='0') ||
-        octal(h+124,12)!=(int)len || memcmp(h+512,text,len)) return 0;
-    for (int i=0;i<100 && h[i];i++)
-        if (h[i]<32 || h[i]>126 || h[i]=='/' || h[i]=='\\') return 0;
-    int sum=0;
-    for (int i=0;i<512;i++) sum+=i>=148 && i<156?32:h[i];
-    for (int i=512+len;i<n;i++) if (h[i]) return 0;
-    return sum==octal(h+148,8);
-}
 
 static int serve(struct message *m,size_t n) {
     char cmd[97]={0};
     if (n>LIMIT) return -1;
     const char *name=win.win_id==APP_EDIT?"Note.txt":win.win_id==APP_NOTES?"Notes.txt":win.win_id==APP_PEOPLE?"People.txt":NULL;
-    if ((m->op==RECOVER && name) || (m->op==EXPAND && win.win_id==APP_EXPANDER)) {
+    if (m->op==RECOVER && name) {
         if (!plain_text(m->data,n)) return -1;
         int d=locked_notes();
         if (d<0) return -1;
-        const char *target=m->op==EXPAND?"Expanded.txt":win.win_id==APP_NOTES?"Recovered-Notes.txt":
+        const char *target=win.win_id==APP_NOTES?"Recovered-Notes.txt":
                            win.win_id==APP_PEOPLE?"Recovered-People.txt":"Recovered.txt";
-        int rc=m->op==EXPAND && !member(d,m->data,n)?-1:publish(d,target,m->data,n,1);
+        int rc=publish(d,target,m->data,n,1);
         close(d);
         return rc;
     }
@@ -510,13 +484,13 @@ static int serve(struct message *m,size_t n) {
 
 static void *audio_loop(void *unused) {
     (void)unused;
-    if (!restrict_panel(2)) media_loop(work,tick);
+    if (!restrict_panel(1)) media_loop(work,tick,sound);
     _exit(1);
 }
 
 static int attach_service(void) {
     if ((appearance&2) && win.win_id==APP_MEDIA) return 0;
-    if (win.win_id==APP_CALC || win.win_id==APP_FONTBOOK || win.win_id==APP_SCREENSHOT || (win.win_id>=APP_AGENTS && win.win_id<=APP_LOGS)) return 0;
+    if (win.win_id==APP_EXPANDER || win.win_id==APP_CALC || win.win_id==APP_FONTBOOK || win.win_id==APP_SCREENSHOT || (win.win_id>=APP_AGENTS && win.win_id<=APP_LOGS)) return 0;
     if (win.win_id==APP_MEDIA && (tick=eventfd(0,EFD_CLOEXEC|EFD_NONBLOCK))<0) return -1;
     int s[2];
     if (socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,s)) return -1;
@@ -549,6 +523,8 @@ static int attach_service(void) {
         if (n<=0) snprintf(identity+len,sizeof identity-len,"%s",n<0?" unavailable":" none");
     }
     if (win.win_id==APP_MEDIA) {
+        if (signal(SIGCHLD,SIG_IGN)==SIG_ERR) _exit(1);
+        sound=audio_worker();
         pthread_t worker;
         work=eventfd(0,EFD_CLOEXEC);
         if (work<0 || pthread_create(&worker,NULL,audio_loop,NULL)) _exit(1);
@@ -612,7 +588,7 @@ int rbd_observe(int reply,uint8_t *data,size_t cap) {
 }
 
 static int request(int op,const void *input,size_t n,void *out,size_t cap) {
-    if (service<0 || n>LIMIT || cap!=LIMIT || (!out && op!=EXPAND)) return -1;
+    if (service<0 || n>LIMIT || cap!=LIMIT || !out) return -1;
     struct message m={.op=op};
     if (n) memcpy(m.data,input,n);
     size_t size=sizeof op+n;
@@ -640,10 +616,6 @@ int rbd_tool(const char *cmd,size_t n,void *out,size_t cap) {
 }
 int rbd_note(int save,void *buf,size_t cap,size_t n) {
     return request(save==2?RECOVER:save?SAVE:LOAD,buf,save?n:0,buf,cap);
-}
-
-int rbd_extract(const void *bytes,size_t n) {
-    return request(EXPAND,bytes,n,NULL,LIMIT);
 }
 
 int rbd_frame(void *bytes,size_t n) {

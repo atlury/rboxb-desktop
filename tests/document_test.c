@@ -53,8 +53,8 @@ int main(void) {
         m.op=RUN;
         memcpy(m.data,"uname",5);
         if (id!=APP_TERM) assert(serve(&m,5)==-1);
-        m.op=EXPAND;
-        if (id!=APP_EXPANDER) assert(serve(&m,1)==-1);
+        m.op=7; // Former raw extraction request is always refused.
+        assert(serve(&m,1)==-1);
     }
     unsigned char data[LIMIT+1]={0};
     int d=notes_dir();
@@ -64,7 +64,7 @@ int main(void) {
     pid_t check=fork();
     assert(check>=0);
     if (!check) {
-        win.win_id=APP_EXPANDER;
+        win.win_id=APP_DIFF;
         assert(!restrict_panel(1));
         int dir=notes_dir();
         assert(dir>=0 && !close(dir));
@@ -161,7 +161,7 @@ int main(void) {
     assert(!flock(d,LOCK_EX) && serve(&m,1)<0 && !flock(d,LOCK_UN));
     assert(!serve(&m,1) && serve(&m,1)<0 && !unlinkat(d,"Recovered-Notes.txt",0));
     win.win_id=APP_EXPANDER;
-    m.op=EXPAND;
+    m.op=7; // Former raw extraction request is always refused.
     assert(serve(&m,1)<0 && serve(&m,LIMIT+1)<0);
     assert(!publish(d,"Clip.wav","x",1,1));
     static unsigned char frame[RGB_BYTES];

@@ -1,6 +1,6 @@
 # Optional desktop services
 
-The [separate OS project](https://github.com/atlury/rboxb-services/tree/a9004fd9dd77b85e8e7ca7c5f9a369d781e18ef9) supplies the workers. The [desktop build adapter](services.py) takes their sources from that exact Git commit in the adjacent rboxb-services checkout. Uncommitted changes in either sibling checkout do not change a pinned build.
+The [separate OS project](https://github.com/atlury/rboxb-services/tree/754d2002acbb20767ecfb820897f3946cb291e8d) supplies the workers. The [desktop build adapter](services.py) takes their sources from that exact Git commit in the adjacent rboxb-services checkout. Uncommitted changes in either sibling checkout do not change a pinned build.
 
 **Updates** manages a private installation. **Preferences → Devices** and **Drive Setup → Manage** use the account's existing permissions. Each window gets a separate Blood worker on demand. The default USB trial leaves these workers off. Virtual sessions never start them. Keymap and Media work independently.
 
@@ -8,7 +8,7 @@ The [separate OS project](https://github.com/atlury/rboxb-services/tree/a9004fd9
 
 ![The Updates window showing a private test package changing from version 1-r0 to 2-r0](gallery/update-review.png)
 
-1. **Check** asks [zpk](https://github.com/atlury/rboxb/blob/b1792859e9a660383ebff212717296084564f1d2/zpk/TRANSACTIONS.md#repository-approvals) to check the accepted release, authenticate the local index and packages, resolve dependencies and build the proposed tree in memory. The installed files stay as they are. A dash means the package is absent on that side. Bytes are archive sizes, even for already downloaded packages. **Current** means the proposed tree matches the installation.
+1. **Check** asks [zpk](https://github.com/atlury/rboxb/blob/23f935f10cf439826809743e246924d57d1db6d2/zpk/TRANSACTIONS.md#repository-approvals) to check the accepted release, authenticate the local index and packages, resolve dependencies and build the proposed tree in memory. The installed files stay as they are. A dash means the package is absent on that side. Bytes are archive sizes, even for already downloaded packages. **Current** means the proposed tree matches the installation.
 2. Read the installed and proposed versions. Use **Down** to read longer reports. **Update** opens a confirmation. **Cancel** returns to the report. **Confirm** sends the full 64-digit plan ID back to the same worker. Only a prefix is displayed.
 3. The worker accepts only its most recent matching plan. Under publication locks, zpk compares the operation, target path, installed tree and proposed tree. An upgrade also binds the signed index and signing key. On a mismatch, inspect the changes and check again. A plan ID conveys no privileges. It carries no expiry of its own.
 4. **Audit** compares managed files and permissions against package records. M marks modified content, A changed attributes, P changed permissions and X a missing entry. **Review rollback** looks for a unique predecessor of this exact tree. **Rollback** followed by **Confirm** restores that entire tree, including local files and configuration. File-only changes can have an empty package list.
@@ -37,7 +37,7 @@ Print and scan files live in `devices`, images in `drives`. Both directories mus
 
 ## Expander
 
-**Extract** keeps the restricted single-document path. **Archives** opens the optional worker in a different private directory named **archives**. The operator supplies the inputs. A confirmation precedes each write. Move prior outputs before repeating a request.
+Expander delegates every operation to the optional worker in a private directory named **archives**. The desktop no longer parses tar data. The panel reports an unavailable service if the grant or worker is missing. The operator supplies the inputs. A confirmation precedes each write. Move prior outputs before repeating a request.
 
 | Operation | Input | New output |
 |---|---|---|
@@ -45,14 +45,24 @@ Print and scan files live in `devices`, images in `drives`. Both directories mus
 | Open tar or Open ZIP | Inbox.tar or Inbox.zip | FromTar or FromZip directory |
 | Seal file | Message, File.key and Peer.pub | Outbox.rbs |
 | Open file | Inbox.rbs, File.key and Peer.pub | Received |
+| Seal tar | Outbox.tar, File.key and Peer.pub | Outbox.rbs |
+| Unseal tar | Inbox.rbs, File.key and Peer.pub | Inbox.tar |
 
-The first four controls require the three installed rboxb archive applets. The last two also require **RBD_FILE_KEYS=1** and [rb-seal](https://github.com/atlury/rboxb/blob/main/linux/SEAL.md). The file controls are experimental. Only enable them for disposable data. Use a dedicated 0600 file identity and a separately verified peer public key. Never put keys inside Source. Both asymmetric algorithms are mandatory. The encrypted file carries a signature over the header, ciphertext and authentication tag. The renderer never handles a key or plaintext file. An authorized controller of this window can request these two operations. Leave this grant off where that authority would be inappropriate.
+Seal tar and Unseal tar use the chunked format. All inputs remain in place, including plaintext. Unsealing and extracting are two separate confirmations. Both formats use the same inbox and outbox names. Select the operation that matches the file format.
+
+The first four controls require the three installed rboxb archive applets. The four file controls also require **RBD_FILE_KEYS=1** and [rb-seal](https://github.com/atlury/rboxb/blob/main/linux/SEAL.md). The file controls are experimental. Only enable them for disposable data. Use a dedicated 0600 file identity and a separately verified peer public key. Never put keys inside Source. Both asymmetric algorithms are mandatory. The signature covers the header and protected contents. Each chunk has an authentication tag. The renderer never handles a key or plaintext file. An authorized controller of this window can request these operations. Leave this grant off where that authority would be inappropriate.
 
 ## Physical seats and audio
 
 **rbd-seat physical 3</trusted/path/rbd-session** is an opt-in alternative to the USB trial. Start in a private working directory as a local user with appropriate device permissions and controlled input. The launcher verifies a root-owned session executable, sets no-new-privileges, and passes the card and accessible event devices in fixed descriptor slots. The session checks device identities, uses only those inputs and marks the descriptors close-on-exec. This path has no hotplug or seat switching. Virtual sessions and normal USB startup are unchanged. The launcher does not remove the account's own access rights.
 
-The [dedicated audio output](STREAM.md#separate-audio-output) is an option for the remote presenter. The local Media app retains its existing isolated playback broker.
+For input hotplug and revocation use [managed mode](https://github.com/atlury/rboxb-services#physical-seats). The launcher supplies a private sequenced-packet controller on fd 4. Input starts suspended. Wait for suspension acknowledgement before activating another session. Loss of the controller stops device delivery. The launcher retains responsibility for stdin, the display and account permissions.
+
+Local Media validates clips and applies gain. It sends 20 ms PCM blocks to a separate root-owned **rbd-audio local** executable running as the user. Played sample counts determine the visible frame. Only the worker opens ALSA. The [remote presenter](STREAM.md#separate-audio-output) can also use this service.
+
+## Clock sources
+
+The local NTP reading in Preferences is informational. For a display estimate, a trusted launcher can start the [signed time client](https://github.com/atlury/rboxb-services/blob/main/NETWORK.md#signed-time-reference). Connect its report channel to a dedicated local Unix stream, wait for a successful exit and pass the prequeued report to the session on fd 8 with **RBD_TIME_REPORT=8**. The launcher must protect this handoff. The session rejects inconsistent boot times, samples with a round trip over two seconds and samples older than five seconds. A malformed grant aborts startup. This is a one-time estimate. The desktop never sets the system clock or receives clock privileges.
 
 ## Installation and tests
 
@@ -63,7 +73,7 @@ python3 -B platform/services.py bin/arm64 --pi
 python3 -B platform/diagnostics.py bin/arm64/rboxb zpk ntpdig tar zip unzip rb-seal
 ```
 
-Install rbd-services next to rbd-session and zpk under its sibling rboxb directory. Use root-owned, non-writable-by-others installation directories and executables. The session itself must run as an ordinary user. The trusted local launcher sets `RBD_SERVICES=1` and supplies only the private working directories needed. Keep their parent private. Each worker gets a private socket and one fixed role. Only Updates receives the pinned zpk descriptor. Preferences may receive ntpdig, and Expander receives only its selected tools. Device commands use absolute system paths and fixed argument formats. No shell, path selection or credential prompts are provided.
+Install rbd-services and rbd-audio next to rbd-session and zpk under its sibling rboxb directory. Use root-owned, non-writable-by-others installation directories and executables. The session itself must run as an ordinary user. The trusted local launcher sets `RBD_SERVICES=1` and supplies only the private working directories needed. Keep their parent private. Each worker gets a private socket and one fixed role. Only Updates receives the pinned zpk descriptor. Preferences may receive ntpdig, and Expander receives only its selected tools. Device commands use absolute system paths and fixed argument formats. No shell, path selection or credential prompts are provided.
 
 The renderer keeps its existing syscall filter. The new worker runs with no new privileges, a 512 MiB address-space limit and 64 descriptors. It needs broader system access than the renderer. It depends on the installed providers and their OS permissions. An on-screen confirmation guards against mistakes, and cannot establish human consent against a compromised renderer or an authorized input client. Use trusted local sessions only.
 

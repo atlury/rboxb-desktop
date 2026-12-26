@@ -128,6 +128,19 @@ if __name__=='__main__':
         b=bytes(1920)
         raw=pack(pic)
         pair=media(0,a)+media(480,b)
+        if stream.name=="rbd-stream-fd":
+            handed_off(raw)
+            handed_off(raw,wrong_pin=True)
+            handed_off(raw,kind=socket.SOCK_DGRAM)
+            with socket.socket() as s:
+                s.bind(("127.0.0.1",0))
+                s.listen(1)
+                p=sp.run(["sh","-ec",'exec "$1" view 127.0.0.1 "$2" exact 3<view.seed 4<host.pub',"sh",
+                          stream,str(s.getsockname()[1])],capture_output=True,timeout=4)
+                import select
+                assert p.returncode==1 and not select.select([s],[],[],0)[0]
+            print("Descriptor-only stream delivered authenticated frames and refused direct TCP, wrong peers and datagrams")
+            sys.exit(0)
         for pcm,rc in [(a+b,0),(a+b[:-1],1),(a+b+b'x',1)]:
             Path('pcm').write_bytes(pcm)
             run=sp.run(['sh','-ec','exec "$1" mux 100 5<pcm','sh',stream],input=raw*2,capture_output=True,timeout=5)

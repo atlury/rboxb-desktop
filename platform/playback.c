@@ -1,7 +1,7 @@
 // The device owns time. A late renderer reads the newest index, never a queue of stale frames.
 #define _GNU_SOURCE
 #include "session.h"
-#include <alsa/asoundlib.h>
+#include <sys/socket.h>
 #include <fcntl.h>
 #include <stdatomic.h>
 #include <unistd.h>
@@ -13,8 +13,6 @@ static int audio=-1,video=-1,tick;
 static unsigned total;
 static atomic_int level=10;
 static unsigned route;
-static const char *const sinks[]={"hdmi:CARD=vc4hdmi,DEV=0","hw:CARD=Headphones,DEV=0","default"};
-
 int media_adjust(const char *cmd,unsigned char *out) {
     int v=atomic_load(&level);
     if (!strcmp(cmd,"louder")) { if (v<10) v++; }
@@ -34,67 +32,42 @@ static void notify_frame(int value) {
     if (TEMP_FAILURE_RETRY(write(tick,&one,sizeof one))<0 && errno!=EAGAIN) atomic_store(&position,-1);
 }
 
-static void play(void) {
-    snd_pcm_t *pcm=NULL;
-    const char *sink=sinks[route];
-    int result=-1;
-    if (snd_pcm_open(&pcm,sink,SND_PCM_STREAM_PLAYBACK,SND_PCM_NONBLOCK)<0) goto end;
-    if (snd_pcm_set_params(pcm,SND_PCM_FORMAT_S16_LE,SND_PCM_ACCESS_RW_INTERLEAVED,
-                           2,RATE,0,40000)<0) goto end;
-    snd_pcm_uframes_t capacity,period;
-    if (snd_pcm_get_params(pcm,&capacity,&period)<0 || !period || capacity<period) goto end;
-    long submitted=0,shown=0,base=0;
-    int retries=0,underruns=0;
-    while (submitted<(long)total+RATE) {
-        int16_t buf[960][2]={0};
-        if (!atomic_load(&running)) goto end;
-        long rc=snd_pcm_wait(pcm,250);
-        if (rc!=1) goto recover;
-        if (submitted<total) {
-            size_t n=total-submitted<960?total-submitted:960;
-            if (TEMP_FAILURE_RETRY(pread(audio,buf,n*4,44+submitted*4))!=(ssize_t)n*4) goto end;
-        }
-        int gain=atomic_load(&level);
-        if (gain<10) for (int i=0;i<960;i++) for (int j=0;j<2;j++) buf[i][j]=(int)buf[i][j]*gain/10;
-        rc=snd_pcm_writei(pcm,buf,960);
-        if (rc<=0) goto recover;
-        submitted+=rc;
-        if (snd_pcm_state(pcm)==SND_PCM_STATE_PREPARED) {
-            if ((unsigned long)(submitted-base)<capacity-period+1 && submitted<total) continue;
-            rc=snd_pcm_start(pcm);
-            if (rc<0) goto recover;
-        }
-        snd_pcm_sframes_t queued;
-        rc=snd_pcm_delay(pcm,&queued);
-        if (rc<0) goto recover;
-        if (queued<0 || queued>submitted-base) goto end;
-        retries=0;
-        long heard=submitted-queued;
-        if (heard>=total) { result=FINISHED+(total-1)/STEP; break; }
-        if (heard/STEP>shown) {
-            shown=heard/STEP;
-            notify_frame(shown);
-        }
-        continue;
-recover:
-        if ((rc==-EINTR || rc==-EAGAIN) && ++retries<=8) continue;
-        if (rc!=-EPIPE || ++underruns>3 || snd_pcm_prepare(pcm)<0) goto end;
-        base=submitted; // No queued samples survived the underrun.
-
-    }
-end:
-    if (pcm) { snd_pcm_drop(pcm); snd_pcm_close(pcm); }
-    notify_frame(result);
-    atomic_store(&running,0);
+// Private worker socket, one outstanding record. Clock replies count heard frames.
+static int exchange(int fd,const void *p,size_t n) {
+    uint32_t ack;
+    if (TEMP_FAILURE_RETRY(send(fd,p,n,MSG_NOSIGNAL))!=(ssize_t)n ||
+        TEMP_FAILURE_RETRY(recv(fd,&ack,sizeof ack,MSG_TRUNC))!=sizeof ack || ack>total+RATE) return -1;
+    return (int)ack;
 }
 
-// Only this thread talks to ALSA. It sleeps until a complete pair is ready.
-void media_loop(int work,int event) {
+static int play(int channel) {
+    unsigned char sink=4+route;
+    if (exchange(channel,&sink,1)) return -1;
+    unsigned shown=0;
+    for (unsigned sent=0;sent<total+RATE;sent+=960) {
+        int16_t buf[960][2]={0};
+        if (sent<total && TEMP_FAILURE_RETRY(pread(audio,buf,sizeof buf,44+sent*4))!=sizeof buf) return -1;
+        int gain=atomic_load(&level);
+        if (gain<10) for (int i=0;i<960;i++) for (int j=0;j<2;j++) buf[i][j]=(int)buf[i][j]*gain/10;
+        if (exchange(channel,buf,sizeof buf)) return -1;
+        if (sent<960) continue;
+        if (sent==960 && exchange(channel,"\1",1)) return -1;
+        int heard=exchange(channel,"\2",1);
+        if (heard<0 || (unsigned)heard>sent+960) return -1;
+        if ((unsigned)heard>=total)
+            return exchange(channel,"\3",1)?-1:FINISHED+(int)((total-1)/STEP);
+        if ((unsigned)heard/STEP>shown) notify_frame(shown=(unsigned)heard/STEP);
+    }
+    return -1;
+}
+
+void media_loop(int work,int event,int channel) {
     tick=event;
     uint64_t one;
     while (TEMP_FAILURE_RETRY(read(work,&one,sizeof one))==sizeof one) {
         if (!atomic_load(&running)) break;
-        play();
+        notify_frame(play(channel));
+        atomic_store(&running,0);
     }
 }
 

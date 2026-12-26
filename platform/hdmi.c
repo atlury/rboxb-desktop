@@ -372,11 +372,32 @@ int rbd_capture(const unsigned char *rgb,size_t n) {
 }
 
 
+// A trusted launcher can prequeue a verified rbd-time report. It affects
+// the display estimate only. Never use this value for authorization.
+static int clock_report(void) {
+    const char *grant=getenv("RBD_TIME_REPORT");
+    if (!grant) return 0;
+    uint64_t report[3];
+    struct sockaddr_storage peer;
+    socklen_t len=sizeof peer;
+    struct timespec t;
+    if (strcmp(grant,"8") || getpeername(8,(struct sockaddr *)&peer,&len) || peer.ss_family!=AF_UNIX ||
+        recv(8,report,sizeof report,MSG_WAITALL|MSG_DONTWAIT)!=sizeof report ||
+        close(8) || clock_gettime(CLOCK_BOOTTIME,&t)) return -1;
+    uint64_t utc=be64toh(report[0]),start=be64toh(report[1]),end=be64toh(report[2]);
+    uint64_t now=t.tv_sec*1000000000ULL+t.tv_nsec;
+    if (utc<1577836800000000000ULL || utc>=4102444800000000000ULL || start>end ||
+        end-start>2000000000ULL || end>now || now-end>5000000000ULL || utc<=end) return -1;
+    char base[32];
+    snprintf(base,sizeof base,"%llu",(utc-(start+(end-start)/2)+500000000ULL)/1000000000ULL);
+    return unsetenv("RBD_TIME_REPORT") || setenv("RBD_TIME_BASE",base,1);
+}
+
 int rbd_start(int action) {
     if (prctl(PR_SET_DUMPABLE,0) || prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)) return -1;
     setvbuf(stdout,NULL,_IONBF,0);
     int inherited=action==9;
-    if (inherited && seat_inherit()) return -1;
+    if (clock_report() || (inherited && seat_inherit())) return -1;
     virtual_view=action==6;
     if (virtual_view) action=2;
     direct=action==5;

@@ -369,38 +369,6 @@ fn keygen() needs { KeyOS,Stream,std.os.Libc } fails { std.os.Errno } {
     let _=std.os.Libc.fsync(3)?
     stream_write(1,pair.pk,stream_time()?+FRAME_LIMIT)?
 }
-// A transport provider may hand off an ordered stream. It never receives
-// identity files, session keys or decrypted desktop data from this process.
-fn endpoint(address:[u8],service:[u8],host:bool) -> i32 needs { Stream,std.os.Libc } fails { std.os.Errno } {
-    if equal(address,b"fd") {
-        if !equal(service,b"7") { fail invalid() }
-        let kind=if std.os.target() is .MacOs { 4104i32 } else { 3i32 } // SO_TYPE
-        let value=std.os.SockValue { bytes:[0u8;128] }
-        let len=std.os.SockLen { len:4 }
-        let _=std.os.Libc.getsockopt(7,std.os.SOL_SOCKET,kind,mut value,mut len)?
-        if len.len!=4 || std.os.SockValue.load_u32_le(value,0).to_i32()!=std.os.SOCK_STREAM { fail invalid() }
-        return 7
-    }
-    let ip=try { std.sys.Ipv4Addr.parse_bytes(address)?.bits() } catch { _=>fail invalid() }
-    let port=0u32
-    let digits=service
-    if ip==0 || digits.len==0 || digits.len>5 { fail invalid() }
-    for c in digits {
-        if c<48 || c>57 { fail invalid() }
-        port=port*10+c.to_u32()-48
-    }
-    if port==0 || port>65535 { fail invalid() }
-    let fd=if host { listen_one(ip,port.to_u16())? }
-        else { std.os.tcp_connect(ip,port.to_u16(),.Some(std.os.Timespec { sec:10,nsec:0 }))? }
-    std.os.into_raw(move fd)
-}
-fn listen_one(ip:u32,port:u16) -> std.os.Fd needs { Stream,std.os.Libc } fails { std.os.Errno } {
-    let listener=std.os.tcp_listen(ip,port,1)?
-    defer std.os.close_quiet(move listener)
-    std.os.set_nonblocking(listener)?
-    ready(listener.borrow().raw_fd(),std.os.POLLIN,stream_time()?+60000000000)?
-    std.os.accept_nonblocking(listener)?
-}
 // Use nonblocking writes for a dedicated pipe, so a stalled local
 // consumer cannot bypass the same absolute deadline as the remote peer.
 fn bounded_pipe(fd:i32) -> bool needs { std.os.Libc } fails { std.os.Errno } {
@@ -452,6 +420,7 @@ fn native(args:Vec<std.bytes.Bytes>) needs { Stream,KeyOS,Limits,std.os.Libc } f
     let changed=bounded_pipe(1)?
     defer restore_pipe(1,changed)
     if equal(mode,b"--help") {
+        if !DIRECT_TCP { stream_write(1,b"Descriptor-only build. Replace IP PORT with fd 7 in every command below.\n",stream_time()?+FRAME_LIMIT)? }
         stream_write(1,b"rbd-stream identity 3>NEW-SEED >NEW-PUBLIC\nrbd-stream mux FPS 5<PCM <FRAMES >MEDIA\nUse fd 7 instead of IP PORT for a connected stream.\nrbd-stream host|desk IP PORT private|share [--stats] [--av (host only)] 3<SEED 4<PEER\nrbd-stream view|drive IP PORT exact|draw|auto|edge [--av (view only)] 3<SEED 4<PEER\nrbd-stream desk IP PORT private|share [--stats] --live 5<PIPE or --mix 5<PIPE 6<PIPE\nrbd-stream drive IP PORT exact|draw --live\nrbd-stream local|half|upscale [--av] <FRAMES >FRAMES\n",stream_time()?+FRAME_LIMIT)?
         return
     }

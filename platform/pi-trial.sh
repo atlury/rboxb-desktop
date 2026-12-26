@@ -17,8 +17,13 @@ running() { grep -q "^$old[[:space:]]*running[[:space:]]" /run/rust-init/status;
 running
 # Toybox lacks --strict. Reject malformed, extra and missing records first.
 python3 -IS -c '
-import re
+import os, re, stat
 names=set("rbd-session trial rboxb/uname rboxb/date rboxb/id rboxb/uptime rboxb/whoami".split())
+if os.path.lexists("rbd-audio"):
+    a=os.lstat("rbd-audio")
+    if not stat.S_ISREG(a.st_mode) or a.st_uid or a.st_nlink!=1 or stat.S_IMODE(a.st_mode)!=0o755:
+        raise SystemExit("invalid audio worker")
+    names.add("rbd-audio")
 for line in open("SHA256SUMS",encoding="ascii"):
     m=re.fullmatch(r"[a-f0-9]{64}  (\S+)\n?",line)
     if not m or m[1] not in names: raise SystemExit("invalid trial manifest")

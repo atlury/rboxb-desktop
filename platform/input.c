@@ -8,6 +8,8 @@
 #include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <sys/un.h>
 #include <string.h>
 #include <sys/inotify.h>
 #include <sys/prctl.h>
@@ -172,10 +174,29 @@ static int translate(struct device *d,struct input_event e) {
     return 0;
 }
 
-// Snapshot the granted slots before opening any session descriptors. A missing
-// input is allowed. Never reopen a device by path on a delegated seat.
-static int inherited;
+// Physical seats consume the exact inherited snapshot. Only an explicitly
+// managed seat can open eventN relative to the launcher's pinned directory.
+enum { CONTROL=4, INPUT_DIR=9, SWITCH=DEVICES+2 };
+static int inherited,managed,active,input_dir=-1;
 static unsigned granted;
+
+static int directory_ok(void) {
+    struct stat st;
+    return !fstat(INPUT_DIR,&st) && S_ISDIR(st.st_mode) && !st.st_uid &&
+           !(st.st_mode&022) && st.st_nlink;
+}
+
+static int controller_ok(void) {
+    struct sockaddr_un addr;
+    int type;
+    socklen_t n=sizeof addr, len=sizeof type;
+    if (getpeername(CONTROL,(struct sockaddr *)&addr,&n) || addr.sun_family!=AF_UNIX ||
+        n!=offsetof(struct sockaddr_un,sun_path)) return 0;
+    n=sizeof addr;
+    return !getsockname(CONTROL,(struct sockaddr *)&addr,&n) && n==offsetof(struct sockaddr_un,sun_path) &&
+           !getsockopt(CONTROL,SOL_SOCKET,SO_TYPE,&type,&len) && type==SOCK_SEQPACKET;
+}
+
 int seat_inherit(void) {
     unsigned mask=0;
     for (int i=-1;i<DEVICES;i++) {
@@ -191,12 +212,24 @@ int seat_inherit(void) {
             (i>=0 && !(flags&O_NONBLOCK)) || fcntl(fd,F_SETFD,FD_CLOEXEC)) return -1;
         if (i>=0) mask|=1u<<i;
     }
+    const char *mode=getenv("RBD_MANAGED_SEAT");
+    if (mode) {
+        if (strcmp(mode,"1") || mask || !controller_ok() || !directory_ok() ||
+            fcntl(CONTROL,F_SETFD,FD_CLOEXEC) || fcntl(INPUT_DIR,F_SETFD,FD_CLOEXEC)) return -1;
+        managed=1; input_dir=INPUT_DIR;
+    }
     granted=mask;
     inherited=1;
     return 0;
 }
 
+static int keys(int fd) {
+    unsigned long types=0;
+    return ioctl(fd,EVIOCGBIT(0,sizeof types),&types)>=0 && (types&(1UL<<EV_KEY));
+}
+
 static void devices(struct pollfd *f) {
+    if (managed) return;
     for (int i=0;i<DEVICES;i++) if (f[i].fd<0) {
         char path[40];
         int fd;
@@ -209,13 +242,96 @@ static void devices(struct pollfd *f) {
             fd=open(path,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
         }
         if (fd<0) continue;
-        unsigned long types=0;
-        if (ioctl(fd,EVIOCGBIT(0,sizeof types),&types)<0 || !(types&(1UL<<EV_KEY))) {
+        if (!keys(fd)) {
             close(fd);
             continue;
         }
         f[i]=(struct pollfd){fd,POLLIN,0};
     }
+}
+
+static int drop_input(struct pollfd *f,struct device *d) {
+    int failed=0;
+    if (f->fd>=0) {
+        if (managed && ioctl(f->fd,EVIOCREVOKE,0UL)<0 && errno!=ENODEV) failed=1;
+        if (close(f->fd)) failed=1;
+    }
+    *f=(struct pollfd){.fd=-1};
+    *d=(struct device){0};
+    return failed;
+}
+
+static int suspend_inputs(struct pollfd *f,struct device *d) {
+    int failed=0;
+    active=0;
+    for (int i=0;i<DEVICES;i++) failed|=drop_input(f+i,d+i);
+    return emit("cancel") || failed;
+}
+
+static int same_node(const struct stat *a,const struct stat *b) {
+    return S_ISCHR(b->st_mode) && a->st_dev==b->st_dev && a->st_ino==b->st_ino && a->st_rdev==b->st_rdev;
+}
+
+// Reconcile hotplug, replacement and access loss on each directory change.
+// Check both sides of openat so the session accepts only the intended device.
+static int refresh(struct pollfd *f,struct device *d) {
+    if (!directory_ok()) return -1;
+    for (int i=0;i<DEVICES;i++) {
+        char name[16];
+        snprintf(name,sizeof name,"event%d",i);
+        struct stat node,opened;
+        int present=!fstatat(input_dir,name,&node,AT_SYMLINK_NOFOLLOW) &&
+            S_ISCHR(node.st_mode) && node.st_rdev==makedev(13,64+i) &&
+            !faccessat(input_dir,name,R_OK,AT_SYMLINK_NOFOLLOW);
+        if (f[i].fd>=0) {
+            if (present && !fstat(f[i].fd,&opened) && same_node(&node,&opened)) continue;
+            if (drop_input(f+i,d+i) || emit("cancel")) return -1;
+        }
+        if (!present) continue;
+        int fd=openat(input_dir,name,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW|O_NOCTTY);
+        if (fd<0) continue;
+        if (fstat(fd,&opened) || !same_node(&node,&opened) || !keys(fd)) { close(fd); continue; }
+        f[i]=(struct pollfd){fd,POLLIN,0};
+    }
+    return 0;
+}
+
+// Echo the operation and its eight-byte nonce only after the transition.
+// A release closes the directory permanently, even if sending the reply fails.
+static int switch_inputs(struct pollfd *f,struct device *d) {
+    uint8_t packet[9];
+    if (recv(CONTROL,packet,sizeof packet,MSG_TRUNC|MSG_DONTWAIT)!=sizeof packet) return -1;
+    int op=packet[0];
+    if (op=='A') {
+        if (refresh(f,d)) return -1;
+        active=1;
+    } else if (op=='S' || op=='R') {
+        if (suspend_inputs(f,d)) return -1;
+    } else return -1;
+    if (op=='R') {
+        input_dir=-1;
+        if (close(INPUT_DIR)) return -1;
+    }
+    if (send(CONTROL,packet,sizeof packet,MSG_DONTWAIT|MSG_NOSIGNAL)!=sizeof packet) return -1;
+    return op=='R';
+}
+
+// Watch the pinned directory, never a later replacement of /dev/input.
+// Losing notification coverage invalidates the grant.
+static int change_batch(int fd) {
+    char buf[4096];
+    ssize_t n=TEMP_FAILURE_RETRY(read(fd,buf,sizeof buf));
+    if (n<=0) return -1;
+    for (size_t i=0;i<(size_t)n;) {
+        struct inotify_event e;
+        if ((size_t)n-i<sizeof e) return -1;
+        memcpy(&e,buf+i,sizeof e);
+        i+=sizeof e;
+        if (e.len>(size_t)n-i ||
+            (e.mask&(IN_IGNORED|IN_UNMOUNT|IN_Q_OVERFLOW|IN_MOVE_SELF|IN_DELETE_SELF))) return -1;
+        i+=e.len;
+    }
+    return 0;
 }
 
 void rbd_seat(int fd,int enable,int w,int h) {
@@ -226,19 +342,41 @@ void *rbd_read_input(void *unused) {
     (void)unused;
     prctl(PR_SET_NAME,"rbd-input");
     struct device state[DEVICES]={0};
-    struct pollfd f[DEVICES+2]={{0,POLLIN,0},{-1,POLLIN,0}};
-    for (int i=2;i<DEVICES+2;i++) f[i].fd=-1;
+    struct pollfd f[SWITCH+1]={{0,POLLIN,0},{-1,POLLIN,0}};
+    for (int i=2;i<=SWITCH;i++) f[i].fd=-1;
     if (seat.keyboard) {
-        if (!inherited) f[1].fd=inotify_init1(IN_NONBLOCK|IN_CLOEXEC);
-        if (f[1].fd>=0 && inotify_add_watch(f[1].fd,"/dev/input",IN_CREATE|IN_ATTRIB|IN_MOVED_TO)<0) {
-            close(f[1].fd); f[1].fd=-1;
+        if (managed) f[SWITCH]=(struct pollfd){CONTROL,POLLIN,0};
+        if (!inherited || managed) {
+            const char *path=managed?"/proc/self/fd/9":"/dev/input";
+            uint32_t mask=IN_CREATE|IN_ATTRIB|IN_MOVED_TO|IN_ONLYDIR;
+            if (managed) mask|=IN_DELETE|IN_MOVED_FROM|IN_DELETE_SELF|IN_MOVE_SELF;
+            f[1].fd=inotify_init1(IN_NONBLOCK|IN_CLOEXEC);
+            if (f[1].fd<0 || inotify_add_watch(f[1].fd,path,mask)<0) {
+                if (managed) goto stop;
+                if (f[1].fd>=0) close(f[1].fd);
+                f[1].fd=-1;
+            }
         }
         devices(f+2);
     }
     char line[LINE+1],chunk[512];
     unsigned used=0;
     for (;;) {
-        if (poll(f,DEVICES+2,-1)<0) { if (errno==EINTR) continue; break; }
+        if (poll(f,SWITCH+1,-1)<0) { if (errno==EINTR) continue; break; }
+        // Handle revocations before reading from any previously polled device.
+        if (f[SWITCH].revents) {
+            int result=f[SWITCH].revents==POLLIN?switch_inputs(f+2,state):-1;
+            if (result<0) break;
+            if (result>0) {
+                close(CONTROL); f[SWITCH].fd=-1;
+                close(f[1].fd); f[1].fd=-1;
+            }
+            continue;
+        }
+        if (managed && f[1].revents) {
+            if (f[1].revents!=POLLIN || change_batch(f[1].fd) || (active && refresh(f+2,state))) break;
+            continue;
+        }
         if (f[0].revents) {
             ssize_t n=TEMP_FAILURE_RETRY(read(0,chunk,sizeof chunk));
             if (!n || (n<0 && errno!=EAGAIN)) break;
@@ -256,8 +394,7 @@ void *rbd_read_input(void *unused) {
             ssize_t n=read(f[i+2].fd,e,sizeof e);
             if (n<0 && (errno==EAGAIN || errno==EINTR)) continue;
             if (n<=0 || n%sizeof *e) {
-                close(f[i+2].fd); f[i+2].fd=-1; state[i]=(struct device){0};
-                if (emit("cancel")) goto stop;
+                if (drop_input(f+i+2,state+i) || emit("cancel")) goto stop;
                 devices(f+2);
                 continue;
             }
@@ -272,7 +409,11 @@ void *rbd_read_input(void *unused) {
         }
     }
 stop:
-    for (int i=1;i<DEVICES+2;i++) if (f[i].fd>=0) close(f[i].fd);
+    if (managed && f[SWITCH].fd>=0) {
+        (void)suspend_inputs(f+2,state);
+        if (input_dir>=0) close(input_dir);
+    }
+    for (int i=1;i<=SWITCH;i++) if (f[i].fd>=0) close(f[i].fd);
     close(seat.fd);
     return NULL;
 }

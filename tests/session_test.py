@@ -12,18 +12,19 @@ def filters(rows):
     return next((int(row.split()[1]) for row in rows if row.startswith("Seccomp_filters:")),None)
 inherited=filters(Path("/proc/self/status").read_text().splitlines())
 
-def service(pid):
+def service(pid, absent=False):
     for f in Path("/proc").glob("[0-9]*/status"):
         try:
             rows=f.read_text().splitlines()
         except (FileNotFoundError,ProcessLookupError,PermissionError):
             continue
         if f"PPid:\t{pid}" in rows and "Name:\trbd-service" in rows:
+            assert not absent, ("unexpected broker",pid)
             assert "NoNewPrivs:\t1" in rows and "Seccomp:\t2" in rows
             if inherited is not None: assert filters(rows)>inherited
             service_fds.append(os.pidfd_open(int(f.parent.name)))
             return
-    raise AssertionError(("No filtered service",pid))
+    assert absent, ("No filtered service",pid)
 
 def read():
     return lines.get(timeout=6)
@@ -96,6 +97,7 @@ with TemporaryDirectory() as tmp:
         assert {int(expect("frame ").split()[1]) for _ in range(4)} == {1,2,3,4}
         for pid in children.values():
             status = Path(f"/proc/{pid}/status").read_text().splitlines()
+            assert not absent, ("unexpected broker",pid)
             assert "NoNewPrivs:\t1" in status and "Seccomp:\t2" in status
             if inherited is not None: assert filters(status)>inherited
             assert f"PPid:\t{proc.pid}" in status
@@ -454,34 +456,12 @@ with TemporaryDirectory() as tmp:
             send("close")
             expect(f"closed {i}")
             print(name,"OK")
-        import tarfile
-        import io
-        content=b"payload"
-        with tarfile.open(fileobj=(buf:=io.BytesIO()),mode="w",format=tarfile.USTAR_FORMAT) as tar:
-            item=tarfile.TarInfo("document")
-            item.size=len(content)
-            tar.addfile(item,io.BytesIO(content))
-        archive=notes/"Inbox.tar"
-        archive.write_bytes(buf.getvalue()[:2048])
-        archive.chmod(0o600)
         send("open Expander")
         expander=int(expect("launch 18 pid ").split()[-1])
         expect("frame 18 2")
-        service(expander)
-        send("expand")
-        expect("frame 18 3")
-        assert (notes/"Expanded.txt").read_bytes()==content
-        send("expand")
-        expect("frame 18 4")
-        assert "Content (attention)" in tree(18,"20.4")
-        for epoch,(name,kind) in enumerate((("../outside",tarfile.REGTYPE),("link",tarfile.SYMTYPE)),5):
-            item=tarfile.TarInfo(name)
-            item.type=kind
-            archive.write_bytes(item.tobuf(format=tarfile.USTAR_FORMAT)+bytes(1024))
-            send("refresh")
-            expect(f"frame 18 {epoch}")
-            assert "Content (attention)" in tree(18,f"20.{epoch}")
-        assert (notes/"Expanded.txt").read_bytes()==content
+        # No document broker or per-renderer extraction fallback without services.
+        service(expander,absent=True)
+        assert not (notes/"Expanded.txt").exists()
         send("open Screenshot")
         expect("frame 20 2")
         send("capture")
@@ -588,7 +568,7 @@ with TemporaryDirectory() as tmp:
             assert "Content" in a
             if i==25: assert "Resume" in a
             print(name,"OK")
-        assert len(service_fds)==20,len(service_fds)
+        assert len(service_fds)==19,len(service_fds)
         for path in notes.iterdir():
             assert path.stat().st_mode & 0o777==0o600,path
         send("return")

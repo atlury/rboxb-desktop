@@ -1,8 +1,8 @@
 namespace rbd
 
-// Remaining 13 apps from rustbox-desktop/applets/desk/src/apps.rs (pure integer, zero bloat):
+// Desktop application models:
 // Viewer, Screenshot, Doctor, MailNotes, NetBattery, People, DiffGit (LCS),
-// HexView, FontBook (ellipsis), Clock (UTC H:M:S), Tasks, Archives (USTAR .tar + newc .cpio),
+// HexView, FontBook (ellipsis), Clock (UTC H:M:S), Tasks,
 // and Keymap (Linux evdev -> ASCII/shift).
 
 // 1. ViewerApp — integer zoom/pan clamped to image bounds.
@@ -122,79 +122,7 @@ fn task_pending_count(t: TasksState) -> u64 {
     p
 }
 
-// 12. ArchivesApp — inline POSIX USTAR .tar & SVR4 newc .cpio header parser!
-@derive(Copy)
-struct ArchiveEntry { valid: bool = false, size: u64 = 0, name_len: u64 = 0, kind: u8 = 0 } // 1=tar, 2=cpio
-
-fn parse_octal_u64_checked(bs: [u8], mut ok: bool) -> u64 {
-    ok = false
-    let v = 0u64
-    let started = false
-    for i: u64 in 0..bs.len {
-        let ch = bs[i]
-        if ch == 0 { break }
-        if ch == 32 { if started { break } else { continue } }
-        if ch < 48 || ch > 55 { return 0 }
-        started = true
-        if v > 18446744073709551615u64 / 8 { return 0 }
-        v = v * 8 + (ch - 48).to_u64()
-    }
-    ok = started
-    v
-}
-
-fn parse_octal_u64(bs: [u8]) -> u64 {
-    let ok = false
-    parse_octal_u64_checked(bs, mut ok)
-}
-
-fn parse_hex_u64_checked(bs: [u8], mut ok: bool) -> u64 {
-    ok = bs.len > 0 && bs.len <= 16
-    if !ok { return 0 }
-    let v = 0u64
-    for i: u64 in 0..bs.len {
-        let ch = bs[i]
-        let d = if ch >= 48 && ch <= 57 { ch - 48 }
-            else if ch >= 97 && ch <= 102 { ch - 87 }
-            else if ch >= 65 && ch <= 70 { ch - 55 }
-            else { ok = false; return 0 }
-        v = (v << 4) | d.to_u64()
-    }
-    v
-}
-
-fn parse_hex_u64_a(bs: [u8]) -> u64 {
-    let ok = false
-    parse_hex_u64_checked(bs, mut ok)
-}
-
-fn parse_ustar_header(hdr: [u8]) -> ArchiveEntry {
-    if hdr.len < 512 { return ArchiveEntry {} }
-    if hdr[257] != 117 || hdr[258] != 115 || hdr[259] != 116 || hdr[260] != 97 || hdr[261] != 114 {
-        return ArchiveEntry {} // "ustar"
-    }
-    let nlen = 0u64
-    while nlen < 100 && hdr[nlen] != 0 { nlen += 1 }
-    let ok = false
-    let sz = parse_octal_u64_checked(hdr[124..136], mut ok)
-    if !ok { return ArchiveEntry {} }
-    ArchiveEntry { valid: true, size: sz, name_len: nlen, kind: 1 }
-}
-
-fn parse_cpio_newc_header(hdr: [u8]) -> ArchiveEntry {
-    if hdr.len < 110 { return ArchiveEntry {} }
-    // "070701" or "070702" (CRC-newc)
-    if hdr[0] != 48 || hdr[1] != 55 || hdr[2] != 48 || hdr[3] != 55 || hdr[4] != 48 || (hdr[5] != 49 && hdr[5] != 50) {
-        return ArchiveEntry {}
-    }
-    let ok1 = false
-    let ok2 = false
-    let sz = parse_hex_u64_checked(hdr[54..62], mut ok1)
-    let nlen = parse_hex_u64_checked(hdr[94..102], mut ok2)
-    if !ok1 || !ok2 { return ArchiveEntry {} }
-    ArchiveEntry { valid: true, size: sz, name_len: nlen, kind: 2 }
-}
-
+// Expander delegates all archive processing to the separate applets.
 // 13. KeymapApp — Linux evdev keycode -> ASCII with shift modifier.
 fn evdev_to_ascii(code: u16, shift: bool) -> u8 {
     if code == 57 { return 32 } // SPACE
@@ -231,26 +159,12 @@ fn apps2_counterexample() -> u64 {
     let tk = TasksState {}
     let _ = task_add(mut tk, 1); let _ = task_add(mut tk, 2); task_done(mut tk, 0)
     if task_pending_count(tk) != 1 { return 11 }
-    // Valid POSIX USTAR header ("hi.txt", size = 012 octal = 10).
-    let tar: [u8; 512] = [0u8; 512]
-    tar[0] = 104; tar[1] = 105; tar[2] = 46; tar[3] = 116; tar[4] = 120; tar[5] = 116
-    tar[124] = 48; tar[125] = 49; tar[126] = 50 // "012" = 10
-    tar[257] = 117; tar[258] = 115; tar[259] = 116; tar[260] = 97; tar[261] = 114
-    let te = parse_ustar_header(tar)
-    if !te.valid || te.kind != 1 || te.size != 10 || te.name_len != 6 { return 12 }
-    // Valid SVR4 newc cpio header ("070701", filesize=0x10, namesize=0x05).
-    let cpio: [u8; 110] = [48u8; 110]
-    cpio[1] = 55; cpio[3] = 55; cpio[5] = 49
-    cpio[60] = 49; cpio[61] = 48 // "00000010" = 16
-    cpio[101] = 53               // "00000005" = 5
-    let ce = parse_cpio_newc_header(cpio)
-    if !ce.valid || ce.kind != 2 || ce.size != 16 || ce.name_len != 5 { return 13 }
     if evdev_to_ascii(30, false) != 97 || evdev_to_ascii(30, true) != 65 { return 14 }
     0
 }
 
 const APPS2_OK: Verified = Verified(apps2_counterexample())
 
-test "remaining 13 desktop apps ustar cpio lcs clock keymap" {
+test "desktop models including lcs clock and keymap" {
     assert apps2_counterexample() == 0
 }

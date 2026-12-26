@@ -26,34 +26,10 @@ fn redacted(frame: [u8],w: i32,h: i32,m: WmManager) -> std.bytes.Bytes {
     pic
 }
 
-// Single regular POSIX ustar member. Output name and mode are assigned by
-// the document service. No archive-supplied paths, metadata or links reach it.
-fn unpack_size(data: [u8]) -> i32 {
-    if data.len<1536 || data.len>4096 || data.len%512!=0 { return -1 }
-    let e=parse_ustar_header(data)
-    if !e.valid || e.name_len==0 || e.size>data.len-1536 || (data[156]!=0 && data[156]!=48) ||
-        data[262]!=0 || data[263]!=48 || data[264]!=48 || data[345]!=0 { return -1 }
-    for i: u64 in 0..e.name_len {
-        if data[i]<32 || data[i]>126 || data[i]==47 || data[i]==92 || data[0]==46 { return -1 }
-    }
-    let sum=0u64
-    for i: u64 in 0..512 { sum+=if i>=148 && i<156 { 32u64 } else { data[i].to_u64() } }
-    let ok=false
-    let expected=parse_octal_u64_checked(data[148..156],mut ok)
-    if !ok || expected!=sum { return -1 }
-    for i:u64 in 512..512+e.size { if data[i]!=10 && (data[i]<32 || data[i]>126) { return -1 } }
-    for i: u64 in 512+e.size..data.len { if data[i]!=0 { return -1 } }
-    e.size.to_i32()
-}
-
 fn accessory_start(mut app: PanelState) needs { PanelIO } {
     app.status=0
     app.scroll=0
     if app.id==PANEL_MEDIA { let _=PanelIO.fetch(b"audio",mut app.data) }
-    if app.id==PANEL_EXPANDER {
-        utility_refresh(mut app,b"refresh")
-        if app.status==0 && unpack_size(app.data[..app.count])<0 { app.status=-1 }
-    }
     if app.id==PANEL_AGENTS {
         app.agent=server_new()
         for i: u64 in 1..4 { let _=screen_start(mut app.agent,i,0) }
@@ -63,12 +39,7 @@ fn accessory_start(mut app: PanelState) needs { PanelIO } {
 fn accessory_action(mut app: PanelState,line: [u8]) -> bool needs { PanelIO } {
     if app.id==PANEL_MEDIA && app.status==1 && std.bytes.eq(line,b"refresh") { return true }
     if std.bytes.eq(line,b"refresh") { accessory_start(mut app); return true }
-    if app.id==PANEL_EXPANDER && std.bytes.eq(line,b"expand") {
-        let n=unpack_size(app.data[..app.count])
-        if n<0 { app.status=-1; return true }
-        let rc=PanelIO.extract(app.data[512..512+n.to_u64()])
-        app.status=if rc==0 { 1 } else { rc }
-    } else if app.id==PANEL_VIEWER {
+    if app.id==PANEL_VIEWER {
         if std.bytes.eq(line,b"zoom") { app.scroll=(app.scroll+1)%3; app.pan_x=0; app.pan_y=0 }
         else if app.scroll==0 { return false }
         else if std.bytes.eq(line,b"key left") && app.pan_x>0 { app.pan_x-=20 }
@@ -123,14 +94,10 @@ fn blit_preview(mut fb: Framebuffer,src: [u8],app: PanelState,c: Rect) {
 
 fn paint_accessory(mut fb: Framebuffer,mut app: PanelState,t: UiTheme,c: Rect,mut image: std.bytes.Bytes) needs { PanelIO } {
     let x=14i32
-    let action: [u8]=if app.id==PANEL_EXPANDER { b"Extract"[..] } else if app.id==PANEL_VIEWER { b"Zoom"[..] }
+    let action: [u8]=if app.id==PANEL_VIEWER { b"Zoom"[..] }
         else if app.id==PANEL_MEDIA && !fb.recording { b"Play"[..] } else if app.id==PANEL_AGENTS { b"Switch"[..] } else { b"x"[..0] }
     panel_menu(mut fb,mut x,b"Reset",b"refresh",t,c)
     panel_menu(mut fb,mut x,b"Close",b"close",t,c)
-    if app.id==PANEL_EXPANDER {
-        panel_menu(mut fb,mut x,action,b"expand",t,c)
-        panel_menu(mut fb,mut x,b"Archives",b"manage",t,c)
-    }
     if app.id==PANEL_VIEWER { panel_menu(mut fb,mut x,action,b"zoom",t,c) }
     if app.id==PANEL_MEDIA && !fb.recording {
         panel_menu(mut fb,mut x,action,b"play",t,c)
@@ -142,13 +109,9 @@ fn paint_accessory(mut fb: Framebuffer,mut app: PanelState,t: UiTheme,c: Rect,mu
         monitor_right(mut fb,c.x2-14,7,"$volume%",false,t,c)
     }
     if app.id==PANEL_AGENTS { panel_menu(mut fb,mut x,action,b"next",t,c) }
-    if app.id==PANEL_EXPANDER || app.id==PANEL_SCREENSHOT {
+    if app.id==PANEL_SCREENSHOT {
         let msg: [u8]=if app.status==-2 { b"File published. Directory sync failed."[..] }
-            else if app.id==PANEL_EXPANDER {
-                if app.status==1 { b"Saved Expanded.txt"[..] }
-                else if app.status<0 { b"Check Inbox.tar and destination availability"[..] }
-                else { b"Inbox.tar    One verified regular file"[..] }
-            } else if app.status==1 { b"Saved Capture.ppm. Open Viewer to inspect."[..] }
+            else if app.status==1 { b"Saved Capture.ppm. Open Viewer to inspect."[..] }
             else if app.status<0 { b"Save failed. Existing captures are kept."[..] }
             else if fb.recording { b"Screen capture unavailable in virtual sessions"[..] }
             else { b"Press Enter to save a redacted desktop preview"[..] }

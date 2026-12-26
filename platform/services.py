@@ -5,7 +5,7 @@ from arm64 import program
 from rboxb import CLI, sources
 
 SERVICES=CLI.with_name("rboxb-services")
-REVISION="a9004fd9dd77b85e8e7ca7c5f9a369d781e18ef9"
+REVISION="754d2002acbb20767ecfb820897f3946cb291e8d"
 
 def service_sources(*paths):
     return sources(*paths,repository=SERVICES,revision=REVISION)
@@ -18,7 +18,7 @@ if __name__=="__main__":
     with service_sources("build.py","src") as root:
         builder=runpy.run_path(str(root/"build.py"))
         if sys.argv[2]=="--pi":
-            for name in ("rbd-services","rbd-seat","rbd-audio"):
-                program(name,out,lambda p,n:builder["package"](p,n,True),help_only=True)
+            for name in ("rbd-services","rbd-seat","rbd-audio","rbd-time"):
+                program(name,out,lambda p,n:builder["package"](p,n,True,cli=CLI),help_only=True)
         else:
-            for name in ("rbd-services","rbd-seat"):builder["linux"](out,name)
+            for name in ("rbd-services","rbd-seat","rbd-time"):builder["linux"](out,name,cli=CLI)

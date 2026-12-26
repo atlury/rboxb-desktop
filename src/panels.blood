@@ -13,7 +13,6 @@ extern service PanelIO {
     fn display(value:[u8],x:i32,y:i32,r:i32,b:i32) -> i32 = "rbd_display"
     fn post(dirty: i32,plan:[u8]) -> i32 = "rbd_post"
     fn frame(mut rgb: [u8]) -> i32 = "rbd_frame"
-    fn extract(data: [u8]) -> i32 = "rbd_extract"
     fn fetch(cmd: [u8], mut data: [u8]) -> i32 = "rbd_fetch"
     fn files(cmd: [u8], filter: [u8], page: u32, mut data: [u8]) -> i32 = "rbd_files"
     fn note(save: i32, mut data: [u8], used: u64) -> i32 = "rbd_note"
@@ -249,6 +248,7 @@ fn run_panel() -> u8 needs { PanelIO, std.sys.Fs, std.os.Libc } {
         if n<0 || n>4096 { app.locked=true } else { app.input.gap_start=n.to_u64(); app.count=n.to_u64(); app.data=app.input.buf }
     }
     if id==PANEL_UPDATES { settings_open(mut app,PACKAGES) }
+    else if id==PANEL_EXPANDER { settings_open(mut app,ARCHIVES) }
     else if id>=PANEL_TODO { extra_start(mut app) }
     else if id>=PANEL_EXPANDER { accessory_start(mut app) }
     else if id>PANEL_CALC && !is_document(app.id) { utility_refresh(mut app,b"refresh") }
@@ -290,7 +290,7 @@ fn panel_surface(mut app:PanelState,mut t:UiTheme,mut image:std.bytes.Bytes) -> 
         bind_action(b"",b"",Rect {})
         if fb.recording { view_start(mut fb) }
         fb_fill_rect(mut fb,c,c,t.panel)
-        let settings=id==PANEL_UPDATES || ((id==PANEL_PREFS || id==PANEL_DRIVE || id==PANEL_EXPANDER) && app.page!=0)
+        let settings=id==PANEL_UPDATES || id==PANEL_EXPANDER || ((id==PANEL_PREFS || id==PANEL_DRIVE) && app.page!=0)
         if settings { paint_settings(mut fb,mut app,t,c) }
         else if id>=PANEL_TODO { paint_extra(mut fb,app,t,c) }
         else if id==PANEL_TRACKER { paint_tracker(mut fb,app,t,c) }
@@ -322,8 +322,8 @@ fn panel_surface(mut app:PanelState,mut t:UiTheme,mut image:std.bytes.Bytes) -> 
                 if settings_action(mut app,line) { break }
                 continue
             }
-            if (id==PANEL_PREFS || id==PANEL_DRIVE || id==PANEL_EXPANDER) && std.bytes.eq(line,b"manage") {
-                settings_open(mut app,if id==PANEL_PREFS { NETWORK } else if id==PANEL_DRIVE { VOLUMES } else { ARCHIVES })
+            if (id==PANEL_PREFS || id==PANEL_DRIVE) && std.bytes.eq(line,b"manage") {
+                settings_open(mut app,if id==PANEL_PREFS { NETWORK } else { VOLUMES })
                 break
             }
             if id>=PANEL_TODO {

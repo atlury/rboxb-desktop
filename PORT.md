@@ -43,7 +43,7 @@ The session hosts Deskbar and the switch palette. Each of the other 22 families 
 
 ### Connecting rboxb
 
-The [applet suite](https://github.com/atlury/rboxb/tree/b1792859e9a660383ebff212717296084564f1d2) owns the reusable Blood sources. The native session and SSH adapters take the files named in its [component list](https://github.com/atlury/rboxb/tree/b1792859e9a660383ebff212717296084564f1d2/linux/components.py) at [one pinned revision](platform/rboxb.py). The desktop owns framing of window data, selection, drawing and interaction. Each service retains its existing permissions. No shared daemon or general command runner is needed.
+The [applet suite](https://github.com/atlury/rboxb/tree/23f935f10cf439826809743e246924d57d1db6d2) owns the reusable Blood sources. The native session and SSH adapters take the files named in its [component list](https://github.com/atlury/rboxb/tree/23f935f10cf439826809743e246924d57d1db6d2/linux/components.py) at [one pinned revision](platform/rboxb.py). The desktop owns framing of window data, selection, drawing and interaction. Each service retains its existing permissions. No shared daemon or general command runner is needed.
 
 * Tracker and the Tasks reader use the same directory cursor as ls. Tracker accepts only the six displayed locations, filters before sorting, then pages the result. Tasks reads process status using the ps parser. It shows up to 127 rows and never requests arguments or environments.
 * Drive Setup and Disk Usage use df's checked block counts. The platform adapter collects the mount records. The renderer distinguishes used, reserved and available space.
@@ -67,7 +67,7 @@ For future commands, validate bounded results and versions before updating a vie
 
 | Rust engine | Blood path | Pi session use |
 |---|---|---|
-| audio | [audio](src/audio.blood) | [PCM playback worker](platform/playback.c) and separate timing checks |
+| audio | [audio](src/audio.blood) | [clip broker](platform/playback.c), separate rbd-audio worker and timing checks |
 | font-hvif | [font](src/font.blood), [HVIF](src/hvif.blood), [AA text](src/aa_font.blood) | Shared AA glyphs and kit icons |
 | layout | [layout](src/layout.blood) | Work-area clamp and window placement |
 | query | [query](src/query.blood), [PMA](src/pma.blood) | Tracker uses byte substring search, no live index |

@@ -66,7 +66,7 @@ aarch64-linux-gnu-gcc -Os -mcpu=cortex-a53 -Wall -Werror -Wextra -Wmissing-proto
     -fstack-protector-strong -fPIE -pie -s -ffunction-sections -fdata-sections \
     -Wl,--wrap=fstat,--gc-sections,-z,max-page-size=4096,-z,separate-code,--build-id=none,-z,now,-z,relro,-z,noexecstack \
     -I/usr/include/libdrm platform/hdmi.c platform/input.c platform/panel.c platform/playback.c platform/client-abi/rbd_client.c platform/client-abi/rbd_scene.c \
-    *.o -L/usr/lib/aarch64-linux-gnu -ldrm -lasound -lutil -lm -ldl -lpthread -o app
+    *.o -L/usr/lib/aarch64-linux-gnu -ldrm -lutil -lm -ldl -lpthread -o app
 cat app"""
         with tempfile.TemporaryFile() as buf:
             with tarfile.open(fileobj=buf,mode="w") as tar:

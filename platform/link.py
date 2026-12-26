@@ -5,10 +5,15 @@ from arm64 import program
 import build
 
 from rboxb import include
+from services import service_sources
 
 def prepare(pkg,name):
-    streaming=name=="rbd-stream"
+    streaming=name in ("rbd-stream","rbd-stream-fd")
     if streaming:
+        with service_sources("src/net/endpoint.blood") as tree:
+            (pkg/"endpoint.blood").write_bytes((tree/"src/net/endpoint.blood").read_bytes())
+        direct="true" if name=="rbd-stream" else "false"
+        (pkg/"transport.blood").write_text(f"namespace rb\nconst DIRECT_TCP:bool={direct}\n")
         build.package(pkg,"rbd-view")
         (pkg/"view_main.blood").unlink()
         (pkg/"stream_test.blood").write_bytes((build.ROOT/"tests/stream_test.blood").read_bytes())
@@ -20,11 +25,11 @@ def prepare(pkg,name):
     (pkg/"package.blood").write_text('Package { name: "rb", entry: "rb.main", caps: [.Env,.Stdio], ffi: Ffi { symbols: ["getentropy","poll","clock_gettime"'+extra+'] } }\n')
 
 if __name__=="__main__":
-    if len(sys.argv)<2 or set(sys.argv[2:])-{"--stream","--pi"}:
-        raise SystemExit("usage: link.py OUT [--stream] [--pi]")
+    if len(sys.argv)<2 or set(sys.argv[2:])-{"--stream","--pi","--fd-only"} or ("--fd-only" in sys.argv and "--stream" not in sys.argv):
+        raise SystemExit("usage: link.py OUT [--stream [--fd-only]] [--pi]")
     out=Path(sys.argv[1]).resolve()
     out.mkdir(parents=True,exist_ok=True)
-    name="rbd-stream" if "--stream" in sys.argv else "rbd-link"
+    name="rbd-stream-fd" if "--fd-only" in sys.argv else "rbd-stream" if "--stream" in sys.argv else "rbd-link"
     if "--pi" in sys.argv:
         program(name,out,prepare)
     else:
@@ -32,6 +37,6 @@ if __name__=="__main__":
             pkg=Path(tmp)
             prepare(pkg,name)
             build.blood(pkg,"check")
-            if name=="rbd-stream": print(build.blood(pkg,"test").strip())
+            if name.startswith("rbd-stream"): print(build.blood(pkg,"test").strip())
             build.blood(pkg,"build","--release","--opt","z","-o",str(pkg/name))
             (pkg/name).replace(out/name)
