@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import asyncio, os, pty, subprocess, sys, tempfile
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"platform"))
-import arm64, session, pty_term
+import arm64, session, pty_term, toolchain
 with patch.dict(os.environ,XDG_RUNTIME_DIR=""):
     import olo_daemon as agent
 
@@ -44,12 +44,28 @@ finally:
 refused(subprocess.TimeoutExpired,lambda:pty_term.run_in_pty([sys.executable,"-c","import time; time.sleep(5)"],0.1))
 
 with tempfile.TemporaryDirectory() as tmp:
+    fake=Path(tmp)/"blood"
+    fake.write_bytes(b"fixture")
+    refused(SystemExit,lambda:toolchain.checked(fake.parent))
+    store=Path(tmp)/"std-store"
+    store.mkdir()
+    (store/"core").write_bytes(b"fixture")
+    baseline=toolchain.store_hash(fake.parent)
+    (store/"extra").write_bytes(b"extra")
+    assert toolchain.store_hash(fake.parent)!=baseline
+    (store/"alias").symlink_to(store/"core")
+    refused(SystemExit,lambda:toolchain.store_hash(fake.parent))
+    with patch.dict(os.environ,BLOOD_TOOLCHAIN_AUTO="1"):
+        refused(SystemExit,toolchain.compiler)
     path=Path(tmp)/"ffi.ll"
-    declarations="".join(f"declare i32 @rbd_{name}({args}) nounwind\n" for name,args in session.ABI.items())
+    declarations="".join(f"declare i32 @rbd_{name}({args}) nounwind nonlazybind\n" for name,args in session.ABI.items())
     path.write_text(declarations)
     session.check_abi([path])
     for decl in ("i64 @rbd_other()", "noundef i32 @rbd_other()", "i32 @rbd_alerts(...)"):
-        path.write_text(declarations+"declare "+decl+"\n")
+        path.write_text(declarations+"declare "+decl+" nounwind nonlazybind\n")
+        refused(ValueError,lambda:session.check_abi([path]))
+    for attributes in ("nounwind", "nounwind nonlazybind extra"):
+        path.write_text(declarations.replace("nounwind nonlazybind",attributes,1))
         refused(ValueError,lambda:session.check_abi([path]))
     link=Path(tmp)/"alias"
     link.symlink_to(tmp)

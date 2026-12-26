@@ -171,7 +171,7 @@ Neither `rboxb` nor `rustbox-desktop` is modified by this repository.
 
 ## 2. Platform strategy (honest split)
 
-`rustbox-desktop` targeted Linux (`DRM/KMS`, `evdev`, `memfd`, `epoll`, `inotify`, `seccomp`, `musl`). `rboxb` currently builds and verifies natively on **macOS arm64** with Blood dev `3118b9b4`.
+`rustbox-desktop` targeted Linux (`DRM/KMS`, `evdev`, `memfd`, `epoll`, `inotify`, `seccomp`, `musl`). `rboxb` currently builds and verifies natively on **macOS arm64** with Blood dev `e68d4a12`.
 
 Rather than forcing premature OS coupling:
 
@@ -186,7 +186,7 @@ Rather than forcing premature OS coupling:
 ## 3. Enforcement in Blood (inherited from `rboxb`)
 
 1. **Zero-only refinement gate:** Every executable references `type Verified = u64 where self == 0` constants evaluated directly on real production functions (`THEME_OK`, `REGION_OK`, `LAYOUT_OK`, `SCENE_OK`, `WIRE_OK`, `RASTER_OK`, ...). A nonzero return is the exact first-failure Case ID and stops compilation.
-2. **Mandatory negative controls:** `tests/negative.py` mutates individual invariants in disposable temp directories and requires pinned Blood dev `3118b9b4` to reject each fault at **both** `blood check` and `blood build`, then replay the matching Case ID.
+2. **Mandatory negative controls:** `tests/negative.py` mutates individual invariants in disposable temp directories and requires pinned Blood dev `e68d4a12` to reject each fault at **both** `blood check` and `blood build`, then replay the matching Case ID.
 3. **Explicit effects & linear ownership:** Pure engines declare empty `needs` (no host services). Owned descriptors/buffers use linear handles + `defer`. Injectable `Host*` / `Probe*` layers run identical decision logic in model checks and production.
 4. **Minimal per-binary capabilities:** Every binary ships as its own isolated package (`package.blood`) with explicit `caps` and `ffi.symbols` allowlist. Pure CLI/render tools get zero process-spawn imports.
 5. **Honest evidence claims:** Finite exhaustive Blood checks prove only their declared bounds. Abstract Lean 4 / TLA+ models do not prove machine-code refinement. Golden PNG hashes prove determinism, not hardware GPU correctness or universal race/deadlock freedom.

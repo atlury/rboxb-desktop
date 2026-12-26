@@ -2,6 +2,7 @@
 import os, subprocess as sp, sys, tempfile
 from pathlib import Path
 from arm64 import program, builder
+import toolchain
 from rboxb import sources
 
 TERMINAL=("uname","id","whoami","date","uptime")
@@ -59,8 +60,6 @@ def build_tools(out,tools):
         previous=os.environ.get("RBOX_ABI")
         # Pull the private path wrappers and account shims from the same CLI revision.
         src=(ROOT/"linux/abi.c").read_text()
-        if set(tools).intersection(ARCHIVES):
-            target.dependencies(Path(temp),v.REV)
         if "rb-seal" in tools:
             from linux.seal_check import register
             register()
@@ -88,7 +87,9 @@ _Static_assert(sizeof(struct utmp)==400 && offsetof(struct utmp,ut_type)==0 &&
         try:
             os.environ["RBOX_ABI"]=str(abi)
             for name in tools:
-                program(name,out,prepare,bridge if name in TERMINAL else archive if name in ARCHIVES else None,help_only=name not in TERMINAL,compiler=v.build.blood)
+                shim=bridge if name in TERMINAL else archive if name in ARCHIVES else None
+                program(name,out,prepare,shim,help_only=name not in TERMINAL,
+                        compiler=v.build.blood,startup=ROOT/"linux/stdio.c")
         finally:
             if previous is None:
                 os.environ.pop("RBOX_ABI",None)
@@ -98,7 +99,8 @@ _Static_assert(sizeof(struct utmp)==400 && offsetof(struct utmp,ut_type)==0 &&
 if __name__=="__main__":
     if len(sys.argv)<2 or set(sys.argv[2:])-set(TOOLS):
         raise SystemExit("usage: python3 -B platform/diagnostics.py OUT ["+" ".join(TOOLS)+"]")
-    with sources("build.py","src","linux","zpk","tests","inventory.txt") as ROOT:
+    toolchain.compiler()
+    with sources("build.py","src","linux","vendor","zpk","tests","inventory.txt") as ROOT:
         sys.path.insert(0,str(ROOT))
         from linux import verify as v, target
         if v.build.ROOT!=ROOT: raise ValueError("Expected pinned applet build")

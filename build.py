@@ -1,5 +1,6 @@
 """Build and verify rboxb-desktop B0+B1+B2 as isolated, capability-minimal Blood packages."""
 from pathlib import Path
+import toolchain
 import fcntl, hashlib, os, platform, shutil, subprocess as sp, sys, tempfile
 
 ROOT = Path(__file__).resolve().parent
@@ -69,12 +70,12 @@ def replay(folder: Path, scope: str) -> int:
         "    try { std.sys.Stdio.write_out(b.view_of())?; 0 } catch { std.sys.IoError { .. } => 1 }\n"
         "}\n"
     )
-    sp.run(["blood", "build", "--release", "--opt", "z", "-o", "witness"],
+    sp.run([toolchain.compiler(), "build", "--release", "--opt", "z", "-o", "witness"],
            cwd=folder, stdout=sp.DEVNULL, check=True, timeout=120)
     return int(sp.check_output([folder / "witness"], cwd=folder, timeout=10).decode().strip())
 
 def blood(folder: Path, *args: str):
-    proc = sp.run(["blood", *args], cwd=folder, text=True, capture_output=True, timeout=180)
+    proc = sp.run([toolchain.compiler(), *args], cwd=folder, text=True, capture_output=True, timeout=180)
     msg = proc.stdout + proc.stderr
     if proc.returncode:
         print(msg, file=sys.stderr)
@@ -91,13 +92,15 @@ def fingerprint() -> str:
     digest = hashlib.sha256()
     for pat in ("src/*.blood", "platform/fonts/*", "platform/icons/*", "proofs/*.lean", "proofs/*.tla", "tests/*.py", "tests/*.blood", "tests/*.c",
                 "tests/golden/*.png", "platform/*.sh", "platform/*.Dockerfile", "platform/*.py", "platform/*.m", "platform/*.[ch]",
-                "platform/*.blood", "platform/*.js", "platform/*.html", "platform/client-abi/*.[ch]", "platform/toolkits/*", "build.py", "verify*.sh"):
+                "platform/*.blood", "platform/*.js", "platform/*.html", "platform/client-abi/*.[ch]", "platform/toolkits/*", "build.py", "toolchain.py", "verify*.sh"):
         for f in sorted(ROOT.glob(pat)):
             digest.update(str(f.relative_to(ROOT)).encode())
             digest.update(hashlib.sha256(f.read_bytes()).digest())
     return digest.hexdigest()
 
 def verify():
+    if not os.environ.get("RBD_LEAN"):
+        raise SystemExit("Run ./verify.sh to select the pinned toolchain and proof checker")
     out = ROOT / "bin"
     out.mkdir(exist_ok=True)
     if out.is_symlink():
@@ -107,15 +110,13 @@ def verify():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         raise SystemExit("Another rboxb-desktop build owns bin/")
-    compiler = shutil.which("blood")
-    if not compiler or "RBOXB_DESKTOP_BLOOD_REVISION" not in os.environ:
-        raise SystemExit("Run ./verify.sh to select the pinned Blood dev compiler")
+    compiler = toolchain.compiler()
     version = sp.check_output([compiler, "--version"], text=True).strip()
     compiler_hash = hashlib.sha256(Path(compiler).read_bytes()).hexdigest()
     source = fingerprint()
     report = [
         version,
-        "Blood dev " + os.environ["RBOXB_DESKTOP_BLOOD_REVISION"],
+        "Blood dev " + toolchain.REVISION,
         "Compiler SHA-256 " + compiler_hash,
         platform.system() + " " + platform.release() + " " + platform.machine(),
         "Source SHA-256 " + source,

@@ -82,15 +82,11 @@ The [Qt plugin](platform/toolkits/qt.cpp) hosts one fixed-size raster button on 
 
 ## Toolchain
 
-Reuses the pinned Blood dev toolchain already verified by `rboxb`:
-
-- `blood 0.0.20 (#f331e353, store vintage #84dcf744)`
-- Revision: `3118b9b4f3b4dc653c4e80c7a56d32129265ff2d`
-- Cache: `~/Library/Caches/rboxb/blood-3118b9b4f3b4dc653c4e80c7a56d32129265ff2d`
+All builds require Blood dev [`e68d4a12`](https://github.com/anomalyco/blood/commit/e68d4a12fc598949a414bc51624950a70c409520). The [toolchain check](toolchain.py) checks the compiler and all files in its standard store against pinned SHA-256 digests. The store must contain no symbolic links. On macOS it reads `~/Library/Caches/rboxb/blood-e68d4a12fc598949a414bc51624950a70c409520`. Linux uses the matching directory under `/cache` on the read-only `rbd-linux-blood` volume.
 
 ## Linux `x86_64` VM Verification (`./verify-linux.sh`)
 
-Verified inside Ubuntu 24.04 Linux `6.8.0-117-generic x86_64` (`colima` profile `rboxv`, container image `rbd-linux:24.04` with `clang-18`/`lld-18` and verified `blood 0.0.20 (#46d1449e)`; see [RESULTS-LINUX.txt](RESULTS-LINUX.txt)):
+Verified inside Ubuntu 24.04 Linux `6.8.0-117-generic x86_64` (`colima` profile `rboxv`, container image `rbd-linux:24.04` with `clang-18`/`lld-18` and the compiler recorded in [RESULTS-LINUX.txt](RESULTS-LINUX.txt)):
 
 - **Real Linux header ABI check (`tests/linux_abi_check.py`):** `29` constants in `src/linux_abi.blood` verified via `_Static_assert` (caught & fixed swapped `EPOLL_CTL_DEL=2` / `EPOLL_CTL_MOD=3`!).
 - **Real Linux kernel `seccomp` BPF enforcement (`tests/linux_seccomp_live.py`):** allowed syscalls wrote `OK` (`exit 0`); forbidden `getpid` was killed by the kernel with `SIGSYS (31)`.

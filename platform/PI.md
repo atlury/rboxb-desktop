@@ -7,7 +7,8 @@ Use the data USB port and an already authorized Bootstrapo management channel. T
 Start with the verified compiler and reference binaries from `sh verify.sh`. On the build host select the same pinned Blood and standard store. Provide Apple Clang with an AArch64 backend and Docker with a Linux x86-64 builder. Review the [builder recipe](arm64.Dockerfile) and retain the approved image ID. Reuse that ID for repeat links. Rebuilding can change transitive packages.
 
 ```sh
-compiler="$HOME/Library/Caches/rboxb/blood-3118b9b4f3b4dc653c4e80c7a56d32129265ff2d"
+unset BLOOD_STD_SNAPSHOT BLOOD_DB
+compiler=$(python3 -B toolchain.py)
 export PATH="$compiler:$PATH" BLOOD_STD_STORE="$compiler/std-store"
 export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
 mkdir -p bin
@@ -16,7 +17,7 @@ export RBD_BUILD_IMAGE="$(cat bin/arm64-builder.id)"
 python3 -B platform/arm64.py bin/arm64
 ```
 
-The pinned compiler emitted ARMv8.2 atomics that trapped on Cortex-A53. The helper checks Blood packages, removes the known newer feature attribute in the exported IR, compiles for Cortex-A53, links for 4 KiB pages and runs each program under that CPU model before publishing it. It refuses unexpected feature strings. Recheck the ISA and page size on a different target.
+The cross-builder checks Blood packages, removes the ARMv8.2 baseline features from the exported IR, compiles for Cortex-A53, links for 4 KiB pages and runs each program under that CPU model before publishing it. Hardware-specific routines can retain explicitly approved features behind runtime dispatch. It refuses unexpected feature strings. Recheck the ISA and page size on a different target.
 
 Build the three optional checks in a matching ARM64 Linux sysroot with ALSA and Vulkan development files. Use `cc` on the target or configure `CC` for cross-compilation. The interactive session also uses ALSA and libdrm. The hardware run used the board's runtime libraries as cross-link inputs and development headers from Ubuntu.
 
@@ -55,9 +56,9 @@ python3 -B platform/session.py bin/arm64/rbd-session
 python3 -B platform/diagnostics.py bin/arm64/rboxb
 ```
 
-The session, Terminal and remote builds read [the pinned rboxb tree](https://github.com/atlury/rboxb/tree/23f935f10cf439826809743e246924d57d1db6d2) from the adjacent Git repository. Local edits and the currently checked out branch do not affect source selection. The compiler and host tools stay on the build machine. The five Terminal programs are installed separately for the trial.
+The session, Terminal and remote builds read [the pinned rboxb tree](https://github.com/atlury/rboxb/tree/23fcd6226b1574d8d82b94c559227b5f65c7232a) from the adjacent Git repository. Local edits and the currently checked out branch do not affect source selection. The compiler and host tools stay on the build machine. The five Terminal programs are installed separately for the trial.
 
-[diagnostics.py](diagnostics.py) probes the target headers, checks the ARM64 utmp layout and uses CLOCK_BOOTTIME for uptime. It requires qemu-aarch64 in the build container. To cross-build additional read-only tools for testing, specify their names and a separate output directory. For example, run \`python3 -B platform/diagnostics.py bin/arm64/probes ps findmnt lsblk\`. Test programs outside Terminal are never added to its allowlist.
+[diagnostics.py](diagnostics.py) probes the target headers, checks the ARM64 utmp layout and uses CLOCK_BOOTTIME for uptime. The build links the pinned CLI stdio constructor before the Blood runtime and checks that each tool reports a write error with stdout closed. It requires qemu-aarch64 in the build container. To cross-build additional read-only tools for testing, specify their names and a separate output directory. For example, run \`python3 -B platform/diagnostics.py bin/arm64/probes ps findmnt lsblk\`. Test programs outside Terminal are never added to its allowlist.
 
 For the non-display test, copy the executable, its complete sibling rboxb/ directory and the [session test](../tests/session_test.py) to an empty, trusted directory on the board. Keep rboxb/ and the five executables root-owned and unwritable by group and others. The Tracker navigation test expects multiple pages in /usr/bin and a single visible match for WHOAMI. The test uses a private temporary note. From that directory run the following as the local operator.
 

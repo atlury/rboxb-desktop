@@ -6,19 +6,13 @@ docker run --rm --network=none \
   -v rbd-linux-blood:/cache:ro \
   -v "$ROOT:/work:ro" \
   rbd-linux:24.04 bash -euo pipefail -c '
-    if [ -x /cache/blood-3118b9b4f3b4dc653c4e80c7a56d32129265ff2d/blood ]; then
-      compiler="/cache/blood-3118b9b4f3b4dc653c4e80c7a56d32129265ff2d"
-    else
-      compiler="/cache/blood-0.0.20"
-    fi
-    test -x "$compiler/blood" || { echo "No Linux Blood compiler in /cache" >&2; exit 1; }
+    compiler=$(python3 -B /work/toolchain.py)
     tmp=$(mktemp -d /tmp/rbd-linux.XXXXXX)
     trap "rm -rf $tmp" EXIT
     export HOME="$tmp" XDG_CACHE_HOME="$tmp/.cache"
+    unset BLOOD_STD_SNAPSHOT BLOOD_DB
     export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
-    if [ -d "$compiler/std-store" ]; then
-      export BLOOD_STD_STORE="$compiler/std-store"
-    fi
+    export BLOOD_CACHE_DIR="$tmp/cache" BLOOD_STD_STORE="$compiler/std-store"
     export PATH="$compiler:$PATH"
     echo "=== Linux Kernel ==="
     uname -a

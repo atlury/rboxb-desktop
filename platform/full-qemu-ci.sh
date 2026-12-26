@@ -52,15 +52,12 @@ docker run --rm \
   -v "$ROOT:/work:ro" \
   -v "$WORK:/out" \
   rbd-linux:24.04 bash -euo pipefail -c '
-    if [ -x /cache/blood-3118b9b4f3b4dc653c4e80c7a56d32129265ff2d/blood ]; then
-      compiler="/cache/blood-3118b9b4f3b4dc653c4e80c7a56d32129265ff2d"
-    else
-      compiler="/cache/blood-0.0.20"
-    fi
+    compiler=$(python3 -B /work/toolchain.py)
     tmp=$(mktemp -d /tmp/rbd-ci.XXXXXX)
     export HOME="$tmp" XDG_CACHE_HOME="$tmp/.cache"
+    unset BLOOD_STD_SNAPSHOT BLOOD_DB
     export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
-    [ -d "$compiler/std-store" ] && export BLOOD_STD_STORE="$compiler/std-store"
+    export BLOOD_CACHE_DIR="$tmp/cache" BLOOD_STD_STORE="$compiler/std-store"
     export PATH="$compiler:$PATH"
     mkdir -p "$tmp/pkg" /out/initrd/bin /out/initrd/lib/x86_64-linux-gnu /out/initrd/lib64
     PYTHONPATH=/work python3 -B -c "import build,sys;build.package(build.Path(sys.argv[1]), \"rbd-desk\")" "$tmp/pkg"

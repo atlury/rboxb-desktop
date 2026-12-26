@@ -28,7 +28,8 @@ def check_elf(report, session, audio=False):
 
 def link_app(buf, script, session=False, audio=False):
     buf.seek(0)
-    data=sp.check_output(builder("sh","-ec",script),stdin=buf,timeout=120)
+    # The session also compiles six C translation units in the emulated builder.
+    data=sp.check_output(builder("sh","-ec",script),stdin=buf,timeout=300 if session else 120)
     if data[:6]!=b"\x7fELF\x02\x01" or data[18:20]!=b"\xb7\x00":
         raise ValueError("expected little-endian ARM64 ELF")
     report=sp.check_output(builder("sh","-ec","cat >/tmp/app; aarch64-linux-gnu-readelf -Whld /tmp/app"),input=data,timeout=30)
@@ -40,14 +41,24 @@ d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
 cd "$d"
 tar xf -
-if test -f bridge.c; then
-    aarch64-linux-gnu-gcc -Os -Wall -Wextra -Werror -fPIE -ffunction-sections -fdata-sections -fstack-protector-strong -D_FORTIFY_SOURCE=2 -c bridge.c
-fi
-aarch64-linux-gnu-gcc -pie -s -Wl,--gc-sections,-z,max-page-size=4096,-z,separate-code,--build-id=none,-z,relro,-z,now,-z,noexecstack *.o $libs -lm -ldl -lpthread -o app
+startup=
+for source in stdio.c bridge.c; do
+    test -f "$source" || continue
+    object=bridge.o
+    # Keep the CLI constructor out of the glob and ahead of the Blood runtime.
+    if test "$source" = stdio.c; then startup=stdio.obj; object=$startup; fi
+    aarch64-linux-gnu-gcc -Os -Wall -Wextra -Werror -fPIE -ffunction-sections -fdata-sections -fstack-protector-strong -D_FORTIFY_SOURCE=2 -c "$source" -o "$object"
+done
+aarch64-linux-gnu-gcc -pie -s -Wl,--gc-sections,-z,max-page-size=4096,-z,separate-code,--build-id=none,-z,relro,-z,now,-z,noexecstack $startup *.o $libs -lm -ldl -lpthread -o app
 # Check each program's startup contract on the target ISA.
 rc=0
 qemu-aarch64 -L /usr/aarch64-linux-gnu -cpu cortex-a53 ./app $args </dev/null >/dev/null || rc=$?
 test "$rc" = "$expected"
+if test -n "$startup"; then
+    rc=0
+    qemu-aarch64 -L /usr/aarch64-linux-gnu -cpu cortex-a53 ./app $args </dev/null >&- 2>/dev/null || rc=$?
+    test "$rc" = 1
+fi
 cat app"""
 
 def a53_ir(ir):
@@ -79,7 +90,7 @@ def a53_ir(ir):
     return result
 
 def compile_shard(path):
-    # Blood 3118b9b4 also embeds the newer ISA in the function attributes.
+    # Blood e68d4a12 also embeds the newer ISA in the function attributes.
     ir = path.read_bytes()
     obj = path.with_suffix(".o")
     sp.run(["clang","-x","ir","--target="+TARGET,"-mcpu=cortex-a53","-mno-outline-atomics",
@@ -87,7 +98,7 @@ def compile_shard(path):
            input=a53_ir(ir),check=True,timeout=90)
     return obj
 
-def program(name, output, prepare=None, shim=None, *, help_only=False, compiler=None):
+def program(name, output, prepare=None, shim=None, *, help_only=False, compiler=None, startup=None):
     if compiler is None:
         import build
         compiler=build.blood
@@ -103,6 +114,8 @@ def program(name, output, prepare=None, shim=None, *, help_only=False, compiler=
         with tarfile.open(fileobj=buf,mode="w") as tar, ThreadPoolExecutor(max_workers=6) as pool:
             for obj in pool.map(compile_shard, sorted((pkg/"ir").glob("*.ll"))):
                 tar.add(obj,obj.name)
+            if startup:
+                tar.add(startup,"stdio.c")
             if shim:
                 tar.add(shim,"bridge.c")
                 if presenter:

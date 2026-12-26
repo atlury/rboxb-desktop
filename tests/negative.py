@@ -263,7 +263,9 @@ def check_mutation(scope: str, fname: str, old: str, new: str, expected_id):
         assert text.count(old) == 1, f"mutation anchor not unique in {fname}: {old!r}"
         target.write_text(text.replace(old, new, 1))
         for stage in ("check", "build"):
-            args = ["blood", "check"] if stage == "check" else ["blood", "build", "--release", "--opt", "z", "-o", "bad"]
+            args = [build.toolchain.compiler(), stage]
+            if stage == "build":
+                args.extend(["--release", "--opt", "z", "-o", "bad"])
             proc = sp.run(args, cwd=pkg, text=True, capture_output=True, timeout=180)
             msg = proc.stdout + proc.stderr
             assert proc.returncode != 0, f"{scope} mutation passed {stage}: {old!r}"
@@ -287,7 +289,7 @@ def check_ffi_refusal():
             '    provide { Bad } { let _ = Bad.probe(); 0 }\n'
             '}\n'
         )
-        proc = sp.run(["blood", "check"], cwd=pkg, text=True, capture_output=True, timeout=180)
+        proc = sp.run([build.toolchain.compiler(), "check"], cwd=pkg, text=True, capture_output=True, timeout=180)
         msg = proc.stdout + proc.stderr
         assert proc.returncode != 0 and "service_wiring" in msg and ".Ffi" in msg, f"ffi refusal failed: {msg}"
         print("FFI main.blood rejected unauthorized extern service (missing .Ffi capability)")

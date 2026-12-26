@@ -38,7 +38,7 @@ def check_abi(shards):
         for line in path.read_text().splitlines():
             if not re.match(r'^\s*declare\b.*@"?rbd_',line):
                 continue
-            decl=re.fullmatch(r"declare i32 @rbd_(\w+)\(([^)]*)\)(?: nounwind)?",line)
+            decl=re.fullmatch(r"declare i32 @rbd_(\w+)\(([^)]*)\) nounwind nonlazybind",line)
             if not decl:
                 raise ValueError(f"Unexpected session declaration {line}")
             actual.add(decl.groups())

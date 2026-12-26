@@ -2,10 +2,11 @@
 from pathlib import Path
 import runpy, sys
 from arm64 import program
+import toolchain
 from rboxb import CLI, sources
 
 SERVICES=CLI.with_name("rboxb-services")
-REVISION="fd1c7e5744e5a0850207579942f5e7c685b24c4d"
+REVISION="83f7d9c443de2bcf0aacfb961ec8b5dcbca037d0"
 
 def service_sources(*paths):
     return sources(*paths,repository=SERVICES,revision=REVISION)
@@ -13,6 +14,7 @@ def service_sources(*paths):
 if __name__=="__main__":
     if len(sys.argv)!=3 or sys.argv[2] not in ("--linux","--pi"):
         raise SystemExit("usage: services.py OUT --pi|--linux")
+    toolchain.compiler()
     out=Path(sys.argv[1]).resolve()
     out.mkdir(parents=True,exist_ok=True)
     with service_sources("build.py","src") as root:
