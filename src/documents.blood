@@ -111,8 +111,7 @@ fn paint_tracker(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs {
     ui_field(mut fb,side,t.panel_alt,t,c)
     aa_draw_text(mut fb,20,49,b"PLACES",12,true,t.muted,c)
     for i: i32 in 0..6 {
-        let s: [u8]=if i==0 { b"/"[..] } else if i==1 { b"/usr"[..] } else if i==2 { b"/usr/bin"[..] }
-            else if i==3 { b"/etc"[..] } else if i==4 { b"/home"[..] } else { b"/lib"[..] }
+        let s=PLACES[i.to_u64()]
         let cmd=std.bytes.Bytes.new()
         cmd.push_str("go "); cmd.push_bytes(s)
         bind_action(s,cmd.view_of(),rect_new(12,74+i*29,150,98+i*29))

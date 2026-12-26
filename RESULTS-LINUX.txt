@@ -1,5 +1,5 @@
-Source SHA-256 bd0dcdbee7bd4f5556eccb3165757ddf025852db252b5d5dcc5bdc46f9415ae2
-Linux x86_64 combined file size for nine Blood executables = 1,014,472 bytes
+Source SHA-256 7c4e611c2faa03fdaa3560cf1acd3f57e743d66955831cf2f2f84554512c7a65
+Linux x86_64 combined file size for ten Blood executables = 1,221,720 bytes
 
 === Linux Kernel ===
 Linux 6.8.0-117-generic #117-Ubuntu SMP PREEMPT_DYNAMIC Tue May  5 19:26:24 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
@@ -9,11 +9,12 @@ Ubuntu clang version 18.1.3 (1ubuntu1)
 Linux x86_64 headers match 29 constants from src/linux_abi.blood
 === Real Linux Kernel seccomp BPF Enforcement ===
 Linux kernel seccomp BPF verified: allow=OK(exit 0), forbidden getpid=SIGSYS(31)
-=== Build & Verify All 9 Pure Blood Linux x86_64 ELFs ===
+=== Build & Verify All Pure Blood Linux x86_64 ELFs ===
 BUILT rbd-core (55608B)
-BUILT rbd-render (105800B)
-BUILT olo-screen (150600B)
-BUILT rbd-desk (290888B)
+BUILT rbd-view (201312B)
+BUILT rbd-render (108376B)
+BUILT olo-screen (153304B)
+BUILT rbd-desk (291544B)
 BUILT rbd-auth (75104B)
 BUILT rbd-share (81440B)
 BUILT rbd-pqc (55416B)
@@ -31,6 +32,9 @@ Schedule private start, replay, scope, expiry, revocation, rollback, lock, uncer
 Launcher fixture with simulated init and unmount
 original desktop restored
 Agent framing, PTY cleanup, compiler declarations, A53 attributes and ELF gates OK
+Private game cache reuse, version separation and directory checks OK
+360 frames match the expected stripe on every scanline
+Synthetic capture accepts the clean sweep and rejects a mixed frame and truncation
 Private agent socket OK (partial client, isolation, persistent state, shutdown)
 Agent REPL OK (screen 1 only, console commands denied, invalid batch rolled back)
 olo-screen transcript OK (20 nodes, 7+5=12, human Take Control enforced, screen0 untouched)
@@ -70,7 +74,7 @@ BIT-IDENTICAL agent-screen-1      18055B sha256:bf922e66afa5adcf (macOS arm64 ==
 BIT-IDENTICAL desk-suite          19943B sha256:aa6856625da6a009 (macOS arm64 == Linux x86_64)
 === Four-thread clock and input fixture (timerfd and simulated window stall) ===
 KMS transport OK (32 ordered keys, partial frame timeout, lost device events cancel input)
-BEOS_RT LIVE OK: during_stall commits=32 timer_reads=15 inputs=31 total_periods=16 late=0 received=32/32 policy=0
+BEOS_RT LIVE OK: during_stall commits=31 timer_reads=16 inputs=30 total_periods=16 late=0 received=32/32 policy=0
 === Pillar 2: Live Sandbox Enforcement (RO seccomp + RLIMIT + timerfd deadline + SO_PEERCRED) ===
 SANDBOX LIVE OK: ro_openat_allow=ok wr_openat_sigsys=31 rlimit=ok timerfd_deadline=pidfd openat2=beneath_blocked landlock_abi=4 landlock_enforced=eacces_ok peercred_uid=0
 === Native C ABI fixture (sealed memfd + SCM_RIGHTS + named click, zero Wayland/X11) ===
@@ -79,7 +83,7 @@ scene two clients, stopped peer, revoked and stale actions, resume OK
 === Pillar 5: Live USB Sysfs Deny-by-Default Policy Probe ===
 USB POLICY PROBE OK: approved_kbd=allow mass_storage=deny bad_hid=deny
 === Pillar 6: Live SIMD Throughput Benchmark (Scalar vs SWAR64 vs AVX2) ===
-PERF SIMD OK: scalar=400Mpx/s swar64=395Mpx/s(exact) avx2=505Mpx/s(exact) avx2_nt=526Mpx/s(exact)
+PERF SIMD OK: scalar=430Mpx/s swar64=415Mpx/s(exact) avx2=517Mpx/s(exact) avx2_nt=523Mpx/s(exact)
 === ALL LINUX VM CHECKS PASSED ===
 
 === Prior QEMU check with platform/build-qemu-kms.sh, retained from 865c502 ===

@@ -1,19 +1,11 @@
-"""Build the five standalone Terminal tools from the adjacent rboxb checkout."""
-import importlib.util, os, subprocess as sp, sys, tempfile
+"""Build the five Terminal tools by default. Other applets are separate test targets."""
+import os, subprocess as sp, sys, tempfile
 from pathlib import Path
 from arm64 import program, builder
+from rboxb import sources
 
-ROOT=Path(__file__).resolve().parents[2]/"rboxb"
-REVISION="f1a7361feab41e619c140c25a78857d32b36c346"
-if (sp.check_output(["git","-C",ROOT,"rev-parse","HEAD"],text=True).strip()!=REVISION or
-    sp.check_output(["git","-C",ROOT,"status","--porcelain","--","build.py","linux","src"])):
-    raise SystemExit("Expected clean rboxb diagnostic sources at "+REVISION)
-sys.path.insert(0,str(ROOT))
-from linux import target
-spec=importlib.util.spec_from_file_location("cli",ROOT/"build.py")
-cli=importlib.util.module_from_spec(spec)
-spec.loader.exec_module(cli)
-TOOLS=("uname","id","whoami","date","uptime")
+TERMINAL=("uname","id","whoami","date","uptime")
+TOOLS=TERMINAL+("ps","lsblk","findmnt","free","vmstat","iostat","lsusb","ip","ss","rfkill","ntpdig","ssh","ssh-keygen","gpgv","zpk")
 
 def probe(*args,data):
     cmd="""set -eu
@@ -25,8 +17,20 @@ qemu-aarch64 -cpu cortex-a53 -L /usr/aarch64-linux-gnu "$d/probe" """
                            input=data,timeout=30)
 
 def prepare(folder,name):
-    cli.package(folder,name)
-    target.adapt(folder,name)
+    if name=="zpk":
+        sys.path.insert(0,str(ROOT/"zpk"))
+        try:
+            from zpk.check import package
+            package(folder,"aarch64")
+        finally:
+            sys.path.pop(0)
+    else:
+        v.prepare(folder,name)
+    if name not in TERMINAL:
+        target_flags=Path(os.environ["RBOX_ABI"]).read_text().splitlines()
+        flags=[line.replace("const O_","const ") for line in target_flags if line.startswith(("const O_DIRECTORY:","const O_NOFOLLOW:"))]
+        if len(flags)!=2: raise ValueError("Missing ARM64 open flags")
+        (folder/"open_flags.blood").write_text("namespace rb\n"+"\n".join(flags).replace("DIRECTORY:", "DIR_ONLY:")+"\n")
     if name=="uptime":
         f=folder/"sessions.blood"
         src=f.read_text().replace("384","400")
@@ -46,7 +50,7 @@ def prepare(folder,name):
     }
     if up is .Some(n)"""))
 
-def build_tools(out):
+def build_tools(out,tools):
     out.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory() as temp:
         abi=Path(temp)/"target-abi"
@@ -72,8 +76,8 @@ _Static_assert(sizeof(struct utmp)==400 && offsetof(struct utmp,ut_type)==0 &&
 """)
         try:
             os.environ["RBOX_ABI"]=str(abi)
-            for name in TOOLS:
-                program(name,out,prepare,bridge)
+            for name in tools:
+                program(name,out,prepare,bridge if name in TERMINAL else None,help_only=name not in TERMINAL,compiler=v.build.blood)
         finally:
             if previous is None:
                 os.environ.pop("RBOX_ABI",None)
@@ -81,4 +85,11 @@ _Static_assert(sizeof(struct utmp)==400 && offsetof(struct utmp,ut_type)==0 &&
                 os.environ["RBOX_ABI"]=previous
 
 if __name__=="__main__":
-    build_tools(Path(sys.argv[1]))
+    if len(sys.argv)<2 or set(sys.argv[2:])-set(TOOLS):
+        raise SystemExit("usage: python3 -B platform/diagnostics.py OUT ["+" ".join(TOOLS)+"]")
+    with sources("build.py","src","linux","zpk","tests","inventory.txt") as ROOT:
+        sys.path.insert(0,str(ROOT))
+        from linux import verify as v, target
+        if v.build.ROOT!=ROOT: raise ValueError("Expected pinned applet build")
+        v.toolchain()
+        build_tools(Path(sys.argv[1]),sys.argv[2:] or TERMINAL)

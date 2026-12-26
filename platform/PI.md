@@ -45,7 +45,7 @@ The [ALSA PCM](https://www.alsa-project.org/alsa-doc/alsa-lib/pcm.html) check wr
 
 ## USB desktop trial
 
-The [Blood session](../src/session.blood) uses [Noto and Olo artwork](gallery/README.md) and shared [controls](../src/native.blood) with its own [landscape, shortcuts and Deskbar](../src/desktop.blood). The 27 launchable clients use [RBD2](client-abi/rbd_scene.c) over private packet sockets. The new ARM64 binary is separate from the nine portable targets. The Pi supplies libdrm, ALSA and libc. No X server, Wayland server or network listener is required.
+The [Blood session](../src/session.blood) uses [Noto and Olo artwork](gallery/README.md) and shared [controls](../src/native.blood) with its own [landscape, shortcuts and Deskbar](../src/desktop.blood). The 27 launchable clients use [RBD2](client-abi/rbd_scene.c) over private packet sockets. The new ARM64 binary is separate from the ten portable targets. The Pi supplies libdrm, ALSA and libc. No X server, Wayland server or network listener is required.
 
 Use the build environment above. Each link and ELF inspection runs as an unprivileged user with no network, a read-only image and private temporary files. The toolchain, target headers and libraries come from that image. The build checks Blood's LLVM declarations against [the C prototypes](session.h) and generates the Blood panel names and IDs from [the shared registry](apps.h). Both builders check for ARM64 PIE, RELRO, immediate binding, a non-executable stack and permitted libraries. They reject embedded library search paths and text relocations.
 
@@ -55,7 +55,9 @@ python3 -B platform/session.py bin/arm64/rbd-session
 python3 -B platform/diagnostics.py bin/arm64/rboxb
 ```
 
-The diagnostics build requires clean sources from [rboxb at f1a7361f](https://github.com/atlury/rboxb/tree/f1a7361feab41e619c140c25a78857d32b36c346) in the adjacent directory and qemu-aarch64 in the cross-build container. It probes the target ABI, checks the 400-byte ARM64 utmp layout and reads running time from CLOCK_BOOTTIME for uptime. The port reuses rboxb sources with build-time adaptations in [diagnostics.py](diagnostics.py).
+The session, Terminal and remote builds read [the pinned rboxb tree](https://github.com/atlury/rboxb/tree/652a4dc46ebba1120fb8426a357c12bdef249dea) from the adjacent Git repository. Local edits and the currently checked out branch do not affect source selection. The compiler and host tools stay on the build machine. The five Terminal programs are installed separately for the trial.
+
+[diagnostics.py](diagnostics.py) probes the target headers, checks the ARM64 utmp layout and uses CLOCK_BOOTTIME for uptime. It requires qemu-aarch64 in the build container. To cross-build additional read-only tools for testing, specify their names and a separate output directory. For example, run \`python3 -B platform/diagnostics.py bin/arm64/probes ps findmnt lsblk\`. Test programs outside Terminal are never added to its allowlist.
 
 For the non-display test, copy the executable, its complete sibling rboxb/ directory and the [session test](../tests/session_test.py) to an empty, trusted directory on the board. Keep rboxb/ and the five executables root-owned and unwritable by group and others. The Tracker navigation test expects multiple pages in /usr/bin and a single visible match for WHOAMI. The test uses a private temporary note. From that directory run the following as the local operator.
 

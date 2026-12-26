@@ -28,15 +28,12 @@ docker run --rm --network=none \
     python3 -B /work/tests/linux_abi_check.py
     echo "=== Real Linux Kernel seccomp BPF Enforcement ==="
     python3 -B /work/tests/linux_seccomp_live.py
-    echo "=== Build & Verify All 9 Pure Blood Linux x86_64 ELFs ==="
+    echo "=== Build & Verify All Pure Blood Linux x86_64 ELFs ==="
     mkdir -p "$tmp/bin"
-    # Keep the rootfs recipe in sync with the canonical package list.
-    CORE="check theme region layout scene font raster vector wire display deskcalc vt500 query desk auth share pqc linux_abi pma kit tile atlas hvif extras live audio compositor apps2 bfs_wal codec_ext live24 deep kit_ext query_ext gfx_ext font_gpos deflate_dyn daemon_core aa_font ui_theme_icons ui_desktop beos_rt sandbox_rt olo_live enterprise_rt perf_rt"
-    PYTHONPATH=/work python3 -B - "$tmp" "$CORE" <<BUILD
+    PYTHONPATH=/work python3 -B - "$tmp" <<BUILD
 from pathlib import Path
 import build, sys
 tmp = Path(sys.argv[1])
-assert sys.argv[2].split() == build.CORE_MODULES
 for name in build.TARGETS:
     pkg, binary = tmp / ("pkg-" + name), tmp / "bin" / name
     pkg.mkdir()
@@ -95,7 +92,9 @@ EOF
     echo "=== Three-Process Pure Blood Desktop IPC (epoll + sealed memfd + RBP2 v2 + ML-DSA-65 + named click) ==="
     dmp="$tmp/pkg-mp-peer"
     mkdir -p "$dmp"
-    for m in check theme region layout scene font raster wire display auth share pqc mldsa pqc_wire linux_abi daemon_core sandbox_rt olo_live; do cp "/work/src/$m.blood" "$dmp/$m.blood"; done
+    cp "$tmp/pkg-rbd-render"/*.blood "$dmp/"
+    rm "$dmp/render_main.blood"
+    for m in wire display auth share pqc mldsa pqc_wire linux_abi daemon_core sandbox_rt olo_live; do cp "/work/src/$m.blood" "$dmp/$m.blood"; done
     cp /work/tests/rbd_mp_peer.blood "$dmp/main.blood"
     cat > "$dmp/package.blood" <<EOF
 Package { name: "rbd", entry: "rbd.main", caps: [.Stdio, .Env, .Fs], ffi: Ffi { symbols: ["fcntl", "getsockopt", "read", "write", "lseek", "close", "epoll_create1", "epoll_ctl", "epoll_wait"] } }

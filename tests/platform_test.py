@@ -16,6 +16,8 @@ def refused(kind, run):
         return
     raise AssertionError("expected refusal")
 
+for modules in [session.build.NATIVE, *(session.build.TARGETS[name][0] for name in ("rbd-view","rbd-render","olo-screen"))]:
+    assert not set(modules)&{"auth","share","pqc","mldsa","pqc_wire","enterprise_rt"}
 assert agent.DEFAULT_SOCK.is_absolute()
 async def exchange(data):
     reader=asyncio.StreamReader()
@@ -56,7 +58,8 @@ with tempfile.TemporaryDirectory() as tmp:
 attributes=b'attributes #1 = { "target-cpu"="generic" "target-features"="+v8.2a,+dotprod,+lse" }'
 assert arm64.a53_ir(attributes)==b'attributes #1 = {   }'
 refused(ValueError,lambda:arm64.a53_ir(attributes.replace(b"+lse",b"+new")))
-for feature,fn in [(b"+aes",b"aes_ctr_arm"),(b"+sha2",b"sha256_arm")]:
+for feature,fn in [(b"+aes",b"aes_ctr_arm"),(b"+sha2",b"sha256_arm"),(b"+sha2",b"sha1_arm"),
+                   (b"+sha3",b"sha512_arm"),(b"+aes",b"crc32_arm_clmul_fold"),(b"+aes",b"crc32_ieee_arm")]:
     group=attributes.replace(b"+lse",b"+lse,"+feature)
     use=b"define internal fastcc void @__blood_"+fn+b"() #1 { ret void }\n"
     assert arm64.a53_ir(use+group).endswith(b'"target-features"="'+feature+b'" }')

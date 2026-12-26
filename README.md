@@ -36,6 +36,8 @@ Open **Activity** for live CPU, USB and memory history. Choose **Memory** to see
 
 [Night](platform/pi-night.png) · [Activity and Tasks](platform/pi-activity.png) · [How to read memory](platform/PI.md#reading-activity-and-tasks) · [Physical tests](RESULTS-SESSION.txt) · [Design references](DESIGN.md#interaction-and-visual-design)
 
+[Shared Blood code](PORT.md#connecting-rboxb) supplies directory enumeration, process status, disk accounting and SSH authentication. The desktop uses a [pinned applet source revision](platform/rboxb.py) at build time. The independent PQC models remain in verification targets.
+
 Terminal runs five standalone ARM64 [rboxb](https://github.com/atlury/rboxb) tools. Click a command or press Up to recall it. The target is an all-Blood desktop. The session still links Linux C adapters, libc, libdrm and ALSA. The VM demo, gallery, toolkit tests and private agent screens run separately.
 
 The optional [VC4 game window](platform/VC4.md) supports focused keyboard and relative mouse input. Click inside the window or press F12 to capture, and press F12 to release. Trusted Pi sessions can use a zero-copy hardware overlay. The standard USB launcher remains unchanged.
@@ -90,7 +92,7 @@ Verified inside Ubuntu 24.04 Linux `6.8.0-117-generic x86_64` (`colima` profile 
 
 - **Real Linux header ABI check (`tests/linux_abi_check.py`):** `29` constants in `src/linux_abi.blood` verified via `_Static_assert` (caught & fixed swapped `EPOLL_CTL_DEL=2` / `EPOLL_CTL_MOD=3`!).
 - **Real Linux kernel `seccomp` BPF enforcement (`tests/linux_seccomp_live.py`):** allowed syscalls wrote `OK` (`exit 0`); forbidden `getpid` was killed by the kernel with `SIGSYS (31)`.
-- [Linux results](RESULTS-LINUX.txt) list sizes of the nine standalone executables and the tests run against them.
+- [Linux results](RESULTS-LINUX.txt) list sizes of the ten standalone executables and the tests run against them.
 - **Two-process `AF_UNIX` PQC wire exchange (`tests/pqc_ipc_test.py`):** separate server & client OS processes perform FIPS 203 `ML-KEM-768` handshake (`ek=1184B`, `ct=1088B`, `ss=32B`, streaming `SHAKE-128` `SampleNTT`), FIPS 204 `ML-DSA-65`-signed `SsoToken` verification (`sig=3309B`), `"RBP2"` v2 transcript-bound (`H(ek || ct)`) separate `k_enc`/`k_mac` streaming `SHAKE-256` framing, and live replay/tamper/permission rejection (`rbp2_v2=ok`).
 - **Live Blood Linux kernel harness (`tests/linux_live.blood` → `rbd-linux-live`):** `memfd_create` + `F_ADD_SEALS` (`EPERM` on write after seal), `eventfd` + `epoll_wait`, and `AF_UNIX` `socketpair` `rbd-auth`/`rbd-share` exchange (`memfd_seal=ok epoll_eventfd=ok af_unix_share=ok`).
 - **Live Linux `SCM_RIGHTS` + `timerfd` + `signalfd` + `seccomp` harness (`tests/linux_scm_live.c`):** `EINTR`-safe `write_all`/`read_all`/`waitpid_retry`, sealed `memfd` FD passed across forked OS processes via `sendmsg`/`recvmsg` `SCM_RIGHTS` (`EPERM` on write after seal), `timerfd_create`/`timerfd_settime` expiry, `signalfd` `SIGUSR1` receipt, and forked kernel `seccomp-bpf` killing forbidden `SYS_getpid` (`scm_rights_memfd=ok timerfd=ok signalfd=ok seccomp_sigsys=31`).
@@ -160,6 +162,6 @@ Measured peak RSS, clock-independent counters (`/usr/bin/time -l`), and REPL thr
 
 Run `./verify.sh` for macOS and `./verify-linux.sh` with the local Linux image and compiler volume. The separate QEMU script uses the cached Alpine kernel and modules or provisions them with Docker.
 
-- [macOS report](RESULTS.txt) covers nine binaries, eight Lean files, finite checks and compiler rejection tests. [FrameCredit.tla](proofs/FrameCredit.tla) is a separate model.
+- [macOS report](RESULTS.txt) covers ten binaries, nine Lean files, finite checks and compiler rejection tests. [FrameCredit.tla](proofs/FrameCredit.tla) is a separate model.
 - [Linux report](RESULTS-LINUX.txt) covers Linux execution and comparison with the seven checked-in reference frames. A reference image change requires deliberate review.
 - A model check establishes its declared cases. The tests do not establish unrestricted race freedom, end-to-end security, perfect A/V sync or general toolkit compatibility.

@@ -26,6 +26,7 @@ int rbd_minute(int mode);
 int rbd_next(uint8_t *data,size_t cap);
 int rbd_look(void);
 int rbd_connect(void);
+int rbd_observe(int reply,uint8_t *data,size_t cap);
 int rbd_size(void);
 int rbd_button_action(const char *name,size_t n,const char *cmd,size_t len,unsigned role,unsigned state,int x,int y,int r,int b);
 int rbd_display(const char *value,size_t len,int x,int y,int r,int b);

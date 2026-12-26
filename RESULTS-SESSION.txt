@@ -1,3 +1,43 @@
+Pi Zero 2 W and Apple silicon | Shared applet sources, 2026-12-26
+  Applet source         652a4dc46ebba1120fb8426a357c12bdef249dea
+  ARM64 rbd-session     571720 bytes, up 32720 from the previous 539000
+  SHA-256               b5d205143ac558ed525a2acb97c4e395ebeb56defbe98896fd7cf454a08f1b7f
+  ARM64 rbd-link        292888 bytes
+  SHA-256               f436526e9f30499fe463a929b7eebc74af0e25c8a411bfb4503a98bf094225df
+  ARM64 rbd-stream      710760 bytes
+  SHA-256               ea4b95aec97c6a31c52e4835a74d8e0591eb359c47ee22bb01bc990e49ebb1d7
+  Native checks         20 Blood tests, including global ordering across /usr/bin
+                        pages, and document_test.c on the unprivileged Pi.
+                        Tasks and Tracker use filtered Blood services. The
+                        permission profiles and five Terminal slots are unchanged.
+  Extra Blood checks    A temporary test package checked all 251559 combinations
+                        of total, free, available in 0..32 inclusive and block
+                        sizes 0, 1, 512, 4096, 16384, 65536, UINT64_MAX.
+                        It also checked kernel threads without RSS, distinct
+                        real and effective UIDs, PID mismatch and wrong units.
+  Remote checks         Mac and Pi loopback tests checked SSH in both directions,
+                        mismatched keys, self-pins, replay, media, idle audio
+                        mixing and EOF. No physical audio output was measured.
+  Reproducible build    All 19 ARM64 applets and the separate zpk candidate
+                        matched byte for byte across two builds. Building all
+                        three desktop binaries above from a clean tree beside
+                        a bare applet repository reproduced the listed hashes.
+  Desktop regression    27 windows on each of two isolated sessions. Control
+                        trees had 233 and 232 nodes. All 27 views replayed.
+                        Activity differed across live samples. Session tests passed.
+  Applet checks         ps matched a waiting child in /proc. The board ran
+                        five Terminal tools and read-only storage, link, USB,
+                        socket, radio and memory reports. A local NTP fixture
+                        returned a valid and a truncated response. gpgv accepted
+                        three SLH-DSA fixtures and rejected changed documents.
+                        SSH suite queries and public key export passed.
+  Package separation    A temporary root held two signed test packages, one
+                        carrying uname and one rbd-session. The ARM64 zpk
+                        candidate simulated the tools install, then installed
+                        and audited both packages. Removing the desktop left
+                        the expected uname bytes.
+                        No distribution recipe, live upgrade or physical seat test.
+
 Pi Zero 2 W and Apple silicon | Local control views and interactive app audio, 2026-12-26
   Mac rbd-present       158088 bytes
   SHA-256               fa26c13035ea9733aee9612fc347c876a4ae6c28920d000fc7d89d7c2b255452

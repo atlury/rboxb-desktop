@@ -5,8 +5,6 @@ from pathlib import Path
 import os, re, subprocess as sp, sys, tarfile, tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import build
-
 TARGET = "aarch64-unknown-linux-gnu"
 def builder(*args):
     image=os.environ.get("RBD_BUILD_IMAGE","")
@@ -46,9 +44,9 @@ if test -f bridge.c; then
     aarch64-linux-gnu-gcc -Os -Wall -Wextra -Werror -fPIE -ffunction-sections -fdata-sections -fstack-protector-strong -D_FORTIFY_SOURCE=2 -c bridge.c
 fi
 aarch64-linux-gnu-gcc -pie -s -Wl,--gc-sections,-z,max-page-size=4096,-z,separate-code,--build-id=none,-z,relro,-z,now,-z,noexecstack *.o $libs -lm -ldl -lpthread -o app
-# A viewer must reject EOF before the first drawing.
+# Check each program's startup contract on the target ISA.
 rc=0
-qemu-aarch64 -L /usr/aarch64-linux-gnu -cpu cortex-a53 ./app </dev/null >/dev/null || rc=$?
+qemu-aarch64 -L /usr/aarch64-linux-gnu -cpu cortex-a53 ./app $args </dev/null >/dev/null || rc=$?
 test "$rc" = "$expected"
 cat app"""
 
@@ -61,15 +59,19 @@ def a53_ir(ir):
             key,value=attr.groups()
             if (key,value) in {(b"target-features",b"+v8.2a,+dotprod,+lse"),(b"target-cpu",b"generic")}:
                 return b""
-            if key==b"target-features" and value in (b"+v8.2a,+dotprod,+lse,+aes",b"+v8.2a,+dotprod,+lse,+sha2"):
+            optional={
+                b"+sha2": {b"sha256_arm",b"sha1_arm"},
+                b"+sha3": {b"sha512_arm"},
+                b"+aes": {b"aes_ctr_arm",b"aes_ctr_mk_arm",b"crc32_arm_clmul",b"crc32_arm_clmul_fold",
+                          b"crc32_ieee_arm",b"ghash_arm",b"ghash_bswap16",b"ghash_gmul1",b"ghash_gred",b"ghash_pows_arm"},
+            }
+            feature=value.removeprefix(b"+v8.2a,+dotprod,+lse,")
+            if key==b"target-features" and feature!=value and feature in optional:
                 group=line.split()[1]
                 users=re.findall(rb"^define internal fastcc [^@\n]+@__blood_(\w+)\([^\n]* "+group+rb" ",ir,re.M)
-                allowed={b"sha256_arm"} if value.endswith(b"sha2") else {
-                    b"aes_ctr_arm",b"aes_ctr_mk_arm",b"crc32_arm_clmul",b"ghash_arm",
-                    b"ghash_bswap16",b"ghash_gmul1",b"ghash_gred",b"ghash_pows_arm"}
-                if users and set(users)<=allowed and len(users)==len(re.findall(rb"^define .*? "+group+rb"\b",ir,re.M)):
-                    return b'"target-features"="'+value.split(b",")[-1]+b'"'
-            raise ValueError("Review new Blood target attributes")
+                if users and set(users)<=optional[feature] and len(users)==len(re.findall(rb"^define .*? "+group+rb"\b",ir,re.M)):
+                    return b'"target-features"="'+feature+b'"'
+            raise ValueError(f"Review new Blood target attributes {attr[0]}")
         return re.sub(rb'"(target-(?:cpu|features))"="([^"]*)"',feature,line)
     result=re.sub(rb"^attributes #[0-9]+ = \{[^{}\n]*\}$",rewrite,ir,flags=re.M)
     if re.search(rb'"target-(?:cpu|features)"=',re.sub(rb'^attributes #[0-9]+ = \{[^{}\n]*\}$',b"",result,flags=re.M)):
@@ -85,23 +87,28 @@ def compile_shard(path):
            input=a53_ir(ir),check=True,timeout=90)
     return obj
 
-def program(name, output, prepare=build.package, shim=None):
+def program(name, output, prepare=None, shim=None, *, help_only=False, compiler=None):
+    if compiler is None:
+        import build
+        compiler=build.blood
+        if prepare is None: prepare=build.package
+    audio=name=="rbd-present"
+    expect=int(audio or name=="rbd-view")
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile() as buf:
         pkg = Path(tmp)
         prepare(pkg, name)
-        build.blood(pkg, "check")
-        build.blood(pkg, "build", "--target", TARGET, "--release", "--emit", "ir", "-o", "ir")
+        compiler(pkg, "check")
+        compiler(pkg, "build", "--target", TARGET, "--release", "--emit", "ir", "-o", "ir")
         with tarfile.open(fileobj=buf,mode="w") as tar, ThreadPoolExecutor(max_workers=6) as pool:
             for obj in pool.map(compile_shard, sorted((pkg/"ir").glob("*.ll"))):
                 tar.add(obj,obj.name)
             if shim:
                 tar.add(shim,"bridge.c")
-                if name=="rbd-present":
+                if audio:
                     tar.add(shim.with_suffix(".h"),"rbd_client.h")
-        presenter=name=="rbd-present"
-        flags="libs=-lasound\n" if presenter else "libs=\n"
-        flags+="expected=1\n" if presenter or name=="rbd-view" else "expected=0\n"
-        data=link_app(buf,flags+LINK,audio=presenter)
+        flags="libs=-lasound\n" if audio else "libs=\n"
+        flags+=f"expected={expect}\nargs="+("--help" if help_only else "")+"\n"
+        data=link_app(buf,flags+LINK,audio=audio)
         with tempfile.NamedTemporaryFile(dir=output, delete=False) as f:
             f.write(data)
         Path(f.name).chmod(0o755)
@@ -109,6 +116,7 @@ def program(name, output, prepare=build.package, shim=None):
         print(name, len(data), flush=True)
 
 if __name__ == "__main__":
+    import build
     out = Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
     for name in sys.argv[2:] or build.TARGETS:

@@ -1,10 +1,10 @@
 """Build the optional desktop SSH subsystem from pinned rboxb Blood modules."""
-import subprocess as sp, sys, tempfile
+import sys, tempfile
 from pathlib import Path
-from arm64 import build, program
+from arm64 import program
+import build
 
-REVISION="f1a7361feab41e619c140c25a78857d32b36c346"
-CLI=build.ROOT.parent/"rboxb"
+from rboxb import include
 
 def prepare(pkg,name):
     streaming=name=="rbd-stream"
@@ -12,9 +12,7 @@ def prepare(pkg,name):
         build.package(pkg,"rbd-view")
         (pkg/"view_main.blood").unlink()
         (pkg/"stream_test.blood").write_bytes((build.ROOT/"tests/stream_test.blood").read_bytes())
-    for mod in ("mlcommon","kem","signature","packet","exchange"):
-        data=sp.check_output(["git","-C",CLI,"show",f"{REVISION}:linux/{mod}.blood"])
-        (pkg/(mod+".blood")).write_bytes(data)
+    include(pkg,"SSH_PEER")
     files=["channel","stream","seat","scanlines","edge","media","mixer"] if streaming else ["channel","link"]
     for mod in files:
         (pkg/(mod+".blood")).write_bytes((build.ROOT/"platform"/(mod+".blood")).read_bytes())

@@ -55,7 +55,10 @@ int rbd_connect(void) {
     static const char *const names[]={"",RBD_APPS(RBD_NAME)};
 #undef RBD_NAME
     prctl(PR_SET_NAME,names[win.win_id]);
-    if (prctl(PR_SET_DUMPABLE,0) || signal(SIGCHLD,SIG_IGN)==SIG_ERR || attach_service() || restrict_panel(0)) return -1;
+    if (prctl(PR_SET_DUMPABLE,0) || signal(SIGCHLD,SIG_IGN)==SIG_ERR) return -1;
+    int role=attach_service();
+    if (role) return role;
+    if (restrict_panel(0)) return -1;
     if (open("/dev/null",O_RDONLY)!=-1 || errno!=EPERM ||
         syscall(SYS_kill,getpid(),0)!=-1 || errno!=EPERM ||
         socket(AF_UNIX,SOCK_STREAM,0)!=-1 || errno!=EPERM) return -1;
@@ -190,57 +193,8 @@ int rbd_wait(uint8_t *data,size_t cap) {
     return msg.h.len;
 }
 
-// Public places only, including their actual file types. Report truncation explicitly.
-static int by_name(const void *a,const void *b) { return strcmp(a,b); }
 struct listing { char path[16], filter[129]; unsigned page; };
-static int places_list(const struct listing *q,char *dst) {
-    const char *places[]={"/","/usr","/usr/bin","/etc","/home","/lib"};
-    const char *path=NULL;
-    if (win.win_id!=APP_TRACKER || q->path[15] || q->filter[128] || q->page>65535) return -1;
-    int skip=64*q->page;
-    for (size_t i=0;i<sizeof places/sizeof *places;i++)
-        if (!strcmp(q->path,places[i])) path=places[i];
-    if (!path) return -1;
-    int fd=open(path,O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-    if (fd<0) return -1;
-    DIR *d=fdopendir(fd);
-    if (!d) { close(fd); return -1; }
-    memset(dst,0,LIMIT);
-    int count=0,more=0,capacity=0;
-    char *rows=NULL;
-    for (;;) {
-        errno=0;
-        struct dirent *e=readdir(d);
-        if (!e) { if (errno) count=-1; break; }
-        const char *s=e->d_name;
-        if (*s=='.' || !strcasestr(s,q->filter)) continue;
-        size_t n=strlen(s);
-        if (n>61) { more|=2; continue; }
-        int ok=1;
-        for (size_t i=0;i<n;i++) if (s[i]<32 || s[i]>126) ok=0;
-        if (!ok) { more|=2; continue; }
-        if (count==capacity) {
-            if (capacity==65536) { count=-1; break; }
-            capacity=capacity?capacity*2:64;
-            char *next=realloc(rows,64*capacity);
-            if (!next) { count=-1; break; }
-            rows=next;
-        }
-        char *p=rows+count++*64;
-        memset(p,0,64);
-        memcpy(p,s,n);
-        p[62]=n; p[63]=e->d_type==DT_DIR?1:e->d_type==DT_LNK?2:e->d_type==DT_REG?3:0;
-    }
-    closedir(d);
-    if (count>skip) {
-        qsort(rows,count,64,by_name);
-        count-=skip;
-        if (count>64) { count=64; more|=1; }
-        memcpy(dst,rows+skip*64,64*count);
-    } else if (count>=0) count=0;
-    free(rows);
-    return count<0?-1:count+more*256;
-}
+_Static_assert(offsetof(struct listing,page)==148 && sizeof(struct listing)==152,"Tracker request");
 
 static int plain_text(const unsigned char *data,size_t len) {
     if (len>LIMIT) return 0;
@@ -362,66 +316,9 @@ static DIR *directory(const char *path) {
     return dir;
 }
 
-// Fixed, read-only /proc snapshot. Never read command arguments or environments.
-struct task { uint32_t pid,rss,anon; uint16_t threads,uid; char name[15],state; };
-_Static_assert(sizeof(struct task)==32,"Tasks record");
-static int tasks(char *dst) {
-    DIR *root=directory("/proc");
-    if (!root) return -1;
-    struct task rows[127];
-    uint64_t meta[4]={0,0,display_time(),0}; // readable, unavailable, time, threads
-    size_t count=0;
-    struct dirent *e;
-    while ((e=readdir(root))) {
-        const char *s=e->d_name;
-        if (!*s || strlen(s)>10 || strspn(s,"0123456789")!=strlen(s)) continue;
-        char path[32],buf[4096];
-        snprintf(path,sizeof path,"%.10s/status",s);
-        int fd=openat(dirfd(root),path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
-        if (fd<0) { meta[1]++; continue; }
-        ssize_t n=read(fd,buf,sizeof buf-1);
-        close(fd);
-        if (n<=0) { meta[1]++; continue; }
-        buf[n]=0;
-        struct task row={.uid=UINT16_MAX};
-        char *rest=buf,*line;
-        while ((line=strsep(&rest,"\n"))) {
-            if (!strncmp(line,"Name:\t",6)) {
-                for (int j=0;j<15 && line[6+j];j++) {
-                    unsigned char ch=line[6+j];
-                    row.name[j]=ch>=32 && ch<127?ch:'?';
-                }
-            } else if (!strncmp(line,"Pid:",4)) row.pid=strtoul(line+4,NULL,10);
-            else if (!strncmp(line,"VmRSS:",6)) row.rss=strtoul(line+6,NULL,10);
-            else if (!strncmp(line,"RssAnon:",8)) row.anon=strtoul(line+8,NULL,10);
-            else if (!strncmp(line,"State:\t",7) && line[7]) row.state=line[7];
-            else if (!strncmp(line,"Uid:",4)) {
-                unsigned long uid=strtoul(line+4,NULL,10);
-                if (uid<UINT16_MAX) row.uid=uid;
-            } else if (!strncmp(line,"Threads:",8)) {
-                unsigned long threads=strtoul(line+8,NULL,10);
-                if (threads<UINT16_MAX) row.threads=threads;
-            }
-        }
-        if (!row.pid || !row.threads) { meta[1]++; continue; }
-        meta[0]++;
-        meta[3]+=row.threads;
-        if (count<127) rows[count++]=row;
-        else {
-            size_t least=0;
-            for (size_t i=1;i<count;i++) if (rows[i].rss<rows[least].rss) least=i;
-            if (row.rss>rows[least].rss) rows[least]=row;
-        }
-    }
-    closedir(root);
-    memcpy(dst,meta,sizeof meta);
-    memcpy(dst+sizeof meta,rows,count*sizeof *rows);
-    return sizeof meta+count*sizeof *rows;
-}
-
 // Ship only local, explicitly named mount points and capacity counters.
-struct volume { uint64_t size,free,available,files; char name[16],type[16],path[32]; };
-_Static_assert(sizeof(struct volume)==96,"Storage record");
+struct volume { uint64_t blocks,free,available,files; char name[16],type[16],path[32]; uint64_t unit; };
+_Static_assert(sizeof(struct volume)==104,"Storage record");
 static int storage(unsigned char *out) {
     int fd=open("/proc/self/mounts",O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
     if (fd<0) return -1;
@@ -430,16 +327,13 @@ static int storage(unsigned char *out) {
     struct mntent m;
     char buf[2048];
     int used=0;
-    while (used<8*96 && getmntent_r(f,&m,buf,sizeof buf)) {
+    while (used<8*(int)sizeof(struct volume) && getmntent_r(f,&m,buf,sizeof buf)) {
         const char *p=m.mnt_dir;
         if (strcmp(p,"/") && strcmp(p,"/media/boot") && strcmp(p,"/run") && strcmp(p,"/dev/shm") &&
             strcmp(p,"/tmp") && strcmp(p,"/var/lib/rboxb-desktop/store")) continue;
         struct statvfs v;
-        if (statvfs(p,&v) || !v.f_blocks || !v.f_frsize || v.f_blocks>UINT64_MAX/v.f_frsize ||
-            v.f_bfree>v.f_blocks || v.f_bavail>v.f_bfree || v.f_ffree>v.f_files) continue;
-        struct volume row={v.f_blocks*v.f_frsize/1024,v.f_bfree*v.f_frsize/1024,
-            v.f_bavail*v.f_frsize/1024,v.f_files-v.f_ffree,{0},{0},{0}};
-        if (!row.size) continue;
+        if (statvfs(p,&v) || !v.f_blocks || v.f_ffree>v.f_files) continue;
+        struct volume row={v.f_blocks,v.f_bfree,v.f_bavail,v.f_files-v.f_ffree,{0},{0},{0},v.f_frsize};
         snprintf(row.name,sizeof row.name,"%.15s",strrchr(m.mnt_fsname,'/')?strrchr(m.mnt_fsname,'/')+1:m.mnt_fsname);
         snprintf(row.type,sizeof row.type,"%.15s",m.mnt_type);
         snprintf(row.path,sizeof row.path,"%.31s",p);
@@ -487,7 +381,6 @@ static int fetch(unsigned id,const char *cmd,unsigned char *out) {
             identity,nnp==1?"yes":"no",d>=0?"ready":"unavailable",
             (long)getpid(),(s.freeswap*s.mem_unit)>>20,time(NULL)<1577836800?"check date":"set");
     }
-    if (id==APP_TASKS) return tasks(dst);
     if (id==APP_DRIVE || id==APP_DISK) return storage(out);
     if (id==APP_POWER) {
         char ch=0;
@@ -594,12 +487,6 @@ static int serve(struct message *m,size_t n) {
         if (!name || (m->op==LOAD && n)) return -1;
         return document(name,m->op==SAVE,m->data,n);
     }
-    if (m->op==LIST) {
-        struct listing q;
-        if (n!=sizeof q) return -1;
-        memcpy(&q,m->data,n);
-        return places_list(&q,(char *)m->data);
-    }
     if (n>=sizeof cmd) return -1;
     memcpy(cmd,m->data,n);
     if (m->op==FETCH && !memchr(cmd,0,n)) return fetch(win.win_id,cmd,m->data);
@@ -654,6 +541,7 @@ static int attach_service(void) {
         pthread_detach(worker);
     }
     if ((win.win_id==APP_TERM && pin_tools()) || restrict_panel(1)) _exit(1);
+    if (win.win_id==APP_TASKS || win.win_id==APP_TRACKER) return 256+win.win_id;
     for (;;) {
         struct message m={0};
         ssize_t n=TEMP_FAILURE_RETRY(recv(3,&m,sizeof m,MSG_TRUNC));
@@ -675,12 +563,38 @@ static int attach_service(void) {
                 if (TEMP_FAILURE_RETRY(send(3,pic+HEADER+off,FRAME_CHUNK,MSG_NOSIGNAL))!=FRAME_CHUNK) _exit(1);
             continue;
         }
-        int op=m.op;
         m.op=serve(&m,n-sizeof m.op);
         size_t size=sizeof m.op;
-        if (m.op>0) size+=op==LIST?LIMIT:m.op;
+        if (m.op>0) size+=m.op;
         if (size>sizeof m || TEMP_FAILURE_RETRY(send(3,&m,size,MSG_NOSIGNAL))!=(ssize_t)size) _exit(1);
     }
+}
+
+// The Blood readers inherit the same filtered broker socket and limits.
+int rbd_observe(int reply,uint8_t *data,size_t cap) {
+    int list=win.win_id==APP_TRACKER;
+    if ((!list && win.win_id!=APP_TASKS) || cap!=LIMIT || reply>LIMIT) return -1;
+    struct message m={.op=reply};
+    if (reply!=-2) {
+        size_t n=reply>0?(list?LIMIT:reply):0;
+        memcpy(m.data,data,n);
+        n+=sizeof m.op;
+        if (TEMP_FAILURE_RETRY(send(3,&m,n,MSG_NOSIGNAL))!=(ssize_t)n) return -1;
+    }
+    ssize_t size=TEMP_FAILURE_RETRY(recv(3,&m,sizeof m,MSG_TRUNC));
+    memset(data,0,cap);
+    if (list) {
+        struct listing q;
+        if (size!=sizeof m.op+sizeof q || m.op!=LIST) return -1;
+        memcpy(&q,m.data,sizeof q);
+        if (q.path[15] || q.filter[128] || q.page>65535) return -1;
+        memcpy(data,&q,sizeof q);
+    } else {
+        if (size!=sizeof m.op+7 || m.op!=FETCH || memcmp(m.data,"refresh",7)) return -1;
+        uint64_t now=display_time();
+        memcpy(data+16,&now,sizeof now);
+    }
+    return 0;
 }
 
 static int request(int op,const void *input,size_t n,void *out,size_t cap) {

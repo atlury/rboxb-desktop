@@ -97,20 +97,29 @@ int main(void) {
         }
         assert(waitpid(check,&status,0)==check && WIFEXITED(status) && !WEXITSTATUS(status));
     }
-    win.win_id=APP_TRACKER;
-    struct listing view={.path="/usr/bin"};
-    char previous[64]={0};
-    int batch;
-    do {
-        batch=places_list(&view,(char *)data);
-        assert(batch>=0);
-        for (int i=0;i<(batch&255);i++) {
-            char *name=(char *)data+64*i;
-            assert(strcmp(previous,name)<0);
-            strcpy(previous,name);
-        }
-        view.page++;
-    } while (batch&256);
+    // The real directory ordering test is in observations.blood.
+    int pair[2];
+    assert(!socketpair(AF_UNIX,SOCK_SEQPACKET,0,pair));
+    check=fork();
+    assert(check>=0);
+    if (!check) {
+        close(pair[0]);
+        assert(dup2(pair[1],3)==3);
+        win.win_id=APP_TRACKER;
+        assert(!restrict_panel(1));
+        assert(!rbd_observe(-2,data,LIMIT) && !strcmp((char *)data,"/usr/bin"));
+        assert(rbd_observe(0,data,LIMIT)<0);
+        _exit(0);
+    }
+    close(pair[1]);
+    struct { int op; struct listing q; } view={LIST,{.path="/usr/bin"}};
+    assert(send(pair[0],&view,sizeof view,0)==sizeof view);
+    view.q.page=65536;
+    assert(send(pair[0],&view,sizeof view,0)==sizeof view);
+    int result;
+    assert(recv(pair[0],&result,sizeof result,0)==sizeof result && result==0);
+    close(pair[0]);
+    assert(waitpid(check,&status,0)==check && WIFEXITED(status) && !WEXITSTATUS(status));
     char old[48];
     snprintf(old,sizeof old,".save-%ld",(long)getpid());
     assert(!publish(d,old,"x",1,1));

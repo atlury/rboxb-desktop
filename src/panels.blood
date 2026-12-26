@@ -1,6 +1,7 @@
 namespace rbd
 
 extern service PanelIO {
+    fn observe(reply:i32,mut data:[u8]) -> i32 = "rbd_observe"
     fn connect() -> i32 = "rbd_connect"
     fn look() -> i32 = "rbd_look"
     fn size() -> i32 = "rbd_size"
@@ -221,6 +222,22 @@ fn run_panel() -> u8 needs { PanelIO, std.sys.Fs, std.os.Libc } {
     // Resolve the native stat layout before entering the renderer filter.
     let _=std.os.host_cpu()
     let role=PanelIO.connect()
+    if role==256+PANEL_TRACKER.to_i32() || role==256+PANEL_TASKS.to_i32() {
+        let reply:i32= -2
+        let data=[0u8;4096]
+        while PanelIO.observe(reply,mut data)==0 {
+            reply=try {
+                if role==256+PANEL_TASKS.to_i32() { task_report(mut data)? }
+                else {
+                    let query=data
+                    data=[0u8;4096]
+                    let page=query[148].to_u64()+256*query[149].to_u64()
+                    place_page(query[..query[..].find_byte(0,16,0)],query[16..query[..].find_byte(16,145,0)],page,mut data)?
+                }
+            } catch { _=> -1 }
+        }
+        return 0
+    }
     if role<1 || role>APPS.to_i32() { return 1 }
     let id=role.to_u8()
     let app=PanelState { id:id,page:if id==PANEL_TASKS { 1u32 } else { 0u32 } }

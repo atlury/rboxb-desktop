@@ -2,7 +2,9 @@
 from pathlib import Path
 import re, sys, tarfile, tempfile
 from concurrent.futures import ThreadPoolExecutor
-from arm64 import build, TARGET, compile_shard, link_app
+from arm64 import TARGET, compile_shard, link_app
+import build
+from rboxb import include
 
 def signature(args):
     if args=="void":
@@ -17,7 +19,7 @@ header=Path(__file__).with_suffix(".h").read_text()
 ABI={name:signature(args) for name,args in re.findall(r"^int rbd_(\w+)\(([^)]*)\);$",header,re.M)}
 
 def package(folder):
-    build.TARGETS["rbd-session"] = (build.CORE_MODULES + ["desktop","tray","accessories","utilities","activity","native","extra","documents","panels","pointer","session"], [".Env", ".Fs"])
+    build.TARGETS["rbd-session"] = (build.NATIVE + ["observations","desktop","tray","accessories","utilities","activity","native","extra","documents","panels","pointer","session"], [".Env", ".Fs"])
     apps=re.findall(r'^\s*X\(([A-Z]+),"([^"]+)"\)',(build.ROOT/"platform/apps.h").read_text(),re.M)
     if len(apps)!=27 or len({k for k,_ in apps})!=len(apps) or len({n for _,n in apps})!=len(apps):
         raise ValueError("Check application IDs")
@@ -27,6 +29,7 @@ def package(folder):
     code.append('fn panel_name(id:u8) -> [u8] {\n    if id==PANEL_GAME { return b"Vulkan   F12 capture / release" }')
     code.extend(f'    if id==PANEL_{k} {{ return b"{n}" }}' for k,n in apps)
     (folder/"apps.blood").write_text("\n".join(code)+'\n    b""\n}\n')
+    include(folder,"OBSERVATIONS")
     build.package(folder, "rbd-session", '", "'.join("rbd_"+name for name in ABI))
 
 def check_abi(shards):
@@ -48,6 +51,7 @@ if __name__ == "__main__":
         pkg = Path(tmp)
         package(pkg)
         build.blood(pkg, "check")
+        print(build.blood(pkg, "test").strip())
         build.blood(pkg, "build", "--target", TARGET, "--release", "--emit", "ir", "-o", "ir")
         shards = sorted((pkg/"ir").glob("*.ll"))
         check_abi(shards)

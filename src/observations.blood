@@ -1,0 +1,117 @@
+namespace rbd
+
+// The isolated reader gets one fixed query at a time. Paths come from the
+// same six entries that Tracker shows. No renderer supplies a path to open.
+const PLACES:[str;6]=["/","/usr","/usr/bin","/etc","/home","/lib"]
+
+fn place_page(path:[u8],filter:[u8],page:u64,mut out:[u8]) -> i32 needs { std.os.Libc } fails { std.os.Errno } {
+    let allowed=false
+    for item in PLACES { if std.bytes.eq(path,item) { allowed=true } }
+    if !allowed || page>65535 || filter.len>128 || out.len!=4096 { return -1 }
+    let dir=std.os.DirFd.open_dir_nofollow_bytes(path)?
+    defer std.os.DirFd.close(move dir)?
+    let cur=std.os.DirCursor.new()
+    let buf=std.bytes.Bytes.new()
+    let rows:Vec<[u8;64]>=Vec.new()
+    let flags=0i32
+    while rb.next_name(mut cur,dir,mut buf,false,true)? is .Some(e) {
+        let s=buf.view_range(e.name_off,e.name_off+e.name_len)
+        if search_rank(s,filter)==2 { continue }
+        let visible=s.len<=61
+        for j:u64 in 0..s.len { if s[j]<32 || s[j]>126 { visible=false } }
+        if !visible { flags=512; continue }
+        if rows.len()==65536 { return -1 }
+        let row=[0u8;64]
+        for j:u64 in 0..s.len { row[j]=s[j] }
+        row[62]=s.len.to_u8()
+        row[63]=if e.dtype==4 { 1u8 } else if e.dtype==10 { 2u8 } else if e.dtype==8 { 3u8 } else { 0u8 }
+        rows.push(row)
+    }
+    let skip=64*page
+    if skip>=rows.len() { return flags }
+    rows.sort_by(|a:[u8;64],b:[u8;64]| -> std.Ordering { std.bytes.cmp(a[..62],b[..62]) })
+    let n=rows.len()-skip
+    if n>64 { flags+=256; n=64 }
+    for i:u64 in 0..n { for j:u64 in 0..64 { out[i*64+j]=rows[skip+i][j] } }
+    flags+n.to_i32()
+}
+
+fn store_le(mut out:[u8],pos:u64,n:u64,width:u64) {
+    for j:u64 in 0..width { out[pos+j]=((n>>(8*j))&255).to_u8() }
+}
+
+fn read_task(root:std.os.DirFd,name:[u8],pid:u64) -> rb.TaskStatus needs { std.os.Libc } fails { std.os.Errno } {
+    let dir=root.open_dir_at_nofollow_bytes(name)?
+    defer std.os.DirFd.close(move dir)?
+    let fd=dir.open_at_bytes(b"status",std.os.o_nofollow() | std.os.O_NONBLOCK,0)?
+    defer std.os.close(move fd)?
+    let buf=[0u8;8192]
+    let raw=std.bytes.Bytes.new()
+    loop {
+        let n=fd.read(mut buf)?
+        if n==0 { break }
+        if n>65536-raw.len() { fail std.os.Errno { code:std.os.EINVAL } }
+        raw.push_bytes(buf[..n])
+    }
+    rb.task_status(raw.view_of(),pid)?
+}
+
+// Four counters followed by the 127 largest visible resident sets. Never
+// request arguments, environments or any file other than process status.
+fn task_report(mut out:[u8]) -> i32 needs { std.os.Libc } fails { std.os.Errno } {
+    let dir=std.os.DirFd.open_dir_nofollow_bytes(b"/proc")?
+    defer std.os.DirFd.close(move dir)?
+    let cur=std.os.DirCursor.new()
+    let buf=std.bytes.Bytes.new()
+    let rss=[0u64;127]
+    let seen=0u64; let missed=0u64; let threads=0u64
+    while rb.next_name(mut cur,dir,mut buf,false,true)? is .Some(e) {
+        let name=buf.view_range(e.name_off,e.name_off+e.name_len)
+        let at=0u64
+        let pid=try { std.bytes.parse_u64(name,10,mut at)? } catch { _=>continue }
+        if at!=name.len || pid==0 || pid>2147483647 { continue }
+        let t=try { read_task(dir,name,pid)? } catch { _=>{ missed+=1; continue } }
+        if t.threads>65535 || t.rss>4294967295 || t.anon>4294967295 { missed+=1; continue }
+        let slot=seen
+        seen+=1; threads+=t.threads
+        if slot>=127 {
+            slot=0
+            for j:u64 in 1..127 { if rss[j]<rss[slot] { slot=j } }
+            if t.rss<=rss[slot] { continue }
+        }
+        rss[slot]=t.rss
+        let p=(slot+1)*32
+        store_le(mut out,p,pid,4)
+        store_le(mut out,p+4,t.rss,4)
+        store_le(mut out,p+8,t.anon,4)
+        store_le(mut out,p+12,t.threads,2)
+        store_le(mut out,p+14,if t.uid<65535 { t.uid } else { 65535u64 },2)
+        for j:u64 in 0..15 { out[p+16+j]=t.name[j] }
+        out[p+31]=t.state
+    }
+    store_le(mut out,0,seen,8)
+    store_le(mut out,8,missed,8)
+    store_le(mut out,24,threads,8)
+    if seen>=127 { 4096 } else { (seen.to_i32()+1)*32 }
+}
+
+test "Tracker sorts the whole directory before paging and denies private paths" {
+    provide { std.os.Libc } {
+        let block=[0u8;4096]
+        assert place_page(b"/tmp",b"",0,mut block)?== -1
+        assert place_page(b"/usr",b"",65536,mut block)?== -1
+        let last=[0u8;62]
+        let page=0u64
+        loop {
+            let n=place_page(b"/usr/bin",b"",page,mut block)?
+            assert n>=0
+            for i:u64 in 0..(n%256).to_u64() {
+                let row=block[64*i..64*i+62]
+                assert std.bytes.cmp(last,row)==.Less
+                for j:u64 in 0..62 { last[j]=row[j] }
+            }
+            if (n&256)==0 { break }
+            page+=1
+        }
+    }
+}

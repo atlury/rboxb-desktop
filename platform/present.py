@@ -1,7 +1,8 @@
 """Build the native presentation process for Apple silicon or a Linux ARM64 RBD session."""
 import platform, subprocess as sp, sys, tempfile
 from pathlib import Path
-from arm64 import build, program
+from arm64 import program
+import build
 
 def prepare_arm(pkg,name):
     for module in ("media","player","pi_present"):

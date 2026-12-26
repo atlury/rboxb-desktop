@@ -43,19 +43,24 @@ The session hosts Deskbar and the switch palette. Each of the other 22 families 
 
 ### Connecting rboxb
 
-The [rboxb inventory](https://github.com/atlury/rboxb/tree/b5d6656/bin-linux-x86_64) contains 300 Linux x86-64 tools. Only uname, date, uptime, id and whoami have been adapted for the ARM64 [Terminal](platform/diagnostics.py), currently built from [f1a7361f](https://github.com/atlury/rboxb/tree/f1a7361feab41e619c140c25a78857d32b36c346). The other clients use Blood state and narrow platform services. A command name alone does not establish a desktop feature.
+The [applet suite](https://github.com/atlury/rboxb/tree/652a4dc46ebba1120fb8426a357c12bdef249dea) owns the reusable Blood sources. The native session and SSH adapters take the files named in its [component list](https://github.com/atlury/rboxb/tree/652a4dc46ebba1120fb8426a357c12bdef249dea/linux/components.py) at [one pinned revision](platform/rboxb.py). The desktop owns framing of window data, selection, drawing and interaction. Each service retains its existing permissions. No shared daemon or general command runner is needed.
+
+* Tracker and the Tasks reader use the same directory cursor as ls. Tracker accepts only the six displayed locations, filters before sorting, then pages the result. Tasks reads process status using the ps parser. It shows up to 127 rows and never requests arguments or environments.
+* Drive Setup and Disk Usage use df's checked block counts. The platform adapter collects the mount records. The renderer distinguishes used, reserved and available space.
+* The applet suite supplies the SSH client and server handshake. Desktop and package repositories have separate authenticated identities, channel protocols and access decisions.
+* Terminal still has five fixed programs. Extra ARM64 probes built for tests do not grant the session permission to run them.
 
 | Desktop operation | Reuse or extend | Missing work |
 |---|---|---|
-| Tasks and Activity | ps -J, free, vmstat, iostat, uptime | Check ARM64 field layouts and units. Keep live sampling on existing descriptors. |
-| Drive Setup and Disk Usage | lsblk -J, findmnt -J, blkid, df, du | Cross-build read-only probes. Add cancellable tree accounting and filesystem-specific format and repair support only with a separate write grant. Current sfdisk inspects images. |
+| Tasks and Activity | ps -J, free, vmstat, iostat, uptime | Keep live graph sampling on existing descriptors. The ps fields RSS and ANON use KiB. START counts clock ticks since boot. |
+| Drive Setup and Disk Usage | lsblk -J, findmnt -J, blkid, df, du | Add cancellable tree accounting and filesystem-specific format and repair support only with a separate write grant. Current sfdisk inspects images. |
 | Tracker, documents and archives | stat, find, file, cp, mv, diff, xxd, tar, unzip | Confine each request to approved objects and expose progress, cancellation and recovery. |
 | Logs | dmesg, logger, syslogd | The current view records window events only. Add scoped, redacted history with retention limits. |
-| Updates | Planned Blood zpk | Signed transaction plan, authorization, execution and restart recovery. Preview data must never authorize an update. |
+| Updates | Blood zpk | Signed transaction plan, authorization, execution and restart recovery. Preview data must never authorize an update. |
 | Networking and hardware | ip, ss, rfkill, udhcpc, lsusb | Wi-Fi association, audio route and volume control, device policy and hotplug. |
 | Calendar, To-Do, media, window management | Native Blood models and services | Event storage, recurrence, notifications and codecs. Keep rendering, input and real-time audio independent of command execution. |
 
-First port the three JSON probes. Validate bounded results and versions before updating a view. Use a separate broker with fixed executable identities, argument schemas, deadlines and output limits. Never let a renderer construct a shell command. For privileged operations, bind approval to a specific plan and recheck the target before committing.
+For future commands, validate bounded results and versions before updating a view. Use a separate broker with fixed executable identities, argument schemas, deadlines and output limits. Never let a renderer construct a shell command. For privileged operations, bind approval to a specific plan and recheck the target before committing.
 
 ### Eight engine areas
 
