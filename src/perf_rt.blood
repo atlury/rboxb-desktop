@@ -90,9 +90,7 @@ fn edge_fn_i64(ax: i32, ay: i32, bx: i32, by: i32, px: i32, py: i32) -> i64 {
 // D3D11/Vulkan top-left edge ownership rule (for CCW-normalized edge A->B).
 // Shared edge between two adjacent triangles has negated (dx, dy) -> owned by EXACTLY ONE triangle!
 fn is_top_left_edge(ax: i32, ay: i32, bx: i32, by: i32) -> bool {
-    let dy = by - ay
-    let dx = bx - ax
-    (dy == 0 && dx > 0) || (dy < 0)
+    by < ay || (by == ay && bx > ax)
 }
 
 // Incremental Pineda (1988) rasterizer with top-left fill rule (half-open pixel ownership,
@@ -170,6 +168,7 @@ fn raster_tri_count_32(x0: i32, y0: i32, x1: i32, y1: i32, x2: i32, y2: i32) -> 
 }
 
 fn perf_counterexample() -> u64 {
+    if !is_top_left_edge(std.i32.MIN,0,std.i32.MAX,0) || is_top_left_edge(0,std.i32.MIN,0,std.i32.MAX) { return 900 }
     // 1. Direct scanout for fullscreen opaque DMA-BUF; HW overlay for NV12 video; SW fallback without DMA-BUF.
     let game = ScanoutCandidate { fullscreen: true, opaque: true, has_dmabuf: true, format: FMT_XRGB8888 }
     if classify_scanout_path(game) != SCAN_DIRECT_SCANOUT { return 1 }

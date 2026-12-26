@@ -110,7 +110,7 @@ fn decompress(wire:[u8],prev:[u8],stride:u64,h:u64) -> std.bytes.Bytes fails { s
 // Checked when compiling either the host or the endpoint.
 type StreamProof = u64 where self == 0
 fn stream_counterexample() -> u64 {
-    if MAX_W*MAX_H*4!=MAX_PIXELS || 4*MAX_W>=16384 || HEADER+AUDIO_LIMIT+MAX_PIXELS>WINDOW.to_u64() { return 1 }
+    if MAX_W*MAX_H*4!=MAX_PIXELS || 4*MAX_W>=16384 || HEADER+AUDIO_LIMIT+32768+MAX_PIXELS>WINDOW.to_u64() { return 1 }
     for request:u8 in 0..4 {
         for share in [true,false] {
             for drawing in [true,false] {
@@ -146,7 +146,7 @@ fn stream_counterexample() -> u64 {
     for _:u64 in 0..4 { feedback(mut p,100000000) }
     if p.reduced || p.cool!=120 { return 6 }
     for i:i32 in 0..256 {
-        if detail(i,0)!=0 || detail(i,i)!= -detail(-i,-i) || detail(i,i)>i { return 5 }
+        if detail(i,-255)!=0 || detail(i,-i)!=0 || detail(i,0)!=0 || detail(i,i)!= -detail(-i,-i) || detail(i,i)>i { return 5 }
     }
     0
 }

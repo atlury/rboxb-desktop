@@ -119,7 +119,8 @@ fn compose_windows(mut fb:Framebuffer,m:WmManager,shelf:Shelf,tray:Tray,mouse:Se
         if !win.rolled {
             if fb.recording {
                 ids.push_byte(win.id)
-                view_op(mut fb,V_SLOT,client_rect(win),clip,rgba_black(),0,b"")
+                let slot=client_rect(win)
+                view_op(mut fb,V_SLOT,slot,slot,rgba_black(),0,b"")
             } else if !panel_copy(mut fb,win,t) { return false }
         }
     }
@@ -572,6 +573,18 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
 // Check every panel at all layout breakpoints, tab geometry, the initial
 // visibility masks and focus transitions when each extra panel is raised.
 fn session_counterexample() -> u64 {
+    let job=PanelState { page:PORTS,scroll:4,job:PanelJob { available:true,busy:true } }
+    if usb_refresh(job.page,job.job) { return 1580 }
+    job_result(mut job,4096)
+    if job.scroll!=0 || job.last.gap_start!=4096 || !usb_refresh(job.page,job.job) { return 1581 }
+    job.job.confirm=true
+    if usb_refresh(job.page,job.job) { return 1582 }
+    job.job.confirm=false;job.job.busy=true;job.job.files=true
+    job_result(mut job,-1)
+    if job.job.available || job.job.busy || job.job.files { return 1583 }
+    let signed=std.bytes.Bytes.new()
+    mouse_box(mut signed,std.i32.MIN,-1,4,3,b"Edge")
+    if !std.bytes.eq(signed.view_of(),b"target -2147483648 -1 4 3 Edge\n") { return 1598 }
     if PANEL_GAME!=APPS+1 || panel_icon(PANEL_GAME)==0 || panel_name(PANEL_GAME).len==0 { return 1599 }
     let widths: [i32;8]=[800,1280,1288,1289,1608,1609,1920,2560]
     let heights: [i32;6]=[600,799,800,979,980,1600]

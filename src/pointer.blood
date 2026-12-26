@@ -56,14 +56,14 @@ fn reshape(mut win: WmWindow,old: WmWindow) needs { SessionIO } {
 }
 
 fn mouse_box(mut text: std.bytes.Bytes,x:i32,y:i32,w:i32,h:i32,name:[u8]) {
-    text.push_str("target "); text.push_u64(x.to_u64()); text.push_byte(32)
-    text.push_u64(y.to_u64()); text.push_byte(32); text.push_u64(w.to_u64())
-    text.push_byte(32); text.push_u64(h.to_u64()); text.push_byte(32); text.push_bytes(name); text.push_byte(10)
+    text.push_str("target "); text.push_i64(x.to_i64()); text.push_byte(32)
+    text.push_i64(y.to_i64()); text.push_byte(32); text.push_i64(w.to_i64())
+    text.push_byte(32); text.push_i64(h.to_i64()); text.push_byte(32); text.push_bytes(name); text.push_byte(10)
 }
 
 fn mouse_tree(s:Seat,m:WmManager,work:Rect) needs { SessionIO } {
     let t=std.bytes.Bytes.new()
-    t.push_str("mouse "); t.push_u64(s.x.to_u64()); t.push_byte(32); t.push_u64(s.y.to_u64())
+    t.push_str("mouse "); t.push_i64(s.x.to_i64()); t.push_byte(32); t.push_i64(s.y.to_i64())
     t.push_byte(32); t.push_u64(s.target.to_u64()); t.push_byte(10)
     let id=panel_focus(m)
     if id!=0 {

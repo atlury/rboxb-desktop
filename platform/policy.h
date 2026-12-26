@@ -35,7 +35,11 @@ static int restrict_panel(int broker) {
         // Pin the diagnostic executables or the single audio executable.
         CASE(close,ARG(0),MATCH(5,!runtime),BPF_JUMP(BPF_JMP|BPF_JGE|BPF_K,5,1,0),RET(1),
              BPF_JUMP(BPF_JMP|BPF_JGT|BPF_K,9,0,1),RET(1),RET(!term)),
-        STD(sendto),STD(recvfrom),STD(recvmsg),STD(ppoll),RULE(getsockopt,media),
+        STD(sendto),STD(recvfrom),STD(recvmsg),STD(ppoll),
+        // A replacement surface is accepted only on the panel's packet socket.
+        CASE(getsockopt,ARG(0),BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,3,1,0),RET(media),
+             ARG(1),BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,SOL_SOCKET,1,0),RET(media),
+             ARG(2),MATCH(SO_TYPE,1),RET(media)),
         STD(exit_group),STD(exit),STD(munmap),STD(mremap),STD(madvise),STD(brk),
         STD(clock_gettime),STD(futex),STD(rt_sigreturn),STD(getpid),STD(gettid),STD(getrandom),
         STD(fstat),

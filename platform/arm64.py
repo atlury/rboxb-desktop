@@ -90,7 +90,7 @@ def a53_ir(ir):
     return result
 
 def compile_shard(path):
-    # Blood e68d4a12 also embeds the newer ISA in the function attributes.
+    # Blood 8abc57c9 also embeds the newer ISA in the function attributes.
     ir = path.read_bytes()
     obj = path.with_suffix(".o")
     sp.run(["clang","-x","ir","--target="+TARGET,"-mcpu=cortex-a53","-mno-outline-atomics",

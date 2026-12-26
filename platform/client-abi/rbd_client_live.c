@@ -38,13 +38,25 @@ int main(void) {
     RbdClientWin t;
     int fd[3];
     RbdWireHdr h;
-    if (rbd_win_create(&t, sv[1], 8, 16, 16) || rbd_recv_attach_dbl(sv[0], &h, fd)) return 21;
+    RbdClientWin offered;
+    if (rbd_win_create(&t, sv[1], 8, 16, 16) || !rbd_accept(&offered,sv[0],16,16) ||
+        rbd_recv_attach_dbl(sv[0], &h, fd) || rbd_win_close_requested(&t)) return 21;
     if (rbd_win_commit(&t) || rbd_recv_hdr(sv[0], &h)) return 22;
     if (rbd_win_wait_release(&t, 5) != -1 || errno != ETIMEDOUT || !rbd_win_commit(&t)) return 23;
     if (rbd_server_release(fd[2], h.epoch - 1) || !rbd_win_wait_release(&t, 100) || errno != EPROTO) return 24;
     if (rbd_server_release(fd[2], h.epoch) || rbd_win_wait_release(&t, 100) || !rbd_win_wait_release(&t, 0)) return 25;
     for (int i = 0; i < 3; ++i) close(fd[i]);
     rbd_win_destroy(&t);
+    // A full, undrained packet queue must expire without committing a frame.
+    int queue[2],size=4096;
+    if (socketpair(AF_UNIX,SOCK_SEQPACKET,0,queue) ||
+        setsockopt(queue[1],SOL_SOCKET,SO_SNDBUF,&size,sizeof size)) return 26;
+    int packets=0;
+    while (packets<256 && send(queue[1],"x",1,MSG_DONTWAIT)==1) packets++;
+    RbdClientWin blocked={.sock=queue[1],.size=4,.win_id=8,.epoch=1};
+    if (packets==256 || errno!=EAGAIN || rbd_win_commit(&blocked)!=-1 || errno!=ETIMEDOUT ||
+        blocked.pending || blocked.epoch!=1 || blocked.back) return 27;
+    close(queue[0]); close(queue[1]);
     pid_t pid = fork();
     if (pid < 0) return 2;
     if (pid == 0) {

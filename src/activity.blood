@@ -98,14 +98,19 @@ fn activity_panel(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs 
     aa_draw_text(mut fb,r.x1+14,r.y2-23,load.view_of(),12,false,t.muted,r)
 }
 
-fn task_value(data: [u8],i: u64,col: u32) -> u64 {
-    let p=i*32+col.to_u64()*4
-    if col==3 { return data[p].to_u64() | (data[p+1].to_u64()<<8) }
-    data[p].to_u64() | (data[p+1].to_u64()<<8) | (data[p+2].to_u64()<<16) | (data[p+3].to_u64()<<24)
+fn task_half(data:[u8],p:u64) -> u64 { data[p].to_u64() | (data[p+1].to_u64()<<8) }
+fn task_value(data:[u8],row:u64,col:u32) -> u64 {
+    if col<3 {
+        let p=row+col.to_u64()*4
+        return task_half(data,p) | (task_half(data,p+2)<<16)
+    }
+    let at=2*(col.to_u64()-3)
+    let n=task_half(data,row+12+at)
+    if data[row+31]&128==0 { n } else { n | (task_half(data,row+32+at)<<16) }
 }
 
 fn task_name(data: [u8],i: u64) -> [u8] {
-    let p=i*32+16
+    let p=i+16
     let n=0u64
     while n<15 && data[p+n]!=0 { n+=1 }
     data[p..p+n]
@@ -114,7 +119,7 @@ fn task_name(data: [u8],i: u64) -> [u8] {
 fn task_match(app:PanelState,i:u64) -> bool {
     let d=app.data[..app.count]
     let uid=task_uid(d,i)
-    let state=d[i*32+31]
+    let state=d[i+31]&127
     if (app.pan_x==1 && uid!=0) || (app.pan_x==2 && uid==0) || (app.more && task_value(d,i,1)==0) ||
         (app.pan_y==1 && state!=83) || (app.pan_y==2 && state!=82) { return false }
     search_rank(task_name(d,i),app.input.buf[..app.input.gap_start])!=2
@@ -127,7 +132,11 @@ fn task_limit(n:u64,h:i32) -> u64 {
 fn tasks_action(mut app: PanelState,line: [u8],height:i32) -> bool {
     if std.bytes.eq(line,b"key up") || std.bytes.eq(line,b"key down") {
         let n=0u64
-        for i:u64 in 1..app.count/32 { if task_match(app,i) { n+=1 } }
+        let p=32u64
+        while p<app.count {
+            if task_match(app,p) { n+=1 }
+            p=task_next(app.data,p)
+        }
         let last=task_limit(n,height)
         if app.scroll>last { app.scroll=last }
         if line[4]==117 { if app.scroll>0 { app.scroll-=1 } }
@@ -146,7 +155,7 @@ fn tasks_action(mut app: PanelState,line: [u8],height:i32) -> bool {
     true
 }
 
-fn task_uid(d:[u8],i:u64) -> u64 { d[i*32+14].to_u64()+256*d[i*32+15].to_u64() }
+fn task_uid(d:[u8],i:u64) -> u64 { task_value(d,i,4) }
 
 fn task_stat(mut fb:Framebuffer,y:i32,name:[u8],icon:u8,count:u64,t:UiTheme,r:Rect) {
     let v=std.bytes.Bytes.new()
@@ -162,8 +171,12 @@ fn task_table(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect,mut status:
     let sleeping=0u64
     let resident=0u64
     let running=0u64
-    for i:u64 in 1..app.count/32 {
-        let state=data[i*32+31]
+    let shown=0u64; let p=32u64
+    while p<app.count {
+        let i=p
+        p=task_next(data,p)
+        shown+=1
+        let state=data[i+31]&127
         if state==83 { sleeping+=1 }
         if state==82 { running+=1 }
         let ram=task_value(data,i,1)
@@ -196,7 +209,7 @@ fn task_table(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect,mut status:
         aa_draw_text(mut fb,33,153,b"SNAPSHOT",10,true,t.muted,side)
         task_stat(mut fb,167,b"Running",IC_MEDIA,running,t,side)
         task_stat(mut fb,191,b"Sleeping",IC_BATTERY,sleeping,t,side)
-        if app.count>=32 { task_stat(mut fb,215,b"Other states",IC_PREFS,app.count/32-1-running-sleeping,t,side) }
+        if app.count>=32 { task_stat(mut fb,215,b"Other states",IC_PREFS,shown-running-sleeping,t,side) }
         task_stat(mut fb,239,b"With RSS",IC_ACTIVITY,resident,t,side)
         if c.y2>375 {
             aa_draw_text(mut fb,33,263,b"MEMORY",10,true,t.muted,side)
@@ -219,7 +232,7 @@ fn task_table(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect,mut status:
     let max_scroll=task_limit(n,c.y2)
     let first=if app.scroll>max_scroll { max_scroll } else { app.scroll }
     if wide {
-        monitor_right(mut fb,pid+70,114,b"User",false,t,r)
+        monitor_right(mut fb,pid+82,114,b"User",false,t,r)
         monitor_right(mut fb,pid+137,114,b"State",false,t,r)
     }
     for col:u32 in 0..4 {
@@ -241,10 +254,11 @@ fn task_table(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect,mut status:
         if wide {
             let uid=task_uid(data,row)
             let user=std.bytes.Bytes.new()
-            if uid==0 { user.push_str("root") } else if uid==65535 { user.push_str("--") } else { user.push_u64(uid) }
-            monitor_right(mut fb,pid+70,y+3,user.view_of(),false,t,r)
-            let state=data[row*32+31]
-            monitor_right(mut fb,pid+137,y+3,if state==83 { b"Sleep"[..] } else if state==82 { b"Run"[..] } else { data[row*32+31..row*32+32] },false,t,r)
+            if uid==0 { user.push_str("root") } else { user.push_u64(uid) }
+            monitor_right(mut fb,pid+82,y+3,user.view_of(),false,t,r)
+            let state=data[row+31]&127
+            let raw:[u8;1]=[state]
+            monitor_right(mut fb,pid+137,y+3,if state==83 { b"Sleep"[..] } else if state==82 { b"Run"[..] } else { raw[..] },false,t,r)
         }
         for col:u32 in 0..4 {
             let v=task_value(data,row,col)
@@ -256,7 +270,7 @@ fn task_table(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect,mut status:
     if n==0 { caption(mut fb,left+8,145,b"No matching processes",false,t,r) }
     if n>limit { ui_scrollbar(mut fb,r.x2-15,130,r.y2-1,limit*100/n,first*100/(n-limit),t,r) }
     status.push_u64(n); status.push_str(" of "); status.push_u64(sample(app,0)); status.push_str(" processes")
-    if sample(app,0)>127 { status.push_str("   Top 127 by RSS") }
+    if sample(app,0)>shown { status.push_str("   Top "); status.push_u64(shown); status.push_str(" by RSS") }
     if sample(app,1)>0 { status.push_str("   Skipped "); status.push_u64(sample(app,1)) }
     if sample(app,0)<=127 && sample(app,1)==0 { status.push_str("    "); status.push_u64(sample(app,3)); status.push_str(" threads") }
 }

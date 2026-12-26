@@ -75,7 +75,8 @@ def replay(folder: Path, scope: str) -> int:
     return int(sp.check_output([folder / "witness"], cwd=folder, timeout=10).decode().strip())
 
 def blood(folder: Path, *args: str):
-    proc = sp.run([toolchain.compiler(), *args], cwd=folder, text=True, capture_output=True, timeout=180)
+    proc = sp.run([toolchain.compiler(), *args], cwd=folder, text=True, capture_output=True,
+                  timeout=480 if platform.system()=="Linux" else 180)
     msg = proc.stdout + proc.stderr
     if proc.returncode:
         print(msg, file=sys.stderr)
@@ -90,7 +91,7 @@ def blood(folder: Path, *args: str):
 
 def fingerprint() -> str:
     digest = hashlib.sha256()
-    for pat in ("src/*.blood", "platform/fonts/*", "platform/icons/*", "proofs/*.lean", "proofs/*.tla", "tests/*.py", "tests/*.blood", "tests/*.c",
+    for pat in ("src/*.blood", "platform/fonts/*", "platform/icons/*", "proofs/*.lean", "proofs/*.tla", "proofs/*.cfg", "tests/*.py", "tests/*.blood", "tests/*.c",
                 "tests/golden/*.png", "platform/*.sh", "platform/*.Dockerfile", "platform/*.py", "platform/*.m", "platform/*.[ch]",
                 "platform/*.blood", "platform/*.js", "platform/*.html", "platform/client-abi/*.[ch]", "platform/toolkits/*", "build.py", "toolchain.py", "verify*.sh"):
         for f in sorted(ROOT.glob(pat)):

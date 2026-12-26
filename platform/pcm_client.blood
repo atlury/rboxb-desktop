@@ -49,7 +49,7 @@ fn open_audio(mut out:Sink) needs { Pcm } fails { std.os.Errno } {
     if Pcm.option(4,1,3,mut kind,mut size)!=0 || size.value!=4 || kind.value!=5 { fail bad() }
     out.audio.active=true
 }
-fn schedule(mut out:Sink,pcm:[u8]) needs { Device,Pcm } fails { std.os.Errno } {
+fn schedule(out:Sink,pcm:[u8],_started:bool) needs { Device,Pcm } fails { std.os.Errno } {
     if !out.audio.active || pcm.len<960 || pcm.len>19200 || pcm.len%4!=0 { fail bad() }
     let _=audio_request(pcm,0)?
 }

@@ -7,37 +7,44 @@ structure TokenCap where
   permMask   : Nat
   screenMask : Nat
   expiresAt  : Nat
+  path : List UInt8
   deriving DecidableEq, Repr
 
 def capSubset (child parent : TokenCap) : Prop :=
   (child.permMask &&& parent.permMask) = child.permMask ∧
   (child.screenMask &&& parent.screenMask) = child.screenMask ∧
-  child.expiresAt ≤ parent.expiresAt
+  child.expiresAt ≤ parent.expiresAt ∧ parent.path <+: child.path
 
-def attenuate (parent : TokenCap) (p s e : Nat) : Option TokenCap :=
-  if (p &&& parent.permMask) = p ∧ (s &&& parent.screenMask) = s ∧ e ≤ parent.expiresAt then
-    some { permMask := p, screenMask := s, expiresAt := e }
+-- The parser supplies the result of has_dotdot, including NULs and backslashes.
+def attenuate (parent : TokenCap) (p s e : Nat) (path : List UInt8)
+    (unsafePath : Bool) (depth : Nat) : Option TokenCap :=
+  if (p &&& parent.permMask) = p ∧ (s &&& parent.screenMask) = s ∧ e ≤ parent.expiresAt ∧
+      parent.path <+: path ∧ parent.path ≠ [] ∧ path.length ≤ 16 ∧ depth < 4 ∧
+      unsafePath = false ∧ (parent.path = path ∨ path[parent.path.length]? = some 47 ∨ parent.path = [47]) then
+    some { permMask := p, screenMask := s, expiresAt := e, path := path }
   else
     none
 
 theorem attenuate_monotone {parent child : TokenCap} {p s e : Nat}
-    (h : attenuate parent p s e = some child) : capSubset child parent := by
+    {path : List UInt8} {bad : Bool} {depth : Nat}
+    (h : attenuate parent p s e path bad depth = some child) : capSubset child parent := by
   unfold attenuate at h
   split at h
-  · rename_i hc; cases h; exact hc
+  · rename_i hc; cases h; exact ⟨hc.1, hc.2.1, hc.2.2.1, hc.2.2.2.1⟩
   · contradiction
 
 theorem capSubset_trans {a b c : TokenCap}
     (hab : capSubset a b) (hbc : capSubset b c) : capSubset a c := by
-  obtain ⟨hpa, hsa, hea⟩ := hab
-  obtain ⟨hpb, hsb, heb⟩ := hbc
-  refine ⟨?_, ?_, Nat.le_trans hea heb⟩
+  obtain ⟨hpa, hsa, hea, pa⟩ := hab
+  obtain ⟨hpb, hsb, heb, pb⟩ := hbc
+  refine ⟨?_, ?_, Nat.le_trans hea heb, pb.trans pa⟩
   · rw [← hpa, Nat.and_assoc, hpb, hpa]
   · rw [← hsa, Nat.and_assoc, hsb, hsa]
 
 theorem attenuate_chain_sound {root t1 t2 : TokenCap} {p1 s1 e1 p2 s2 e2 : Nat}
-    (h1 : attenuate root p1 s1 e1 = some t1)
-    (h2 : attenuate t1 p2 s2 e2 = some t2) : capSubset t2 root :=
+    {a b : List UInt8} {x y : Bool} {d f : Nat}
+    (h1 : attenuate root p1 s1 e1 a x d = some t1)
+    (h2 : attenuate t1 p2 s2 e2 b y f = some t2) : capSubset t2 root :=
   capSubset_trans (attenuate_monotone h2) (attenuate_monotone h1)
 
 -- 2. DaemonBroker cross-client non-interference: owner commit NEVER alters another client!
@@ -66,62 +73,79 @@ theorem daemon_commit_conserves {owner : Nat} {caller caller' : ClientSlot}
     · contradiction
     · cases h; dsimp; omega
 
--- 3. ARIES atomic WAL replay safety (Mohan et al. 1992):
---    trailing uncommitted BEGIN + arbitrary SET_ATTR records NEVER alter committed state!
-inductive WalOp where
-  | beginTxn
-  | setAttr (key val : Nat)
-  | commitTxn
-  deriving DecidableEq, Repr
+-- 3. Model wal_v2_replay_atomic's visible count and committed byte boundary.
+-- CRC, name and record validation are inputs from the decoder.
+inductive WalOp | beginTxn | setAttr | delAttr | delEntry | commitTxn
+  deriving DecidableEq
+
+structure Record where
+  op : WalOp
+  seq : Nat
+  stop : Nat
+  valid : Bool
+  crcOK : Bool
 
 structure WalState where
-  committed : List (Nat × Nat)
-  staged    : List (Nat × Nat)
-  inTxn     : Bool
-  deriving DecidableEq, Repr
+  committed : Nat
+  pending : Nat
+  lastEnd : Nat
+  prev : Nat
+  inTxn : Bool
+  torn : Bool
 
-def walStep (s : WalState) (op : WalOp) : WalState :=
-  match op with
-  | .beginTxn =>
-    if s.inTxn then s else { s with staged := [], inTxn := true }
-  | .setAttr k v =>
-    if s.inTxn then { s with staged := (k, v) :: s.staged }
-    else { s with committed := (k, v) :: s.committed }
-  | .commitTxn =>
-    if s.inTxn then { committed := s.staged ++ s.committed, staged := [], inTxn := false }
-    else s
+def walStep (s : WalState) (r : Record) : WalState :=
+  if s.torn then s
+  else if !r.valid || !r.crcOK || r.seq ≤ s.prev then { s with torn := true }
+  else match r.op with
+    | .beginTxn =>
+      if s.inTxn then { s with torn := true } else { s with prev := r.seq, inTxn := true }
+    | .commitTxn =>
+      if s.inTxn then { s with committed := s.pending, lastEnd := r.stop, prev := r.seq, inTxn := false }
+      else { s with torn := true }
+    | _ =>
+      if s.inTxn then { s with pending := s.pending + 1, prev := r.seq }
+      else { s with committed := s.pending + 1, pending := s.pending + 1, lastEnd := r.stop, prev := r.seq }
 
-def walReplay (s : WalState) (ops : List WalOp) : WalState :=
-  ops.foldl walStep s
+def finish (s : WalState) := {s with torn := s.torn || s.inTxn}
 
-def walCommitRollback (s : WalState) : List (Nat × Nat) := s.committed
+theorem torn_barrier (s : WalState) (h : s.torn = true) (rs : List Record) :
+    rs.foldl walStep s = s := by
+  induction rs with
+  | nil => rfl
+  | cons r _ ih =>
+    simp only [List.foldl]
+    rw [show walStep s r = s by simp [walStep, h]]
+    exact ih
 
-theorem setAttr_in_txn_preserves_committed (s : WalState) (h : s.inTxn = true) (k v : Nat) :
-    (walStep s (.setAttr k v)).committed = s.committed := by
-  simp [walStep, h]
+theorem reject_invalid (s : WalState) (r : Record)
+    (h : r.valid = false ∨ r.crcOK = false ∨ r.seq ≤ s.prev ∨
+      (r.op = .beginTxn ∧ s.inTxn) ∨ (r.op = .commitTxn ∧ s.inTxn = false)) :
+    walStep s r = {s with torn := true} := by
+  cases s with
+  | mk a b c d t broken =>
+    cases broken
+    · simp only at h
+      rcases h with h | h | h | ⟨h, ht⟩ | ⟨h, ht⟩ <;> simp [walStep, *]
+    · simp [walStep]
 
 theorem uncommitted_attrs_invisible (s : WalState) (h : s.inTxn = true)
-    (attrs : List (Nat × Nat)) :
-    (walReplay s (attrs.map (fun kv => WalOp.setAttr kv.1 kv.2))).committed = s.committed ∧
-    (walReplay s (attrs.map (fun kv => WalOp.setAttr kv.1 kv.2))).inTxn = true := by
-  induction attrs generalizing s with
-  | nil => simp [walReplay, h]
-  | cons kv rest ih =>
-    simp only [List.map, walReplay, List.foldl]
-    have hs : walStep s (.setAttr kv.1 kv.2) = { s with staged := (kv.1, kv.2) :: s.staged } := by
-      simp [walStep, h]
-    rw [hs]
-    exact ih { s with staged := (kv.1, kv.2) :: s.staged } h
-
-theorem aries_trailing_txn_rollback (s : WalState) (hidle : s.inTxn = false)
-    (attrs : List (Nat × Nat)) :
-    walCommitRollback (walReplay s (WalOp.beginTxn :: attrs.map (fun kv => WalOp.setAttr kv.1 kv.2))) =
-    s.committed := by
-  unfold walCommitRollback walReplay
-  simp only [List.foldl]
-  have hb : walStep s WalOp.beginTxn = { s with staged := [], inTxn := true } := by
-    simp [walStep, hidle]
-  rw [hb]
-  exact (uncommitted_attrs_invisible { s with staged := [], inTxn := true } rfl attrs).1
+    (rs : List Record) (nc : ∀ r ∈ rs, r.op ≠ .commitTxn) :
+    let t := finish (rs.foldl walStep s)
+    t.committed = s.committed ∧ t.lastEnd = s.lastEnd ∧ t.torn = true := by
+  induction rs generalizing s with
+  | nil => simp [finish, h]
+  | cons r rs ih =>
+    have n := nc r (by simp)
+    have keep : (walStep s r).committed = s.committed ∧ (walStep s r).lastEnd = s.lastEnd ∧
+        (walStep s r).inTxn = true := by
+      unfold walStep
+      split
+      · exact ⟨rfl,rfl,h⟩
+      split
+      · exact ⟨rfl,rfl,h⟩
+      cases op : r.op <;> simp [h, op] at n ⊢
+    simp only [List.foldl]
+    obtain ⟨a,b,c⟩ := ih (walStep s r) keep.2.2 (fun x hx => nc x (by simp [hx]))
+    exact ⟨a.trans keep.1, b.trans keep.2.1, c⟩
 
 end RbdCoreSecurity

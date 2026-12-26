@@ -42,6 +42,8 @@ int main(void) {
     assert(valid_flip(97,7,6,7) && valid_flip(97,0,UINT32_MAX,1));
     assert(!valid_flip(0,7,6,7) && !valid_flip(97,7,7,8));
     assert(!valid_flip(97,7,8,8) && !valid_flip(97,8,7,7));
+    assert(valid_flip(97,INT32_MAX,0,INT32_MAX));
+    assert(!valid_flip(97,1u<<31,0,1u<<31) && !valid_flip(97,1,0,1+(1u<<31)));
     submitted=scanning;
     assert(complete_page(cookie)<0);
     submitted=scanning=NULL;

@@ -133,6 +133,7 @@ struct TwWheel {
 fn tw_schedule(mut w: TwWheel, delay_ticks: u64) -> u64 {
     if delay_ticks == 0 || delay_ticks >= TW_SLOTS { return TW_SLOTS } // out of wheel horizon
     let bucket = (w.cur_tick + delay_ticks) & TW_MASK
+    if w.counts[bucket] == 65535 { return TW_SLOTS }
     w.counts[bucket] += 1
     w.total_active += 1
     bucket
@@ -156,6 +157,9 @@ fn tw_advance_one(mut w: TwWheel) -> u64 {
 }
 
 fn sbox_counterexample() -> u64 {
+    let full=TwWheel { total_active:65534 }
+    full.counts[1]=65534
+    if tw_schedule(mut full,1)!=1 || tw_schedule(mut full,1)!=TW_SLOTS || full.total_active!=65535 { return 900 }
     let parent = SandboxSpec { tier: SANDBOX_EDITOR_FS, landlock_mask: LL_READ | LL_WRITE, mem_limit_mb: 128, cpu_pct: 50, max_fds: 64, max_procs: 8 }
     let child_ok = SandboxSpec { tier: SANDBOX_READONLY_FS, landlock_mask: LL_READ, mem_limit_mb: 64, cpu_pct: 25, max_fds: 32, max_procs: 4 }
     if !sandbox_can_derive(parent, child_ok) { return 1 }

@@ -146,3 +146,26 @@ test "stereo saturation, all neutral samples, partial frames and clock continuit
     assert audio_size(t.audio.view_of(),QUANTUM)==t.audio.len()
     assert equal(t.audio.view_of()[12..16],b"\x17\x2a\x03\x07")
 }
+
+test "status coalescing preserves a fragmented line and bounds the residual" {
+    let data=b"ready\nchanged\ncha"
+    for i:u64 in 0..18 {
+        let s=Seat { dirty:false,tree:std.bytes.Bytes.new(),partial:std.bytes.Bytes.new() }
+        for j:u64 in 0..data.len { s.buf[j]=data[j] }
+        s.end=i;drain_status(mut s)?
+        s.end=data.len;drain_status(mut s)?
+        assert s.dirty && equal(s.partial.view_of(),b"cha")
+        s.partial.resize(32768,0)
+        s.at=0;s.end=1
+        let refused=try { drain_status(mut s)?;false } catch { _=>true }
+        assert refused
+    }
+}
+
+test "opposite edge signs have no residual" {
+    for a:i32 in 0..256 {
+        for b:i32 in 0..256 {
+            assert detail(a,-b)==0 && detail(-a,b)==0
+        }
+    }
+}

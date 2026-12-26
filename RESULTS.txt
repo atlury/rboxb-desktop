@@ -1,8 +1,8 @@
 blood 0.0.23 (store vintage #ce5d0f30)
-Blood dev e68d4a12fc598949a414bc51624950a70c409520
-Compiler SHA-256 ca8e8457beeb3189516e5a8c33eed8cc46b2beaecb7120795fc3794d3bcb182b
+Blood dev 8abc57c9e886230a9b51d842e0117a946288b55a
+Compiler SHA-256 740c1fcccf076254f9855937ff9e5d4fd08d522d4f4e0f42c31ad60a23c52afa
 Darwin 25.5.0 arm64
-Source SHA-256 a5025f7147b9285c6a501e81a9a7bc497ddb4bc14d70438c930184f2e5a9d32f
+Source SHA-256 a068b60513099193ab515083cf3f8d2fc42f2343a39157333ff6772c10d725c0
 B5 targets: rbd-core rbd-view rbd-render olo-screen rbd-desk rbd-auth rbd-share rbd-pqc rbd-pqc-wire rbd-mldsa
 Lean proofs: 9/9 passed (-DwarningAsError=true) [Lean (version 4.37.1, arm64-apple-darwin24.6.0, commit 6be762c4573d467cf3159beda61a8e74cc269a36, Release)]
 Binary run: rboxb-desktop passed 45 finite gates for theme region layout scene font raster vector wire display deskcalc vt500 query desk auth share pqc linux pma kit tile atlas hvif extras live audio comp apps2 bfs codec live24 deep kitx qryx gfxx gpos ddyn dmn aafn uiic uids brtk sbox olol entp perf
@@ -12,7 +12,7 @@ Binary run: rbd-share read=ok sync_fail_phase=distinct remove=deny escape=deny a
 Binary run: rbd-pqc fips203_mlkem768=ntt_roundtrip+mul_comm+cbd2_ok fips204_mldsa65=ntt_roundtrip+p2r_ok
 Binary run: rbd-pqc-wire mlkem768_keygen_encaps_decaps=ok fo_implicit_reject=ok rbpq_aead_seal_open=ok replay_reject=ok tamper_reject=ok
 Binary run: rbd-mldsa fips204_mldsa65_keygen_sign_verify=ok sso_token_bound=ok tamper_reject=ok hint_reject=ok wrong_pk_reject=ok
-Independent window and desktop replay passed. Rejected 55 incomplete or invalid inputs without output.
+Independent window and desktop replay passed. Rejected 56 incomplete or invalid inputs without output.
 Remote replay, delta, read-only, media and protocol checks passed
 PNG classic-light      640x400    20351B sha256:ab141ba29aaab02d deterministic+valid
 PNG classic-dark       640x400    18456B sha256:f5eb2bdb411d4e03 deterministic+valid
@@ -34,6 +34,9 @@ Agent framing, PTY cleanup, compiler declarations, A53 attributes and ELF gates 
 Private game cache reuse, version separation and directory checks OK
 360 frames match the expected stripe on every scanline
 Synthetic capture accepts the clean sweep and rejects a mixed frame and truncation
+ok listed=0 picked=1 executed=1 passed=1 failed=0 skipped=0 refused=0
+REPLAY replay.blood rejected check+build case 2
+REPLAY replay.blood rejected check+build case 17
 THEME theme.blood rejected check+build case 461
 THEME theme.blood rejected check+build case 2
 THEME theme.blood rejected check+build case 1001
@@ -141,6 +144,11 @@ ENTP enterprise_rt.blood rejected check+build case 19
 PERF perf_rt.blood rejected check+build case 18
 BFS bfs_wal.blood rejected check+build case 44
 BFS bfs_wal.blood rejected check+build case 45
+DMN daemon_core.blood rejected check+build case 28
+PERF perf_rt.blood rejected check+build case 900
+SBOX sandbox_rt.blood rejected check+build case 900
+ENTP enterprise_rt.blood rejected check+build case 901
+BFS bfs_wal.blood rejected check+build case 46
 DMN daemon_core.blood rejected check+build case 26
 AUDIO audio.blood rejected check+build case 21
 AUDIO audio.blood rejected check+build case 24
@@ -158,14 +166,14 @@ KIT kit.blood rejected check+build case 72
 KIT kit.blood rejected check+build case 78
 KIT kit.blood rejected check+build case 82
 FFI main.blood rejected unauthorized extern service (missing .Ffi capability)
-Rejected 124 faulty builds (123 model faults at check+build)
+Rejected 131 faulty builds (130 model faults at check+build)
 olo-screen     168887  f03f088422371afbaa673dd3c9036f5399fed5d180b947258b8eb2db71c2f2f1
 rbd-auth       119061  987d0eb392c3ded7a82a1a6d58c50fbe1510f986152250ce80b9aea4e168c425
 rbd-core       102245  c79e8eb9ba5547cb4b68a068730fb03b37dc0dbabb25459a5402f063be6e0cbc
-rbd-desk       284917  8b05e5181b815aaaf3531dc9d5a0c8bfbdf074d6a6443d2dd7ffbda7a2f17569
+rbd-desk       284917  dbcc1dae8afc115b848dbc07293c29a805a7537a8195285d9c2498898455e8e1
 rbd-mldsa      135702  44e86e1200ded36434bed0bad1ea63e731e9480f2f2cdd69c470b5bd94e168fe
 rbd-pqc        102244  f001982a420e2ef38b8c3bcb2b50d20a761e4e5fcbff867fd324fabd2f73e5b4
 rbd-pqc-wire   135705  9b1ae64703ee6ee7f398ee42daa903b988ec4b1de85a63e2d832d741dd77b34d
 rbd-render     135639  ea0ba49aff40f11d802335437cfc775fe526c0a5acf16e11d85c676e1b9bbeee
 rbd-share      119094  3cce6296278f333d52436ee00dd8b7af15cef3a6ba8cefccfb9679077d31f521
-rbd-view       234709  7bc3790841aecc8247d3c7eb324daac06ff8e7f2b50b35a7454436053d31ecc3
+rbd-view       234725  688a33496b4f165d0053c553e1411986b613466f0db26f7dbb96511d334f9a51

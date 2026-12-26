@@ -15,6 +15,16 @@ static int test_ioctl(int fd,unsigned long request,...) {
     if (flags&DMA_BUF_SYNC_END) ends++; else begins++;
     return 0;
 }
+#include <errno.h>
+#include <pthread.h>
+#include <semaphore.h>
+static pthread_t owner;
+static int fail_join;
+static int test_wait(sem_t *sem) {
+    if (pthread_equal(owner,pthread_self()) && fail_join) { errno=EINVAL; return -1; }
+    return sem_wait(sem);
+}
+#define sem_wait test_wait
 #define ioctl test_ioctl
 #include "../platform/client-abi/rbd_vc4.c"
 
@@ -118,9 +128,23 @@ static void overlap(RbdClientWin *s) {
     assert(!rbd_vc4_pump() && !displayed && !win.pending && input_count==3);
     assert(!pthread_join(t,NULL));
     assert(begins==4 && ends==4); // direct path never entered CPU access
+
+    // A late disable release must not expose the displayed image for writes.
+    event(s,(RbdGameEvent){0,RBD_DIRECT,0});
+    i=0;
+    assert(rbd_vc4_present(fake_present,q,&p)==VK_SUCCESS);
+    receive_scan(s,1);
+    assert(!rbd_offer_release(s));
+    assert(BootstrapoXlibeRetireDmaBuf(display,28,(GC)display)==BadAccess && errno==ETIMEDOUT);
+    receive_scan(s,0);
+    assert(displayed && win.pending && rbd_vc4_acquired(chain1,i)==VK_ERROR_SURFACE_LOST_KHR);
+    assert(!rbd_offer_release(s));
+    assert(!BootstrapoXlibeRetireDmaBuf(display,28,(GC)display));
+    assert(!displayed && !win.pending && win.epoch==s->epoch);
 }
 
 int main(void) {
+    owner=pthread_self();
     int sock[2];
     RbdClientWin server;
     assert(!socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,sock));
@@ -140,6 +164,13 @@ int main(void) {
     for (unsigned i=0;i<4;i++) {
         next=0; // deterministic tick
         assert(!BootstrapoXlibePresentDmaBuf(display,28,gc,fd,size,640,480,pitch,0));
+        if (!i) {
+            int held=job.fd;
+            fail_join=1;
+            assert(XFreeGC(display,gc)==BadAccess);
+            assert(job.active && job.fd==held && win.size);
+            fail_join=0;
+        }
         assert(!BootstrapoXlibeRetireDmaBuf(display,28,gc));
         if (i==1) { // Withheld release prevents a second commit.
             char ch;

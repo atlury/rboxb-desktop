@@ -281,6 +281,19 @@ fn bfs_counterexample() -> u64 {
     let _ = wal_v2_append(mut v2, WAL_OP_DEL_ENTRY, 2, b"a.wav", b"", b"")
     if !wal_v2_replay(v2.view_of()).torn_tail { return 43 }
 
+    for nested in [false,true] {
+        let chain=std.bytes.Bytes.new()
+        wal_v2_init(mut chain)
+        let _=wal_v2_append(mut chain,WAL_OP_DEL_ENTRY,1,b"a",b"",b"")
+        let cut=chain.len()
+        if nested { let _=wal_v2_append(mut chain,WAL_OP_BEGIN,2,b"a",b"",b"") }
+        let _=wal_v2_append(mut chain,if nested { WAL_OP_BEGIN } else { WAL_OP_COMMIT },3,b"a",b"",b"")
+        let _=wal_v2_append(mut chain,WAL_OP_DEL_ENTRY,4,b"b",b"",b"")
+        let _=wal_v2_append(mut chain,WAL_OP_COMMIT,5,b"b",b"",b"")
+        let bad=wal_v2_replay_atomic(chain.view_of())
+        if !bad.torn_tail || bad.valid_records!=1 || bad.last_valid_end!=cut { return 46 }
+    }
+    if !wal_v2_replay_atomic(v2.view_of()).torn_tail { return 47 }
     // 44..47: ARIES atomic transaction rollback + CRC-32C standard test vector!
     if crc32c_castagnoli(b"123456789") != 0xe3069283u32 { return 44 }
     let tx = std.bytes.Bytes.new()

@@ -56,14 +56,58 @@ fn read_task(root:std.os.DirFd,name:[u8],pid:u64) -> rb.TaskStatus needs { std.o
     rb.task_status(raw.view_of(),pid)?
 }
 
-// Four counters followed by the 127 largest visible resident sets. Never
-// request arguments, environments or any file other than process status.
+// Byte 31 stores the ASCII state and a flag for two extra high words.
+// Ordinary rows still fit 127 processes in the shared 4 KiB reply.
+fn task_record(mut out:[u8],t:rb.TaskStatus) -> u64 {
+    let wide=t.threads>65535 || t.uid>65535
+    let size=if wide { 36u64 } else { 32u64 }
+    if out.len<size { return 0 }
+    store_le(mut out,0,t.pid,4)
+    store_le(mut out,4,t.rss,4)
+    store_le(mut out,8,t.anon,4)
+    store_le(mut out,12,t.threads,2)
+    store_le(mut out,14,t.uid,2)
+    for j:u64 in 0..15 { out[16+j]=t.name[j] }
+    out[31]=t.state
+    if wide {
+        out[31]|=128
+        store_le(mut out,32,t.threads>>16,2)
+        store_le(mut out,34,t.uid>>16,2)
+    }
+    size
+}
+
+fn task_header(mut out:[u8],seen:u64,missed:u64,threads:u64) {
+    store_le(mut out,0,seen,8)
+    store_le(mut out,8,missed,8)
+    store_le(mut out,16,0,8)
+    store_le(mut out,24,threads,8)
+}
+
+fn task_next(data:[u8],p:u64) -> u64 { p+32+4*(data[p+31]>>7).to_u64() }
+
+fn task_frame(data:[u8]) -> bool {
+    if data.len<32 || data.len>4096 || word64(data,2)!=0 { return false }
+    let p=32u64; let rows=0u64
+    while p<data.len {
+        if data.len-p<32 { return false }
+        p=task_next(data,p)
+        rows+=1
+    }
+    let seen=word64(data,0)
+    p==data.len && rows<=seen && (rows==seen || data.len>4096-36)
+}
+
+// Report totals across all readable tasks. Emit the largest resident sets
+// first so any extra words displace only the smallest rows.
 fn task_report(mut out:[u8]) -> i32 needs { std.os.Libc } fails { std.os.Errno } {
+    let _=TASKS_OK
+    if out.len!=4096 { return -1 }
     let dir=std.os.DirFd.open_dir_nofollow_bytes(b"/proc")?
     defer std.os.DirFd.close(move dir)?
     let cur=std.os.DirCursor.new()
     let buf=std.bytes.Bytes.new()
-    let rss=[0u64;127]
+    let rows:Vec<rb.TaskStatus>=Vec.new()
     let seen=0u64; let missed=0u64; let threads=0u64
     while rb.next_name(mut cur,dir,mut buf,false,true)? is .Some(e) {
         let name=buf.view_range(e.name_off,e.name_off+e.name_len)
@@ -71,28 +115,74 @@ fn task_report(mut out:[u8]) -> i32 needs { std.os.Libc } fails { std.os.Errno }
         let pid=try { std.bytes.parse_u64(name,10,mut at)? } catch { _=>continue }
         if at!=name.len || pid==0 || pid>2147483647 { continue }
         let t=try { read_task(dir,name,pid)? } catch { _=>{ missed+=1; continue } }
-        if t.threads>65535 || t.rss>4294967295 || t.anon>4294967295 { missed+=1; continue }
-        let slot=seen
+        if t.rss>4294967295 || t.anon>4294967295 { missed+=1; continue }
         seen+=1; threads+=t.threads
-        if slot>=127 {
-            slot=0
-            for j:u64 in 1..127 { if rss[j]<rss[slot] { slot=j } }
-            if t.rss<=rss[slot] { continue }
-        }
-        rss[slot]=t.rss
-        let p=(slot+1)*32
-        store_le(mut out,p,pid,4)
-        store_le(mut out,p+4,t.rss,4)
-        store_le(mut out,p+8,t.anon,4)
-        store_le(mut out,p+12,t.threads,2)
-        store_le(mut out,p+14,if t.uid<65535 { t.uid } else { 65535u64 },2)
-        for j:u64 in 0..15 { out[p+16+j]=t.name[j] }
-        out[p+31]=t.state
+        if rows.len()<127 { rows.push(t); continue }
+        let slot=0u64
+        for j:u64 in 1..127 { if rows[j].rss<rows[slot].rss { slot=j } }
+        if rows[slot].rss<t.rss { rows[slot]=t }
     }
-    store_le(mut out,0,seen,8)
-    store_le(mut out,8,missed,8)
-    store_le(mut out,24,threads,8)
-    if seen>=127 { 4096 } else { (seen.to_i32()+1)*32 }
+    task_pack(mut out,mut rows,seen,missed,threads)
+}
+
+fn task_pack(mut out:[u8],mut rows:Vec<rb.TaskStatus>,seen:u64,missed:u64,threads:u64) -> i32 {
+    rows.sort_by(|a:rb.TaskStatus,b:rb.TaskStatus| -> std.Ordering {
+        if a.rss>b.rss { .Less } else if a.rss<b.rss { .Greater } else { .Equal }
+    })
+    task_header(mut out,seen,missed,threads)
+    let p=32u64
+    for row in rows {
+        let n=task_record(mut out[p..],row)
+        if n==0 { break }
+        p+=n
+    }
+    p.to_i32()
+}
+
+fn task_counterexample() -> u64 {
+    let out=[255u8;68]
+    task_header(mut out,1,2,4294967296)
+    if word64(out,0)!=1 || word64(out,1)!=2 || word64(out,2)!=0 || word64(out,3)!=4294967296 { return 1 }
+    for uid in [0u64,65535u64,65536u64,4294967295u64] {
+        for threads in [1u64,65535u64,65536u64,4294967295u64] {
+            let t=rb.TaskStatus {pid:9,uid,threads,rss:4294967295,anon:65537,state:82}
+            let n=task_record(mut out[32..],t)
+            let end=if uid<65536 && threads<65536 { 64u64 } else { 68u64 }
+            if n+32!=end || task_next(out,32)!=end || !task_frame(out[..end]) || task_frame(out[..end-1]) { return 2 }
+            if task_value(out,32,0)!=9 || task_value(out,32,1)!=t.rss || task_value(out,32,2)!=t.anon ||
+                task_value(out,32,3)!=threads || task_uid(out,32)!=uid || out[63]&127!=82 { return 3 }
+        }
+    }
+    0
+}
+const TASKS_OK: Verified = Verified(task_counterexample())
+
+test "Tasks preserves wide UIDs, thread counts, names and row boundaries" {
+    assert task_counterexample()==0
+    let app=PanelState {id:PANEL_TASKS,pan_x:2,pan_y:2}
+    let a=rb.task_status(b"Name:\tabcdefghijklmno\nPid:\t1\nUid:\t65536 1 1 1\nThreads:\t65536\nState:\tR\n",1)?
+    let b=rb.TaskStatus {pid:2,uid:65535,threads:1,state:82}
+    for i:u64 in 0..3 {
+        let rows:Vec<rb.TaskStatus>=Vec.new()
+        for j:u64 in 0..127 {
+            if i==2 || i==1 && j==126 {
+                let high=a.clone()
+                high.rss=1
+                rows.push(high)
+            } else { rows.push(b.clone()) }
+        }
+        let wide=if i==2 { 127u64 } else { i }
+        let total=127+wide*65535
+        app.count=task_pack(mut app.data,mut rows,127,0,total).to_u64()
+        let data=app.data[..app.count]
+        assert task_frame(data) && sample(app,3)==total
+        assert app.count==(if i==0 { 4096u64 } else if i==1 { 4068u64 } else { 4064u64 })
+        if i==1 {
+            assert std.bytes.eq(task_name(data,32),b"abcdefghijklmno") && task_uid(data,68)==65535
+            assert task_match(app,32) && task_match(app,68)
+            assert tasks_action(mut app,b"key down",205) && app.scroll==1
+        }
+    }
 }
 
 test "Tracker sorts the whole directory before paging and denies private paths" {

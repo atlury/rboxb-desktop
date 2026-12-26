@@ -3,7 +3,7 @@ namespace rb
 // Only the separately negotiated desk/drive pair can exchange input.
 // The server connects stdin and stdout to a private --virtual session.
 struct Seat {
-    dirty:bool=true,closing:bool=false,tree:std.bytes.Bytes,
+    dirty:bool=true,closing:bool=false,tree:std.bytes.Bytes,partial:std.bytes.Bytes,
     buf:[u8;4096]=[0u8;4096],at:u64=0,end:u64=0
 }
 fn wait_event(net:i32,local:bool,viewer:bool) -> bool needs { Stream } fails { std.os.Errno } {
@@ -17,22 +17,69 @@ fn wait_event(net:i32,local:bool,viewer:bool) -> bool needs { Stream } fails { s
         if n>0 { return f.from_net!=0 }
     }
 }
+fn pull_line(mut s:Seat,limit:u64) -> bool fails { std.os.Errno } {
+    let start=s.at
+    while s.at<s.end && s.buf[s.at]!=10 { s.at+=1 }
+    if s.partial.len()+s.at-start>limit { fail invalid() }
+    s.partial.push_bytes(s.buf[start..s.at])
+    if s.at==s.end { return false }
+    s.at+=1
+    true
+}
 fn line(mut s:Seat,mut dst:std.bytes.Bytes,limit:u64,end:u64) -> bool needs { Stream,std.os.Libc } fails { std.os.Errno } {
-    dst.clear()
-    loop {
-        if s.at==s.end {
-            s.end=stream_read(0,mut s.buf,end)?
-            s.at=0
-            if s.end==0 {
-                if dst.len()!=0 { fail invalid() }
-                return false
-            }
+    while !pull_line(mut s,limit)? {
+        s.end=stream_read(0,mut s.buf,end)?
+        s.at=0
+        if s.end==0 {
+            if s.partial.len()!=0 { fail invalid() }
+            return false
         }
-        let start=s.at
-        while s.at<s.end && s.buf[s.at]!=10 { s.at+=1 }
-        if dst.len()+s.at-start>limit { fail invalid() }
-        dst.push_bytes(s.buf[start..s.at])
-        if s.at<s.end { s.at+=1;return true }
+    }
+    dst.clear();dst.push_bytes(s.partial.view_of());s.partial.clear()
+    true
+}
+// Outside a snapshot the session emits status and damage lines. Coalesce
+// damage while waiting for either write space or a frame acknowledgement.
+// A fragmented line must survive a switch back to the snapshot reader.
+fn drain_status(mut s:Seat) fails { std.os.Errno } {
+    while pull_line(mut s,32768)? {
+        if equal(s.partial.view_of(),b"changed") { s.dirty=true }
+        s.partial.clear()
+    }
+}
+fn read_status(mut s:Seat) needs { std.os.Libc } fails { std.os.Errno } {
+    if s.at==s.end {
+        let n=try { std.os.Libc.read(0,mut s.buf)? } catch {
+            std.os.Errno { code }=>{ if code==std.os.EINTR || code==std.os.EAGAIN { return };fail std.os.Errno { code } },
+        }
+        if n==0 { fail invalid() }
+        s.at=0;s.end=n.to_u64()
+    }
+    drain_status(mut s)?
+}
+fn seat_ready(mut s:Seat,fd:i32,events:i16,end:u64) needs { Stream,std.os.Libc } fails { std.os.Errno } {
+    loop {
+        let now=stream_time()?
+        if now>=end { fail std.os.Errno { code:std.os.ETIMEDOUT } }
+        let p=std.os.poll_batch(fd,events)
+        p.items[1]=std.os.PollFd { fd:0,events:std.os.POLLIN,revents:0 }
+        let n=try { std.os.Libc.poll(mut p,std.ffi.CNfds.from_u64(2),std.os.remaining_ms(end,now))? } catch {
+            std.os.Errno { code }=>{ if code==std.os.EINTR || code==std.os.EAGAIN { continue };fail std.os.Errno { code } },
+        }
+        if n==0 || stream_time()?>=end { fail std.os.Errno { code:std.os.ETIMEDOUT } }
+        if p.items[0].revents!=0 { return }
+        read_status(mut s)?
+    }
+}
+fn seat_write(mut s:Seat,data:[u8],end:u64) needs { Stream,std.os.Libc } fails { std.os.Errno } {
+    let i=0u64
+    while i<data.len {
+        seat_ready(mut s,1,std.os.POLLOUT,end)?
+        let n=try { write_chunk(1,data[i..])? } catch {
+            std.os.Errno { code }=>{ if code==std.os.EINTR || code==std.os.EAGAIN { continue };fail std.os.Errno { code } },
+        }
+        if n<=0 { fail invalid() }
+        i+=n.to_u64()
     }
 }
 fn allowed_input(raw:[u8]) -> bool {
@@ -49,14 +96,14 @@ fn forward(mut t:Transport,packet:[u8],mut s:Seat) needs { Stream,KeyOS,std.os.L
     if !allowed_input(cmd) { fail invalid() }
     let b=std.bytes.Bytes.new()
     b.push_bytes(cmd);b.push_byte(10)
-    stream_write(1,b.view_of(),t.end)?
+    seat_write(mut s,b.view_of(),t.end)?
     send_packet(mut t,credit(cmd.len).view_of())?
 }
 fn capture(mut t:Transport,mut s:Seat,mut f:Frame,mut mixer:Mixer,mut sound:Track,first:bool) -> bool needs { Stream,KeyOS,std.os.Libc } fails { std.os.Errno } {
     let record=std.bytes.Bytes.new()
     sound.audio.clear()
     loop {
-        if s.closing { stream_write(1,b"return\n",stream_time()?+FRAME_LIMIT)?;return false }
+        if s.closing { seat_write(mut s,b"return\n",stream_time()?+FRAME_LIMIT)?;return false }
         if !s.dirty {
             let event=if s.at!=s.end { LOCAL_EVENT }
                 else if sound.av && !first { live_event(t.fd,mut mixer,mut sound,false)? }
@@ -67,20 +114,22 @@ fn capture(mut t:Transport,mut s:Seat,mut f:Frame,mut mixer:Mixer,mut sound:Trac
                 let cmd=receive(mut t)?
                 forward(mut t,cmd.view_of(),mut s)?
             } else {
-                if !line(mut s,mut record,32768,stream_time()?+FRAME_LIMIT)? { fail invalid() }
-                s.dirty=equal(record.view_of(),b"changed")
+                read_status(mut s)?
             }
             continue
         }
         let end=stream_time()?+FRAME_LIMIT
         s.dirty=false;s.tree.clear()
-        stream_write(1,b"snapshot\n",end)?
+        seat_write(mut s,b"snapshot\n",end)?
         loop {
             if !line(mut s,mut record,32768,end)? { fail invalid() }
             let v=record.view_of()
             if equal(v,b"end") { break }
             if equal(v,b"changed") { s.dirty=true }
-            else if starts(v,b"{\"window\"") { s.tree.push_bytes(v) }
+            else if starts(v,b"{\"window\"") {
+                if s.tree.len()!=0 { fail invalid() }
+                s.tree.push_bytes(v)
+            }
             else if starts(v,b"screen rbs1 ") {
                 let i=12u64
                 let n=try { std.bytes.parse_u64(v,10,mut i)? } catch { _=>fail invalid() }

@@ -1,0 +1,42 @@
+namespace rb
+
+// A deterministic sink, with no display, audio device or wall-clock sleeps.
+extern service Pcm { fn pid()->i32 = "getpid" }
+extern service Device { fn uid()->u32 = "getuid" }
+struct Sink { available:bool=false,played:u64=0 }
+fn now()->u64 { 4000000000 }
+fn ready(mut out:Sink)->bool fails { std.os.Errno } { out.available }
+fn elapsed(out:Sink,sent:u64)->u64 fails { std.os.Errno } { out.played }
+fn open_audio(mut out:Sink) fails { std.os.Errno } {}
+fn schedule(out:Sink,pcm:[u8],_started:bool) fails { std.os.Errno } {}
+fn picture(mut out:Sink,i:u64,b:[u8])->u64 fails { std.os.Errno } { 1 }
+fn draw(mut out:Sink,img:u64,skip:bool) fails { std.os.Errno } {}
+fn play(out:Sink) fails { std.os.Errno } {}
+fn stop(out:Sink) fails { std.os.Errno } {}
+fn present(av:bool,live:bool,hold:bool,report:bool) fails { std.os.Errno } {}
+
+test "initial playback and restart stall only until the progress deadline" {
+    provide { Device,Pcm } {
+        let p=Player { out:Sink {},live:true,shown:1 }
+        for i:u64 in 0..2 {
+            let input=std.bytes.Bytes.new()
+            input.push_bytes(b"RBM1");input.push_u32_le(p.next.to_u32());input.push_u32_le(240)
+            input.resize(972,0)
+            queue(mut p,input.view_of(),true)?
+            assert p.play_by==now()+40000000 && p.deadline==now()+3000000000
+            p.play_by=now()
+            refresh(mut p,false)?
+            assert !p.playing
+            p.deadline=now()
+            let stalled=try { refresh(mut p,false)?;false } catch { _=>true }
+            assert stalled
+            p.deadline=now()+1;p.out.available=true
+            refresh(mut p,false)?
+            assert p.playing && p.restarts==i
+            p.out.played=240
+            refresh(mut p,false)?
+            assert !p.playing && p.heard==p.next
+            p.out=Sink {}
+        }
+    }
+}

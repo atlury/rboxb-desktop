@@ -169,6 +169,10 @@ def gate(viewer):
     bad += [valid+b"x",valid[:-1]+b"x",b"RBV2"+valid[4:],start+rect(12)+end,
             valid[:4]+b"\xff\xff"+valid[6:],start+rect(99)+end,desk,desk+valid[:-1],
             desk+desk+valid,valid[:-1]+rect(1,8192)+end,bytes(1048577)]
+    # Child dimensions match, but a smaller clip cannot authorize the entire slot.
+    clipped=bytearray(desk+valid)
+    struct.pack_into("<H",clipped,8+8+35+21,1)
+    bad.append(clipped)
     for data in bad:
         p=subprocess.run([viewer],input=data,capture_output=True,timeout=3)
         assert p.returncode==1 and not p.stdout,(p.returncode,p.stderr[:128])

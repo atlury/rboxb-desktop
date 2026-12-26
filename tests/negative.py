@@ -8,7 +8,19 @@ sys.path.insert(0, str(ROOT))
 import build
 
 # (scope, filename, old_text, new_text, expected_case_id)
+# These checks also build the optional SSH subsystem from its pinned sibling
+# repositories. Run them with "python3 -B tests/negative.py --stream".
+STREAM_MUTATIONS = [
+    ("MEDIA", "media.blood", "len==8+w*h*4", "len==7+w*h*4", 4),
+    ("MEDIA", "media.blood", "next+n>4294967295", "next+n>4294967296", 5),
+    ("MIX", "mixer.blood", "if v< -32768", "if v< -32768 && v> -65536", 3),
+    ("MIX", "mixer.blood", "if net { NET_EVENT }", "if due { AUDIO_EVENT } else if net { NET_EVENT }", 4),
+    ("STREAM", "channel.blood", "WINDOW:u32=268435456", "WINDOW:u32=33200000", 1),
+    ("STREAM", "edge.blood", "if a*b<=0", "if a*b==0", 5),
+]
 MODEL_MUTATIONS = [
+    ("REPLAY", "replay.blood", "r.x1==c.x1 && r.y1==c.y1", "r.y1==c.y1", 2),
+    ("REPLAY", "replay.blood", "1048576u32", "393216u32", 17),
     ("THEME", "theme.blood", "if dl <= dh { lo.to_u8() } else { hi.to_u8() }",
      "if dl <= dh { hi.to_u8() } else { lo.to_u8() }", 461),
     ("THEME", "theme.blood", "let b = 3 * y * (y + 1) + 1",
@@ -220,6 +232,11 @@ MODEL_MUTATIONS = [
      "if crc32c_castagnoli(b\"123456789\") == 0xe3069283u32 { return 44 }", 44),
     ("BFS", "bfs_wal.blood", "if ra.valid_records != 1 || !ra.torn_tail { return 45 }",
      "if ra.valid_records == 1 && ra.torn_tail { return 45 }", 45),
+    ("DMN", "daemon_core.blood", "if b.children[i].half_open {", "if false {", 28),
+    ("PERF", "perf_rt.blood", "by < ay || (by == ay && bx > ax)", "by < ay || (by == ay && bx < ax)", 900),
+    ("SBOX", "sandbox_rt.blood", "if w.counts[bucket] == 65535", "if w.counts[bucket] == 65534", 900),
+    ("ENTP", "enterprise_rt.blood", "(c.sender!=0 && c.sender!=sender_id)", "false", 901),
+    ("BFS", "bfs_wal.blood", "if !in_txn { r.torn_tail = true; break }", "if !in_txn { continue }", 46),
     ("DMN", "daemon_core.blood", "if !dmn_try_half_open(mut b, 9, 65000, 60000) { return 26 }",
      "if dmn_try_half_open(mut b, 9, 65000, 60000) { return 26 }", 26),
     ("AUDIO", "audio.blood", "if z_max == 0 || z_max > 32767 { return 21 }",
@@ -254,10 +271,35 @@ MODEL_MUTATIONS = [
      "if hw.state == WIN_MAXIMIZED { return 82 }", 82),
 ]
 
+def platform_case(pkg,scope):
+    # Re-run the same guard in the disposable package after both compile
+    # stages rejected it. Leave all other obligations and imports intact.
+    source={"MEDIA":"media","MIX":"mixer","STREAM":"scanlines","REPLAY":"replay"}[scope]
+    model=pkg/(source+".blood")
+    call=scope.lower()+"_counterexample()"
+    anchor="("+call+")"
+    text=model.read_text()
+    assert text.count(anchor)==1
+    model.write_text(text.replace(anchor,"(0)"))
+    entry=pkg/("view_main.blood" if scope=="REPLAY" else "stream.blood")
+    entry.write_text(entry.read_text().split("pub fn main()")[0]+"""
+pub fn main()->u8 needs { std.sys.Stdio } {
+    let b=std.bytes.Bytes.new()
+    b.push_u64("""+call+""")
+    try { std.sys.Stdio.write_out(b.view_of())?;0 } catch { _=>1 }
+}
+""")
+    build.blood(pkg,"build","--release","--opt","z","-o","witness")
+    return int(sp.check_output([pkg/"witness"],timeout=10))
+
 def check_mutation(scope: str, fname: str, old: str, new: str, expected_id):
     with tempfile.TemporaryDirectory(prefix="rbd-neg-") as d:
         pkg = Path(d)
-        build.package(pkg, "rbd-core")
+        if scope in {"MEDIA","MIX","STREAM"}:
+            import link
+            link.prepare(pkg,"rbd-stream")
+        else:
+            build.package(pkg, "rbd-view" if scope=="REPLAY" else "rbd-core")
         target = pkg / fname
         text = target.read_text()
         assert text.count(old) == 1, f"mutation anchor not unique in {fname}: {old!r}"
@@ -270,7 +312,7 @@ def check_mutation(scope: str, fname: str, old: str, new: str, expected_id):
             msg = proc.stdout + proc.stderr
             assert proc.returncode != 0, f"{scope} mutation passed {stage}: {old!r}"
             assert "invalid_const_expression" in msg, f"{scope} unexpected error on {stage}: {msg}"
-        actual = build.replay(pkg, scope)
+        actual = platform_case(pkg,scope) if scope in {"REPLAY","MEDIA","MIX","STREAM"} else build.replay(pkg,scope)
         if expected_id is not None:
             assert actual == expected_id, f"{scope} expected case {expected_id}, got {actual} for {old!r}"
         else:
@@ -302,4 +344,8 @@ def main():
     print(f"Rejected {len(MODEL_MUTATIONS) + 1} faulty builds ({len(MODEL_MUTATIONS)} model faults at check+build)")
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:]==["--stream"]:
+        sys.path.insert(0,str(ROOT/"platform"))
+        for row in STREAM_MUTATIONS: print(check_mutation(*row))
+    else:
+        main()

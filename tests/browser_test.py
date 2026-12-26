@@ -23,6 +23,18 @@ def web(page):
         if(rbdWeb.act(f,"add")) return false;
         return rbdWeb.act(rbdWeb.tree().frame,"tax") && rbdWeb.tree().controls[3].checked;
     }""")
+    assert page.evaluate("""()=>{
+        const b=document.createElement("button");
+        b.dataset.rbd="pay";
+        b.innerHTML='Pay <span data-rbd-private>$9999</span>';
+        document.body.append(b);
+        if(JSON.stringify(rbdWeb.tree()).includes("$9999")) return false;
+        b.type="button";
+        const t=rbdWeb.tree();
+        if(JSON.stringify(t).includes("$9999")||t.controls.at(-1).name!=="pay") return false;
+        b.setAttribute("aria-label","Pay");
+        return !rbdWeb.act(t.frame,"pay") && rbdWeb.tree().controls.at(-1).name==="Pay";
+    }""")
     print("Opt-in page text, fields, buttons, checkboxes, stale and private controls OK")
 
 def session(page):

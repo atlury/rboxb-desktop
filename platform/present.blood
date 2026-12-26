@@ -72,7 +72,7 @@ fn open_audio(mut p:Sink) needs { Pcm,Device } fails { std.os.Errno } {
     if !(delay>=0.0 && delay<=2.0) { fail bad() }
     p.latency=(delay*48000.0).to_u64()
 }
-fn schedule(mut p:Sink,pcm:[u8]) needs { Pcm,Device } fails { std.os.Errno } {
+fn schedule(p:Sink,pcm:[u8],_started:bool) needs { Pcm,Device } fails { std.os.Errno } {
     if get(p.engine,b"isRunning\0")&1==0 && Device.one(p.engine,Device.sel(b"startAndReturnError:\0"),0)&1==0 { fail bad() }
     let frames=pcm.len/4
     let buf=checked(Device.two(alloc(b"AVAudioPCMBuffer\0"),Device.sel(b"initWithPCMFormat:frameCapacity:\0"),p.format,frames))?

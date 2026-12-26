@@ -245,7 +245,14 @@ fn dmn_spawn_child(mut b: DaemonBroker, child_id: u8, max_restarts: u8) -> bool 
 fn dmn_child_crashed_at(mut b: DaemonBroker, child_id: u8, now_ms: u64) -> bool {
     for i: u64 in 0..4 {
         if b.children[i].active && b.children[i].child_id == child_id {
-            if b.children[i].tripped { return false } // stay tripped until explicit dmn_reset_child!
+            if b.children[i].tripped {
+                if b.children[i].half_open {
+                    b.children[i].half_open = false
+                    b.children[i].alive = false
+                    if now_ms > b.children[i].tripped_at_ms { b.children[i].tripped_at_ms = now_ms }
+                }
+                return false
+            }
             // Keep crashes within last 60,000 ms (AND retain future timestamps on clock rollback!).
             let kept: [u64; 5] = [0u64; 5]
             let kn = 0u64
@@ -314,6 +321,7 @@ fn dmn_try_half_open(mut b: DaemonBroker, child_id: u8, now_ms: u64, cooldown_ms
             if now_ms < b.children[i].tripped_at_ms || now_ms - b.children[i].tripped_at_ms < cooldown_ms {
                 return false
             }
+            b.children[i].tripped_at_ms = now_ms
             b.children[i].half_open = true
             b.children[i].alive = true
             b.children[i].pidfd_gen = b.next_gen
@@ -391,6 +399,9 @@ fn dmn_counterexample() -> u64 {
     if bo0 < 125 || bo0 > 250 || bo5 < 4000 || bo5 > 8000 || bo9 > 30000 { return 24 }
     if dmn_try_half_open(mut b, 9, 5000, 60000) { return 25 } // before cooldown!
     if !dmn_try_half_open(mut b, 9, 65000, 60000) { return 26 }
+    if dmn_child_crashed_at(mut b, 9, 65100) || b.children[1].half_open || b.children[1].alive { return 28 }
+    if dmn_probe_succeeded(mut b, 9) || dmn_try_half_open(mut b, 9, 125099, 60000) { return 29 }
+    if !dmn_try_half_open(mut b, 9, 125100, 60000) { return 30 }
     if !dmn_probe_succeeded(mut b, 9) || b.children[1].tripped { return 27 }
     0
 }

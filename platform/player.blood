@@ -1,9 +1,10 @@
 namespace rb
 
 fn bad()->std.os.Errno { std.os.Errno { code:std.os.EINVAL } }
+const PROGRESS_NS:u64=3000000000
 struct Player {
     out:Sink,live:bool=false,
-    start:u64=0,next:u64=0,playing:bool=false,deadline:u64=0,heard:u64=0,
+    start:u64=0,next:u64=0,playing:bool=false,play_by:u64=0,deadline:u64=0,heard:u64=0,
     count:u64=0,head:u64=0,images:[u64;4]=[0u64;4],pts:[u64;4]=[0u64;4],
     shown:u64=0,skipped:u64=0,restarts:u64=0
 }
@@ -21,8 +22,12 @@ fn queue(mut p:Player,record:[u8],av:bool) needs { Pcm,Device } fails { std.os.E
     } else if p.next==0 && (!p.live || p.shown==0) { fail bad() }
     if with_audio {
         if p.next==0 { open_audio(mut p.out)? }
-        if p.next==p.start { p.deadline=now()+40000000 }
-        schedule(mut p.out,record[AUDIO_HEADER..size])?
+        if p.next==p.start {
+            let time=now()
+            p.play_by=time+40000000
+            p.deadline=time+PROGRESS_NS
+        }
+        schedule(p.out,record[AUDIO_HEADER..size],p.playing)?
         p.next+=interval(size)
     }
 }
@@ -30,20 +35,22 @@ fn can_read(p:Player)->bool { p.count<4 && (p.next!=0 || p.count==0) && p.next-p
 fn refresh(mut p:Player,flush:bool) needs { Pcm,Device } fails { std.os.Errno } {
     // Submit the opening image before starting playback. Its first release
     // includes desktop startup, which can take longer than the audio queue.
+    // Start the progress watchdog at queue time, including a blocked sink
+    // before the first play or after the previous interval ran dry.
+    if p.next>p.start && now()>=p.deadline { fail bad() }
     if p.next>p.start && p.shown!=0 {
-        if !p.playing && (flush || p.count==4 || (p.count>=2 && p.next-p.start>=3840) || now()>=p.deadline) {
+        if !p.playing && (flush || p.count==4 || (p.count>=2 && p.next-p.start>=3840) || now()>=p.play_by) {
             if !ready(mut p.out)? { return }
             play(p.out)?
             if p.start!=0 { p.restarts+=1 }
-            p.playing=true;p.deadline=now()+3000000000
+            p.playing=true;p.deadline=now()+PROGRESS_NS
         }
         if !p.playing { return }
         let heard=p.start+elapsed(p.out,p.next-p.start)?
         if heard>p.heard {
             p.heard=if heard>p.next { p.next } else { heard }
-            p.deadline=now()+3000000000
+            p.deadline=now()+PROGRESS_NS
         }
-        if now()>p.deadline { fail bad() }
         if p.heard==p.next {
             stop(p.out)?
             p.start=p.next;p.playing=false

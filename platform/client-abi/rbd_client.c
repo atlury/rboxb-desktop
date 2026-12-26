@@ -10,22 +10,46 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifndef F_SEAL_FUTURE_WRITE
 #define F_SEAL_FUTURE_WRITE 0x0010
 #endif
 
-int rbd_send_all(int fd, const void *buf, size_t len) {
-    const uint8_t *p = (const uint8_t *)buf;
-    size_t off = 0;
-    while (off < len) {
-        ssize_t r = send(fd, p + off, len - off, MSG_NOSIGNAL);
-        if (r < 0) { if (errno == EINTR) continue; return -1; }
-        if (r == 0) return -1;
-        off += (size_t)r;
+// The descriptor can be blocking or nonblocking. One absolute deadline
+// also covers partial writes, interrupted waits and both packets of a tree.
+static int64_t monotonic_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC,&ts)) return -1;
+    return ts.tv_sec*1000+ts.tv_nsec/1000000;
+}
+
+static int send_until(int fd,const void *buf,size_t len,int64_t start) {
+    size_t off=0;
+    if (start<0) return -1;
+    while (off<len) {
+        int64_t now=monotonic_ms();
+        if (now<0) break;
+        int64_t left=2000-(now-start);
+        if (left<=0) { errno=ETIMEDOUT; break; }
+        ssize_t n=send(fd,(const uint8_t *)buf+off,len-off,MSG_NOSIGNAL|MSG_DONTWAIT);
+        if (n>0) { off+=(size_t)n; continue; }
+        if (!n) { errno=EPIPE; break; }
+        if (errno==EINTR) continue;
+        if (errno!=EAGAIN && errno!=EWOULDBLOCK) break;
+        struct pollfd p={fd,POLLOUT,0};
+        int rc=poll(&p,1,(int)left);
+        if (rc<0 && errno!=EINTR) break;
+        if (!rc) { errno=ETIMEDOUT; break; }
     }
-    return 0;
+    if (off==len) return 0;
+    if (off) shutdown(fd,SHUT_RDWR); // A partial stream header cannot be retried.
+    return -1;
+}
+
+int rbd_send_all(int fd, const void *buf, size_t len) {
+    return send_until(fd,buf,len,monotonic_ms());
 }
 
 int rbd_recv_all(int fd, void *buf, size_t len) {
@@ -124,7 +148,11 @@ int rbd_offer(RbdClientWin *w, int sock, uint32_t id, uint32_t width, uint32_t h
 int rbd_accept(RbdClientWin *w, int sock, uint32_t width, uint32_t height) {
     RbdWireHdr h;
     int fds[3];
-    if (!width || width>8192 || !height || height>8192 || rbd_recv_attach_dbl(sock,&h,fds)) return -1;
+    int type;
+    socklen_t n=sizeof type;
+    if (!w || !width || width>8192 || !height || height>8192 ||
+        getsockopt(sock,SOL_SOCKET,SO_TYPE,&type,&n) || n!=sizeof type || type!=SOCK_SEQPACKET ||
+        rbd_recv_attach_dbl(sock,&h,fds)) return -1;
     *w=(RbdClientWin){.sock=sock,.win_id=h.win_id,.width=width,.height=height,.epoch=h.epoch,
         .memfd={fds[0],fds[1]},.release_evfd=fds[2],.size=h.len};
     if (h.len!=width*height*4 || !h.win_id || h.epoch!=1) goto fail;
@@ -154,23 +182,30 @@ uint8_t *rbd_win_back_pixels(RbdClientWin *w) {
 int rbd_win_publish_tree(RbdClientWin *w, const RbdNode *nodes, uint32_t count) {
     if (!w || !nodes || count == 0 || count > PANEL_NODES) return -1;
     RbdWireHdr hdr = { RBD_PROTO_MAGIC, RBD_OP_TREE, w->win_id, w->epoch, count * (uint32_t)sizeof(RbdNode) };
-    if (rbd_send_all(w->sock, &hdr, sizeof(hdr)) != 0) return -1;
-    return rbd_send_all(w->sock, nodes, hdr.len);
+    int64_t start=monotonic_ms();
+    if (send_until(w->sock,&hdr,sizeof hdr,start)) return -1;
+    return send_until(w->sock,nodes,hdr.len,start);
 }
 
 int rbd_win_commit(RbdClientWin *w) {
     if (!w || !w->size || w->pending || w->epoch == UINT32_MAX) return -1;
     RbdWireHdr hdr = { RBD_PROTO_MAGIC, RBD_OP_COMMIT, w->win_id, w->epoch + 1, w->back };
-    ssize_t n;
-    do { n = send(w->sock, &hdr, sizeof(hdr), MSG_NOSIGNAL | MSG_DONTWAIT); } while (n < 0 && errno == EINTR);
-    if (n != sizeof(hdr)) {
-        if (n > 0) shutdown(w->sock, SHUT_RDWR); // Partial header invalidates this stream.
-        return -1;
-    }
+    if (rbd_send_all(w->sock,&hdr,sizeof hdr)) return -1;
     w->pending = 1;
     w->epoch++;
     w->back ^= 1U;
     return 0;
+}
+
+// Only private input from an observed epoch can close the viewer.
+int rbd_win_close_requested(RbdClientWin *w) {
+    struct { RbdWireHdr h; char text[5]; } msg;
+    ssize_t n=recv(w->sock,&msg,sizeof msg,MSG_DONTWAIT|MSG_TRUNC);
+    if (n<0) return (errno==EINTR || errno==EAGAIN || errno==EWOULDBLOCK)?0:-1;
+    if (!n) return 1;
+    return n==sizeof msg.h+5 && msg.h.magic==RBD_PROTO_MAGIC && msg.h.op==RBD_OP_INPUT &&
+        msg.h.win_id==w->win_id && msg.h.epoch && msg.h.epoch<=w->epoch &&
+        msg.h.len==5 && !memcmp(msg.text,"close",5);
 }
 
 // Low word must be exactly one, so a batch of releases cannot free a new slot.

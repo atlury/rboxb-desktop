@@ -3,11 +3,12 @@
 "use strict";
 window.rbdWeb=(()=>{
     let epoch=0, saved;
+    const excluded="[data-rbd-private],[hidden],[inert],[aria-hidden=true]";
     function collect() {
         const items=new Map();
         for(const el of document.querySelectorAll("[data-rbd]")){
             const id=el.dataset.rbd;
-            if(el.closest("[data-rbd-private],[hidden],[inert],[aria-hidden=true]")) continue;
+            if(el.closest(excluded)) continue;
             if(!el.checkVisibility({opacityProperty:true,visibilityProperty:true})) continue;
             const r=el.getBoundingClientRect();
             const x=Math.max(0,r.left),y=Math.max(0,r.top);
@@ -21,7 +22,10 @@ window.rbdWeb=(()=>{
             if(!/^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(id)||items.has(id)||items.size>=128)
                 throw Error("Invalid control IDs or too many controls");
             const enabled=!el.matches(":disabled")&&!el.closest("[aria-disabled=true]");
-            const name=(el.getAttribute("aria-label")||(label||button?el.innerText:id)).slice(0,256);
+            // innerText includes nested private content. Use the public ID or
+            // explicit accessible name for buttons containing excluded elements.
+            const readable=label||(button&&!el.querySelector(excluded));
+            const name=(el.getAttribute("aria-label")||(readable?el.innerText:id)).slice(0,256);
             const node={id,name,role:field?"field":toggle?"checkbox":button?"button":"label",
                 bounds:[x,y,w,h].map(Math.round),enabled,click:enabled&&(button||toggle)};
             if(toggle) node.checked=el.checked;

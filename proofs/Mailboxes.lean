@@ -32,4 +32,28 @@ theorem bounded (s : State) (w : Fin 8) (e : Nat) (h : ∀ i, (s i).length ≤ 1
 theorem no_overwrite (tail used k : Nat) (hu : used < 16) (hk : k < used) :
     (tail + used) % 16 ≠ (tail + k) % 16 := by omega
 
+def pop (s : State) (w : Fin 8) : State :=
+  fun i => if i = w then (s i).tail else s i
+
+theorem dequeue (s : State) (w : Fin 8) (e : Nat) (xs : List Nat)
+    (h : s w = e :: xs) : pop s w w = xs := by simp [pop, h]
+
+theorem pop_isolated (s : State) (w i : Fin 8) (h : i ≠ w) :
+    pop s w i = s i := by simp [pop, h]
+
+def slot (tail k : Nat) := (tail + k) &&& 15
+
+theorem masked (tail k : Nat) : slot tail k = (tail + k) % 16 := by
+  exact Nat.and_two_pow_sub_one_eq_mod (tail + k) 4
+
+theorem insert_fresh (tail used k : Nat) (h : used < 16) (live : k < used) :
+    slot tail used ≠ slot tail k := by
+  rw [masked, masked]
+  exact no_overwrite tail used k h live
+
+theorem pop_preserves_slot (tail k : Nat) :
+    slot (slot tail 1) k = slot tail (k+1) := by
+  simp only [masked]
+  omega
+
 end RbdMailbox

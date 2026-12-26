@@ -159,4 +159,31 @@ theorem rfc6479_accepts_in_window (W lastSeq seq : Nat) (h : lastSeq < seq + W) 
     rfc6479TooOld W lastSeq seq = false := by
   unfold rfc6479TooOld; simp; omega
 
+-- Compare endpoints directly, even for opposite i32 endpoints.
+def edge (ax ay bx endY : Int) := decide (endY < ay ∨ (endY = ay ∧ bx > ax))
+
+theorem compare_is_top_left (ax ay bx endY : Int) :
+    edge ax ay bx endY = isTopLeft (bx-ax) (endY-ay) := by
+  apply Bool.eq_iff_iff.mpr
+  simp [edge, isTopLeft]
+  omega
+
+def acceptsPeer (bound sender : Nat) : Prop :=
+  sender ≠ 0 ∧ (bound = 0 ∨ bound = sender)
+
+theorem channel_isolation (bound a b : Nat) (set : bound ≠ 0)
+    (ha : acceptsPeer bound a) (hb : acceptsPeer bound b) : a = b :=
+  (ha.2.resolve_left set).symm.trans (hb.2.resolve_left set)
+
+def scheduleBucket (count : Nat) : Option Nat :=
+  if count = 65535 then none else some (count+1)
+
+theorem bucket_fits {count next : Nat} (h : count ≤ 65535)
+    (accepted : scheduleBucket count = some next) :
+    next = count + 1 ∧ next ≤ 65535 := by
+  unfold scheduleBucket at accepted
+  split at accepted
+  · contradiction
+  · cases accepted; omega
+
 end RbdSixPillars

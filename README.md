@@ -82,7 +82,7 @@ The [Qt plugin](platform/toolkits/qt.cpp) hosts one fixed-size raster button on 
 
 ## Toolchain
 
-All builds require Blood dev [`e68d4a12`](https://github.com/anomalyco/blood/commit/e68d4a12fc598949a414bc51624950a70c409520). The [toolchain check](toolchain.py) checks the compiler and all files in its standard store against pinned SHA-256 digests. The store must contain no symbolic links. On macOS it reads `~/Library/Caches/rboxb/blood-e68d4a12fc598949a414bc51624950a70c409520`. Linux uses the matching directory under `/cache` on the read-only `rbd-linux-blood` volume.
+All builds require Blood dev [`8abc57c9`](https://github.com/anomalyco/blood/commit/8abc57c9e886230a9b51d842e0117a946288b55a). The [toolchain check](toolchain.py) checks the compiler and all files in its standard store against pinned SHA-256 digests. The store must contain no symbolic links. On macOS it reads `~/Library/Caches/rboxb/blood-8abc57c9e886230a9b51d842e0117a946288b55a`. Linux uses the matching directory under `/cache` on the read-only `rbd-linux-blood` volume.
 
 ## Linux `x86_64` VM Verification (`./verify-linux.sh`)
 
@@ -160,6 +160,6 @@ Measured peak RSS, clock-independent counters (`/usr/bin/time -l`), and REPL thr
 
 Run `./verify.sh` for macOS and `./verify-linux.sh` with the local Linux image and compiler volume. The separate QEMU script uses the cached Alpine kernel and modules or provisions them with Docker.
 
-- [macOS report](RESULTS.txt) covers ten binaries, nine Lean files, finite checks and compiler rejection tests. [FrameCredit.tla](proofs/FrameCredit.tla) is a separate model.
+- [macOS report](RESULTS.txt) covers ten binaries, nine Lean files, finite checks and compiler rejection tests. In `proofs/`, run `java -cp /path/to/tla2tools.jar tlc2.TLC FrameCredit` to check [FrameCredit.tla](proofs/FrameCredit.tla) separately. With epochs 0 through 7, TLC generated 4,249 states and found 288 distinct states with no invariant violations. Human submissions have priority. An agent needs control at submission. A later human takeover lets that frame complete.
 - [Linux report](RESULTS-LINUX.txt) covers Linux execution and comparison with the seven checked-in reference frames. A reference image change requires deliberate review.
 - A model check establishes its declared cases. The tests do not establish unrestricted race freedom, end-to-end security, perfect A/V sync or general toolkit compatibility.

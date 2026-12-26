@@ -1,5 +1,6 @@
 """Exercise real rbd-stream processes. Optional local playback uses only silence."""
-import os, socket, struct, subprocess as sp, sys, tempfile, time
+from contextlib import ExitStack, contextmanager
+import os, select, socket, struct, subprocess as sp, sys, tempfile, time
 from pathlib import Path
 
 stream=Path(sys.argv[1]).resolve()
@@ -14,6 +15,18 @@ def invoke(argv,source,success=True):
     r=sp.run([stream,*argv],input=source,capture_output=True,timeout=10)
     assert r.returncode==(0 if success else 1),(argv,r.returncode,r.stderr)
     return r.stdout
+
+def hd_drawing(w,h):
+    def op(kind,coords,color):
+        fixed=kind in (7,8)
+        return struct.pack("<B4I4H4sIH",kind,*(v*(256 if fixed else 1)+1048576 for v in coords),
+                           0,0,w,h,color,384 if fixed else 0,0)
+    base=b"RBV1"+struct.pack("<HH",w,h)+op(1,[0,0,w,h],bytes([0,0,0,255]))
+    blue=bytes([0,0,255,255])
+    red=bytes([255,0,0,255])
+    data=base+op(8,[w-10,h-1,w-4,h-1],blue)+op(7,[w-1,h-1,0,0],red)+b"\0"
+    out=invoke(["local"],pack(data))
+    assert len(out)==12+4*w*h and out[-4:]==red and out[-28:-24]==blue
 
 def connection(data,av=True,client=True,policy='exact',valid=True):
     with socket.socket() as sock:
@@ -80,7 +93,7 @@ def handed_off(data,wrong_pin=False,kind=socket.SOCK_STREAM):
                 p.kill()
                 p.wait()
 
-def live(pair):
+def workspace():
     # A minimal 1280 x 800 workspace with a solid background.
     w,h=1280,800
     rgba=bytes([11,22,33,255])
@@ -89,6 +102,10 @@ def live(pair):
     sky=b'\x0a'+rect[1:]
     drawing=b'RBS1'+pack(b'RBV1'+struct.pack('<HH',w,h)+sky+rect+b'\0')
     image=pack(b'RBA1'+struct.pack('<HH',w,h)+rgba*(w*h))
+    return drawing,image
+
+def live(pair):
+    drawing,image=workspace()
     pcm=struct.pack('<hh',32767,-32768) if pair else struct.pack('<hh',24000,-30000)
     want=image+media(0,pcm+bytes(7676),b'')
     with socket.socket() as s:
@@ -116,6 +133,127 @@ def live(pair):
     finally:
         for p in (host,client):
             if p and p.poll() is None: p.kill();p.wait()
+
+def exact(fd,size):
+    data=bytearray()
+    end=time.monotonic()+8
+    while len(data)<size:
+        assert select.select([fd],[],[],max(0,end-time.monotonic()))[0],(len(data),size)
+        block=os.read(fd,size-len(data))
+        assert block
+        data.extend(block)
+    return data
+
+@contextmanager
+def workstation(mix=False):
+    with socket.socket() as s:
+        s.bind(('127.0.0.1',0))
+        port=str(s.getsockname()[1])
+    with ExitStack() as stack:
+        def pipe():
+            r,w=os.pipe()
+            stack.callback(os.close,r)
+            stack.callback(os.close,w)
+            return r,w
+        commands,sink=pipe()
+        feeds=[pipe(),pipe()] if mix else []
+        def route():
+            pipes=[os.dup(r) for r,_ in feeds]
+            for fd,source in enumerate(pipes,5): os.dup2(source,fd)
+        args={"preexec_fn":route,"pass_fds":(5,6)} if mix else {}
+        host=sp.Popen(['sh','-ec','exec "$@" 3<host.seed 4<view.pub','sh',stream,'desk','127.0.0.1',port,
+                       'private',*(['--mix'] if mix else [])],stdin=sp.PIPE,stdout=sink,**args)
+        client=None
+        try:
+            time.sleep(.2)
+            local,remote=socket.socketpair()
+            stack.callback(local.close)
+            stack.callback(remote.close)
+            remote.setsockopt(socket.SOL_SOCKET,socket.SO_SNDBUF,2048)
+            client=sp.Popen(['sh','-ec','exec "$@" 3<view.seed 4<host.pub','sh',stream,'drive','127.0.0.1',
+                             port,'exact',*(['--live'] if mix else [])],stdin=sp.PIPE,stdout=remote)
+            remote.close()
+            assert exact(commands,9)==b'snapshot\n'
+            assert not os.get_blocking(sink) and all(not os.get_blocking(r) for r,_ in feeds)
+            drawing,image=workspace()
+            response=b'screen rbs1 %d\n'%len(drawing)+drawing+b'end\n'
+            yield host,client,commands,sink,local.fileno(),response,image,feeds
+            assert os.get_blocking(sink) and all(os.get_blocking(r) for r,_ in feeds)
+        finally:
+            for p in (host,client):
+                if p and p.poll() is None: p.kill();p.wait()
+
+def duplex():
+    with workstation() as (host,client,commands,sink,view,response,image,_):
+        # Fill the command pipe while the virtual session is producing a
+        # snapshot. The next key cannot be delivered until status is drained.
+        queued=0
+        for line in [b'key 1\n'*256,b'key 1\n']:
+            try:
+                while queued<2**20: queued+=os.write(sink,line)
+            except BlockingIOError:
+                pass
+        assert 0<queued<2**20
+        keys=b'key 7\n'*128
+        client.stdin.write(keys);client.stdin.flush()
+        time.sleep(.05)
+        host.stdin.write(response);host.stdin.flush()
+        # Leave the drive's frame unread to delay its ACK. A private pipe
+        # must still carry the entire burst before command space is freed.
+        assert select.select([view],[],[],8)[0]
+        status=host.stdin.fileno()
+        os.set_blocking(status,False)
+        burst=b'changed\n'*16384
+        end=time.monotonic()+6
+        while burst:
+            assert select.select([],[status],[],max(0,end-time.monotonic()))[1]
+            burst=burst[os.write(status,burst):]
+        os.set_blocking(status,True)
+        exact(commands,queued)
+        assert exact(commands,6)==keys[:6]
+        assert exact(view,len(image))==image
+        assert exact(commands,9)==b'snapshot\n'
+        host.stdin.write(response);host.stdin.flush()
+        assert exact(commands,len(keys)-6)==keys[6:]
+        client.communicate(b'detach\n',timeout=5)
+        assert exact(commands,7)==b'return\n'
+        assert client.returncode==host.wait(5)==0
+
+    with workstation() as (host,client,_,_,_,response,_,_):
+        host.stdin.write(b'{"window":1}\n{"window":2}\n'+response);host.stdin.flush()
+        assert host.wait(5)==client.wait(5)==1
+    print("Duplex command backpressure, delayed ACK, 128 KiB of damage and duplicate metadata OK")
+
+def paced_audio():
+    with workstation(True) as (host,client,commands,_,view,response,image,feeds):
+        host.stdin.write(response);host.stdin.flush()
+        assert exact(view,len(image))==image
+        def samples():
+            for _,w in feeds: assert os.write(w,bytes(7680))==7680
+        samples()
+        for i in range(4):
+            assert select.select([view],[],[],5)[0]
+            samples()
+            time.sleep(.05)  # Each ACK is later than the next 40 ms block.
+            if i==1:
+                client.stdin.write(b'key 9\n');client.stdin.flush()
+                host.stdin.write(b'changed\n');host.stdin.flush()
+            if i==3:
+                client.stdin.write(b'detach\n');client.stdin.flush()
+            want=media(i*1920,bytes(7680),b'')
+            assert exact(view,len(want))==want
+            if i==1:
+                assert exact(commands,9)==b'snapshot\n'
+                host.stdin.write(response);host.stdin.flush()
+                assert exact(commands,6)==b'key 9\n'
+        # One last interval may already be in flight when detach arrives.
+        tail=media(4*1920,bytes(7680),b'')
+        assert select.select([view],[],[],5)[0]
+        first=os.read(view,1)
+        if first: assert first+exact(view,len(tail)-1)==tail
+        assert exact(commands,7)==b'return\n'
+        assert client.wait(5)==host.wait(5)==0
+    print("Blocking PCM descriptors, input, damage and detach at 50 ms frame latency OK")
 
 if __name__=='__main__':
     os.umask(0o077)
@@ -149,6 +287,7 @@ if __name__=='__main__':
                     media(0,b)[:-1],pair+media(959,a),pair+media(961,b),pack(b'RBM1'+bytes(8))):
             invoke(['local','--av'],bad,False)
         invoke(['local'],pair,False)
+        for w,h in [(1920,1080),(3840,2160)]: hd_drawing(w,h)
         source=media(0,a)+media(480,b,b'')+media(960,a)
         assert invoke(['local','--av'],source)==source
         out,log=connection(source)
@@ -162,6 +301,8 @@ if __name__=='__main__':
         for server in [True,False]:
             assert connection(pair,server,not server,valid=False)[0]==b''
         print("media mux, exact, hold, edge, video-only, truncation, clock, idle disconnect and negotiation OK")
+        duplex()
+        paced_audio()
         os.mkfifo('a');os.mkfifo('b')
         with open('a','r+b',buffering=0) as left,open('b','r+b',buffering=0) as right:
             for pair in (False,True):

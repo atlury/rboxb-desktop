@@ -24,7 +24,7 @@
 
 static RbdClientWin win;
 static int64_t next;
-static int hidden,focus,displayed,preparing;
+static int hidden,focus,displayed,disabling,preparing;
 // Optional one-frame overlap. The driver withholds the newest image.
 // We additionally guard the preceding scanout until its flip has completed.
 #define NO_IMAGE UINT32_MAX
@@ -61,7 +61,7 @@ static void *attach(int fd) {
     }
     acquired=offered=latest=prior=NO_IMAGE;
     chain=VK_NULL_HANDLE;
-    hidden=focus=displayed=0; next=0;
+    hidden=focus=displayed=disabling=0; next=0;
     return &win;
 fail:
     rbd_win_destroy(&win);
@@ -76,7 +76,7 @@ GC XCreateGC(Display *d,Drawable id,unsigned long mask,XGCValues *v) {
 // Call after a successful acquire and before recording or submitting any writes.
 // The wait is only needed if the previous scanout is acquired unusually early.
 VkResult rbd_vc4_acquired(VkSwapchainKHR swapchain,uint32_t image) {
-    if (!swapchain || image==NO_IMAGE || acquired!=NO_IMAGE || !win.size ||
+    if (disabling || !swapchain || image==NO_IMAGE || acquired!=NO_IMAGE || !win.size ||
         (displayed && (swapchain!=chain || latest==NO_IMAGE || image==latest ||
          (win.pending && image==prior && rbd_win_wait_release(&win,2100)))))
         return VK_ERROR_SURFACE_LOST_KHR;
@@ -95,9 +95,19 @@ VkResult rbd_vc4_present(PFN_vkQueuePresentKHR present,VkQueue queue,const VkPre
     return rc;
 }
 
+// A disable request transfers no ownership until its own flip is acknowledged.
+// Keep the image pinned on timeout and let retirement retry the same wait.
+static int finish_disable(void) {
+    if (rbd_win_wait_release(&win,2100)) return BadAccess;
+    disabling=displayed=0;
+    prior=latest=NO_IMAGE;
+    return Success;
+}
+
 // The legacy entry point waits here on every flip. The guarded pair may
 // render into another image while this one is queued. Never queue two flips.
 static int scan_frame(int fd,unsigned pitch) {
+    if (disabling) return fd<0?finish_disable():BadAccess;
     if ((win.pending && rbd_win_wait_release(&win,2100)) || win.epoch==UINT32_MAX) return BadAccess;
     RbdWireHdr h={RBD_PROTO_MAGIC,RBD_OP_SCAN,win.win_id,win.epoch+1,pitch};
     struct iovec io={&h,sizeof h};
@@ -111,9 +121,10 @@ static int scan_frame(int fd,unsigned pitch) {
     }
     if (TEMP_FAILURE_RETRY(sendmsg(win.sock,&m,MSG_DONTWAIT|MSG_NOSIGNAL))!=sizeof h) return BadAccess;
     win.epoch++; win.pending=1;
+    if (fd<0) { disabling=1; return finish_disable(); }
     prior=latest;
-    latest=fd>=0?offered:NO_IMAGE;
-    displayed=fd>=0;
+    latest=offered;
+    displayed=1;
     if (latest==NO_IMAGE && rbd_win_wait_release(&win,2100)) return BadAccess;
     return Success;
 }
@@ -134,8 +145,9 @@ int rbd_vc4_prepare(void (*draw)(void *),void *scene) {
 }
 
 void rbd_vc4_close(void) {
-    if (!win.size) return;
-    (void)retire();
+    // A failed wait can leave the worker using job.fd or a flip in flight.
+    // Keep the adapter intact for a subsequent retirement attempt.
+    if (!win.size || retire()!=Success) return;
     rbd_vc4_input(NULL);
     focus=0;
     job.fd=-1;
@@ -148,7 +160,7 @@ void rbd_vc4_close(void) {
 int XFreeGC(Display *d,GC gc) {
     if (d!=(void *)&win || gc!=(GC)&win || !win.size) return BadGC;
     rbd_vc4_close();
-    return Success;
+    return win.size?BadAccess:Success;
 }
 
 VkResult rbd_vc4_surface(int fd,VkInstance instance,PFN_vkGetInstanceProcAddr resolve,VkSurfaceKHR *surface) {
@@ -209,7 +221,7 @@ int rbd_vc4_pump(void) {
         if (msg.h.len==4 && !memcmp(msg.data,"hide",4)) hidden=1;
         if (msg.h.len==4 && !memcmp(msg.data,"show",4)) hidden=0;
     }
-    if (displayed && (hidden || focus!=RBD_DIRECT) && retire()!=Success) return -1;
+    if (displayed && (disabling || hidden || focus!=RBD_DIRECT) && retire()!=Success) return -1;
     return 0;
 }
 

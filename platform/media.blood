@@ -34,6 +34,11 @@ fn media_counterexample() -> u64 {
         if audio_size(b,0)!=0 || (size!=0)!=(n>=240 && n<=4800) { return 2 }
         if size!=0 && (size>AUDIO_LIMIT || interval(size)!=n) { return 3 }
     }
+    let head:[u8;8]=[82,66,65,49,0,15,112,8]
+    if !valid_rgba(head,8+MAX_PIXELS) || valid_rgba(head,7+MAX_PIXELS) || valid_rgba(head[..7],8+MAX_PIXELS) ||
+        valid_rgba(b"RBA1\0\0\x01\0",8) || valid_rgba(b"RBA1\x01\x0f\x01\0",8+3841*4) { return 4 }
+    if audio_size(b"RBM1\x0f\xff\xff\xff\xf0\0\0\0",4294967055)!=972 ||
+        audio_size(b"RBM1\x10\xff\xff\xff\xf0\0\0\0",4294967056)!=0 { return 5 }
     0
 }
 const MEDIA_OK:MediaProof=MediaProof(media_counterexample())

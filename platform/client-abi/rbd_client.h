@@ -78,6 +78,7 @@ int rbd_win_create(RbdClientWin *w, int sock, uint32_t win_id, uint32_t width, u
 uint8_t *rbd_win_back_pixels(RbdClientWin *w);
 int rbd_win_publish_tree(RbdClientWin *w, const RbdNode *nodes, uint32_t count);
 int rbd_win_commit(RbdClientWin *w);
+int rbd_win_close_requested(RbdClientWin *w);
 // A timeout cancels the wait only. No new commit until release or teardown.
 int rbd_win_wait_release(RbdClientWin *w, int timeout_ms);
 void rbd_win_destroy(RbdClientWin *w);

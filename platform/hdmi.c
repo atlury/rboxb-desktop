@@ -675,6 +675,10 @@ static unsigned observed,request;
 static int64_t expires;
 static uint64_t observation;
 int rbd_ticket(unsigned id,const uint8_t *token,size_t n) {
+    unsigned target=request;
+    int64_t deadline=expires;
+    observed=request=0;
+    expires=0;
     if (!id || id>NATIVE_CLIENTS || !clients[id].front || clients[id].next.size) return 0;
     RbdPanel *p=&clients[id].panel;
     if (!p->count || p->awaiting || p->staged) return 0;
@@ -687,7 +691,7 @@ int rbd_ticket(unsigned id,const uint8_t *token,size_t n) {
     size_t len=snprintf(tag,sizeof tag,"%llu.%u.%llu",(unsigned long long)p->grant,
                         p->win.epoch,(unsigned long long)observation);
     if (!n) { printf("ticket %s\n",tag); return 1; }
-    return request==id && millis()<expires && n==len && !memcmp(tag,token,n);
+    return target==id && millis()<deadline && token && n==len && !memcmp(tag,token,n);
 }
 
 // Only the local controller can request this listing. Never log field values.

@@ -60,6 +60,7 @@ fn request_job(mut app:PanelState,i:u64) needs { PanelIO } {
     app.job.confirm=false
     app.job.index=i
     app.job.busy=PanelIO.operation(cmd.view_of(),mut app.last.buf)==0
+    if !app.job.busy && PanelIO.operation(b"?",mut app.last.buf)!=0 { app.job.available=false;app.job.files=false }
     settings_note(mut app,if app.job.busy {
         if i==27 { b"Verifying the reviewed trees and committing changes..."[..] }
         else if i==24 || i==25 { b"Verifying the proposed transaction..."[..] }
@@ -67,17 +68,24 @@ fn request_job(mut app:PanelState,i:u64) needs { PanelIO } {
     } else { b"Service unavailable. Check state before retrying."[..] })
 }
 
+fn job_result(mut app:PanelState,n:i32) {
+    app.job.busy=false;app.scroll=0
+    if n<1 || n>4096 {
+        app.job.available=false;app.job.files=false
+        settings_note(mut app,b"No reply. Inspect state before retrying.")
+    } else { app.last.gap_start=n.to_u64() }
+}
+fn usb_refresh(page:u32,job:PanelJob) -> bool {
+    page==PORTS && job.available && !job.confirm && !job.busy
+}
 fn settings_action(mut app:PanelState,line:[u8]) -> bool needs { PanelIO } {
     if app.job.busy {
         if !std.bytes.eq(line,b"result") { return false }
-        app.job.busy=false
         let n=PanelIO.operation(b"",mut app.last.buf)
-        if n<1 || n>4096 { settings_note(mut app,b"No reply. Inspect state before retrying.") }
-        else { app.last.gap_start=n.to_u64() }
+        job_result(mut app,n)
         return true
     }
-    if app.page==PORTS && app.job.available && std.bytes.eq(line,b"hotusb") {
-        app.job.confirm=false
+    if usb_refresh(app.page,app.job) && std.bytes.eq(line,b"hotusb") {
         request_job(mut app,11)
         return true
     }

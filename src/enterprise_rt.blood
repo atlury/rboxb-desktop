@@ -135,6 +135,7 @@ fn usb_eval_hardened(rule: UsbRuleHard, p: UsbProbe) -> u8 {
 // ---------- 3. Authenticated Anti-Replay Enterprise Chat Channel + RFC 6479 + PQC Ratchet ----------
 @derive(Copy)
 struct ChatState {
+    sender: u64 = 0, // One channel and replay window per authenticated peer.
     last_seq: u64 = 0,
     // RFC 6479 64-bit sliding-window replay bitmap (handles out-of-order packets!).
     window_bits: u64 = 0,
@@ -146,20 +147,19 @@ struct ChatState {
 }
 
 fn chat_accept_msg(mut c: ChatState, sender_id: u64, seq: u64, authenticated: bool) -> bool {
-    if !authenticated || sender_id == 0 || seq <= c.last_seq {
-        c.rejected += 1
-        return false
-    }
-    c.last_seq = seq
-    c.msg_count += 1
-    c.unread += 1
-    true
+    if seq <= c.last_seq { reject_chat(mut c); return false }
+    chat_accept_ooo(mut c,sender_id,seq,authenticated)
 }
 
-// RFC 6479 sliding-window replay protection (window = 64 packets, supports out-of-order delivery).
+fn reject_chat(mut c: ChatState) {
+    if c.rejected < std.u64.MAX { c.rejected += 1 }
+}
+
+// Both admission modes share the same replay history.
 fn chat_accept_ooo(mut c: ChatState, sender_id: u64, seq: u64, authenticated: bool) -> bool {
-    if !authenticated || sender_id == 0 || seq == 0 {
-        c.rejected += 1
+    if !authenticated || sender_id == 0 || seq == 0 || (c.sender!=0 && c.sender!=sender_id) ||
+       c.msg_count==std.u64.MAX || c.unread==std.u64.MAX {
+        reject_chat(mut c)
         return false
     }
     if seq > c.last_seq {
@@ -169,16 +169,17 @@ fn chat_accept_ooo(mut c: ChatState, sender_id: u64, seq: u64, authenticated: bo
     } else {
         let diff = c.last_seq - seq
         if diff >= 64 {
-            c.rejected += 1
+            reject_chat(mut c)
             return false // too old (outside window)
         }
         let bit = 1u64 << diff.to_u32()
         if (c.window_bits & bit) != 0 {
-            c.rejected += 1
+            reject_chat(mut c)
             return false // duplicate replay!
         }
         c.window_bits = c.window_bits | bit
     }
+    c.sender=sender_id
     c.msg_count += 1
     c.unread += 1
     true
@@ -337,8 +338,10 @@ fn entp_counterexample() -> u64 {
     if usb_eval_hardened(rule, ducky) != USB_VERDICT_DENY { return 20 }
 
     // 6. RFC 6479 sliding-window out-of-order replay + pure-PQC SHA3-256 ratchet step!
+    if chat_accept_ooo(mut cs,7,1,true) || chat_accept_msg(mut cs,8,2,true) || cs.last_seq!=1 { return 901 }
     let cs2 = ChatState {}
     if !chat_accept_ooo(mut cs2, 7, 10, true) { return 21 }
+    if chat_accept_ooo(mut cs2,8,90,true) || cs2.last_seq!=10 || cs2.sender!=7 { return 902 }
     if !chat_accept_ooo(mut cs2, 7, 8, true) { return 22 } // out-of-order accepted!
     if chat_accept_ooo(mut cs2, 7, 8, true) { return 23 }  // duplicate rejected!
     if !chat_accept_ooo(mut cs2, 7, 80, true) { return 24 }

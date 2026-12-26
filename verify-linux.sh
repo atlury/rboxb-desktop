@@ -2,7 +2,7 @@
 # Run full rboxb-desktop verification inside the Linux x86_64 Docker VM (colima rboxv).
 set -eu
 ROOT=$(cd "$(dirname "$0")" && pwd -P)
-docker run --rm --network=none \
+docker run --rm --network=none -e BLOOD_THREADS=2 -e BLOOD_JOBS=2 \
   -v rbd-linux-blood:/cache:ro \
   -v "$ROOT:/work:ro" \
   rbd-linux:24.04 bash -euo pipefail -c '

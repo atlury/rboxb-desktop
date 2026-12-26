@@ -172,7 +172,7 @@ fn report(id:u32,mode:u8,w:u64,h:u64,n:u64,elapsed:u64) needs { Stream,std.os.Li
     stream_write(2,b.view_of(),stream_time()?+FRAME_LIMIT)?
 }
 fn broadcast(mut t:Transport,grant:bool,stats:bool,desk:bool,av:bool,pair:bool) needs { Stream,KeyOS,std.os.Libc } fails { std.os.Errno } {
-    let seat=Seat { tree:std.bytes.Bytes.new() }
+    let seat=Seat { tree:std.bytes.Bytes.new(),partial:std.bytes.Bytes.new() }
     let hello=receive(mut t)?
     let options=payload(hello.view_of())?
     if options.len!=1 || options[0]>EDGE { fail invalid() }
@@ -238,6 +238,7 @@ fn broadcast(mut t:Transport,grant:bool,stats:bool,desk:bool,av:bool,pair:bool) 
         }
         let ack=credit(HEADER+sound.audio.len()+body.len+tree)
         loop {
+            if desk { seat_ready(mut seat,t.fd,std.os.POLLIN,t.end)? }
             let response=receive(mut t)?
             if equal(response.view_of(),ack.view_of()) { break }
             if !desk || seat.closing { fail invalid() }
@@ -259,7 +260,7 @@ fn subscribe(mut t:Transport,policy:u8,desk:bool,av:bool) needs { Stream,KeyOS,s
     let id=0u32;let total=0u64
     let prev=blank()
     let next=0u64
-    let seat=Seat { tree:std.bytes.Bytes.new() }
+    let seat=Seat { tree:std.bytes.Bytes.new(),partial:std.bytes.Bytes.new() }
     let pending=0u64
     loop {
         if desk && pending==0 && !seat.closing && (seat.at<seat.end || !wait_event(t.fd,true,true)?) {
@@ -468,7 +469,12 @@ fn native(args:Vec<std.bytes.Bytes>) needs { Stream,KeyOS,Limits,std.os.Libc } f
     let errors=bounded_pipe(2)?
     defer restore_pipe(2,errors)
     key_file(3,32)?;key_file(4,1952)?
-    if live && host { feed_file(5)?;if pair { feed_file(6)? } }
+    let status=desk && host && bounded_pipe(0)?
+    defer restore_pipe(0,status)
+    let left=live && host && feed_file(5)?
+    defer restore_pipe(5,left)
+    let right=pair && feed_file(6)?
+    defer restore_pipe(6,right)
     let seed:[u8;32]=[0u8;32]
     defer std.mem.volatile_zero(mut seed)
     let pin:[u8;1952]=[0u8;1952]

@@ -19,6 +19,7 @@ extern service Device {
     fn tree(mut w:Window,node:Label,count:u32)->i32 = "rbd_win_publish_tree"
     fn commit(mut w:Window)->i32 = "rbd_win_commit"
     fn release(mut w:Window,ms:i32)->i32 fails { std.os.Errno } = "rbd_win_wait_release"
+    fn closing(mut w:Window)->i32 fails { std.os.Errno } = "rbd_win_close_requested"
     fn destroy(mut w:Window)->() = "rbd_win_destroy"
     fn copy(to:u64,data:[u8])->u64 = "memcpy"
     fn time(clock:i32,mut ts:std.os.Timespec)->i32 = "clock_gettime"
@@ -108,9 +109,7 @@ fn present(av:bool,live:bool,hold:bool,report:bool) needs { Pcm,Device,std.os.Li
         let ms=if p.next!=p.heard || p.count!=0 || (r.eof && p.out.release_by!=0) { 4i32 } else if r.until!=0 { 500i32 } else { -1i32 }
         let ready=wait_pair(!r.eof && can_read(p),ms)?
         if ready==3 {
-            let cmd:[u8;116]=[0u8;116]
-            let n=std.os.Libc.read(3,mut cmd)?
-            if n==0 || (n==25 && std.bytes.eq(cmd[20..25],b"close")) { break }
+            if Device.closing(mut p.out.win)?!=0 { break }
         } else if ready==1 && read_some(mut r,av)? && r.len!=0 && r.pos==r.len {
             queue(mut p,r.data.view_of(),av)?
             r.until=0;r.pos=0;r.len=0

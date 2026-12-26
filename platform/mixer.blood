@@ -8,7 +8,7 @@ const BLOCK:u64=7680
 struct Feed { fd:i32= -1,used:u64=0,data:[u8;7680]=[0u8;7680] }
 struct Mixer { a:Feed=Feed {},b:Feed=Feed {},due:u64=0 }
 
-fn feed_file(fd:i32) needs { std.os.Libc } fails { std.os.Errno } {
+fn feed_file(fd:i32) -> bool needs { std.os.Libc } fails { std.os.Errno } {
     let st=std.sys.zero_stat()
     let _=std.os.Libc.fstat(fd,mut st)?
     if std.sys.stat_mode(st)&0xf000!=0x1000 || std.os.Libc.fcntl(fd,std.os.F_GETFL,0)?&3!=0 { fail invalid() }
@@ -17,6 +17,7 @@ fn feed_file(fd:i32) needs { std.os.Libc } fails { std.os.Errno } {
         let _=std.os.Libc.fstat(other,mut ref)?
         if std.sys.stat_ino(ref)==std.sys.stat_ino(st) && std.sys.stat_dev(ref)==std.sys.stat_dev(st) { fail invalid() }
     }
+    bounded_pipe(fd)?
 }
 fn fill_feed(mut f:Feed) needs { std.os.Libc } fails { std.os.Errno } {
     let n=try { std.os.Libc.read(f.fd,mut f.data[f.used..])? } catch {
@@ -41,9 +42,13 @@ fn mix16(a:u16,b:u16)->u16 {
     if v<0 { (65536+v).to_u16() } else { v.to_u16() }
 }
 fn mix_counterexample()->u64 {
-    if QUANTUM*4!=BLOCK || PERIOD*RATE!=QUANTUM*1000000000 { return 1 }
+    if QUANTUM<RATE/200 || QUANTUM>RATE/10 || QUANTUM*4!=BLOCK || PERIOD*RATE!=QUANTUM*1000000000 { return 1 }
     if BLOCK+AUDIO_HEADER>AUDIO_LIMIT || HEADER+BLOCK+AUDIO_HEADER>CHUNK.to_u64() { return 2 }
-    if mix16(32767,1)!=32767 || mix16(32768,65535)!=32768 || mix16(65535,1)!=0 { return 3 }
+    if mix16(32767,1)!=32767 || mix16(32768,65535)!=32768 || mix16(32768,32768)!=32768 || mix16(65535,1)!=0 { return 3 }
+    for due in [true,false] {
+        if live_action(true,true,due)!=NET_EVENT || live_action(true,false,due)!=NET_EVENT ||
+            live_action(false,true,due)!=LOCAL_EVENT || (live_action(false,false,due)==AUDIO_EVENT)!=due { return 4 }
+    }
     0
 }
 const MIX_OK:MediaProof=MediaProof(mix_counterexample())
@@ -70,6 +75,11 @@ fn mix(mut m:Mixer,mut sound:Track) {
 const LOCAL_EVENT:u8=0
 const NET_EVENT:u8=1
 const AUDIO_EVENT:u8=2
+const WAIT_EVENT:u8=3
+// A late ACK must not let a continuous PCM writer starve input or damage.
+fn live_action(net:bool,local:bool,due:bool)->u8 {
+    if net { NET_EVENT } else if local { LOCAL_EVENT } else if due { AUDIO_EVENT } else { WAIT_EVENT }
+}
 fn watch(f:Feed)->std.os.PollFd {
     std.os.PollFd { fd:if f.used==BLOCK { -1 } else { f.fd },events:std.os.POLLIN,revents:0 }
 }
@@ -90,16 +100,15 @@ fn live_event(net:i32,mut m:Mixer,mut sound:Track,snapshot:bool)->u8
         if p.items[2].revents!=0 { fill_feed(mut m.a)? }
         if p.items[3].revents!=0 { fill_feed(mut m.b)? }
         let now=stream_time()?
-        if m.a.used>=4 || m.b.used>=4 {
-            // Give independent producers a short initial alignment interval.
-            if m.due==0 || (idle && now>m.due+PERIOD) { m.due=now+8000000 }
-            if now>=m.due {
-                mix(mut m,mut sound)
-                m.due=if now>m.due+PERIOD { now+PERIOD } else { m.due+PERIOD }
-                return AUDIO_EVENT
-            }
+        let buffered=m.a.used>=4 || m.b.used>=4
+        // Give independent producers a short initial alignment interval.
+        if buffered && (m.due==0 || (idle && now>m.due+PERIOD)) { m.due=now+8000000 }
+        let event=live_action(p.items[0].revents!=0,p.items[1].revents!=0,buffered && now>=m.due)
+        if event==AUDIO_EVENT {
+            mix(mut m,mut sound)
+            m.due=if now>m.due+PERIOD { now+PERIOD } else { m.due+PERIOD }
         }
-        if p.items[0].revents!=0 { return NET_EVENT }
-        if snapshot || p.items[1].revents!=0 { return LOCAL_EVENT }
+        if event!=WAIT_EVENT { return event }
+        if snapshot { return LOCAL_EVENT }
     }
 }

@@ -21,7 +21,7 @@ fn utility_refresh(mut app: PanelState,cmd: [u8]) needs { PanelIO } {
         if n!=200 { app.status= -1; return }
         meter_feed(mut app.meter,app.data[..64])
     }
-    if app.id==PANEL_TASKS && (n<32 || n%32!=0) { app.status= -1; return }
+    if app.id==PANEL_TASKS && !task_frame(app.data[..app.count]) { app.count=0; app.status= -1; return }
     if app.id==PANEL_DIFF {
         let len=PanelIO.fetch(b"other",mut app.last.buf)
         if len<0 || len>4096 { app.status=-1; return }

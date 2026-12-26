@@ -4,15 +4,15 @@ from hashlib import sha256
 from pathlib import Path
 import os, platform, shutil
 
-REVISION = "e68d4a12fc598949a414bc51624950a70c409520"
+REVISION = "8abc57c9e886230a9b51d842e0117a946288b55a"
 PIN = {
     ("Darwin", "arm64"): (
-        "ca8e8457beeb3189516e5a8c33eed8cc46b2beaecb7120795fc3794d3bcb182b",
-        "3ca290956350c4e3a3328f45033f96d136a75f3510b8c6af28e9c9ec71ae593c",
+        "740c1fcccf076254f9855937ff9e5d4fd08d522d4f4e0f42c31ad60a23c52afa",
+        "a98eca2d267c410a4ed5c37b3f4dc4f6174de70f6d6932fc3c363aab31720555",
     ),
     ("Linux", "x86_64"): (
-        "080d838acdbb85d363180e7bc3a126c56c540d308bcb4cef0b19f0864fb95478",
-        "09a78e3a68ef18ddef78ef0b0d71ab15dc3c1dae920b45c03fd0413ad347466e",
+        "dc3d87d4c299889f9618ca7358df2afedc4e2dfb3fe5d35881ff922387148b8b",
+        "4cbe98cbcf8774e513855b7f5bb0bc193c5888ca51485f5e54039c16ff8231e9",
     ),
 }
 

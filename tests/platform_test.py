@@ -155,3 +155,11 @@ half=1920*540
 refused(ValueError,lambda:scanout.capture(io.BytesIO(stripe(0)[:half]+stripe(1)[half:])))
 refused(ValueError,lambda:scanout.capture(io.BytesIO(stripe(0)[:-1])))
 print("Synthetic capture accepts the clean sweep and rejects a mixed frame and truncation")
+
+with tempfile.TemporaryDirectory() as tmp:
+    pkg=Path(tmp)
+    root=Path(__file__).resolve().parents[1]
+    for path in ("platform/media.blood","platform/player.blood","tests/player_test.blood"):
+        (pkg/Path(path).name).write_bytes((root/path).read_bytes())
+    (pkg/"package.blood").write_text('Package { name:"rb",entry:"rb.main",caps:[.Env,.Stdio],ffi:Ffi { symbols:["getpid","getuid"] } }\n')
+    print(session.build.blood(pkg,"test").strip())

@@ -1,76 +1,82 @@
--- One plane. Buffer indices identify distinct storage. Versions represent complete
--- writes. Only a genuine display flip can retire the prior scanout.
+-- A snapshot describes both planes after the same atomic commit, including
+-- any plane retained from the previous frame. Images identify distinct storage.
 namespace Scanout
 
+inductive Plane | primary | overlay
 structure Held where
   image : Nat
   version : Nat
 
+abbrev Snapshot := Plane → Option Held
 structure State where
-  live : Option Held
-  queued : Option Held
+  live : Snapshot
+  queued : Option Snapshot
   ticket : Nat
   pixels : Nat → Nat
+  stopped : Bool
 
-def free (s : State) (i : Nat) : Prop :=
-  (∀ b, s.live = some b → b.image ≠ i) ∧ (∀ b, s.queued = some b → b.image ≠ i)
+def held (s : State) (b : Held) : Prop :=
+  ∃ p, s.live p = some b ∨ ∃ f, s.queued = some f ∧ f p = some b
 
-def stable (s : State) : Prop :=
-  ∀ b, s.live = some b ∨ s.queued = some b → s.pixels b.image = b.version
+def free (s : State) (i : Nat) : Prop := ∀ b, held s b → b.image ≠ i
+def stable (s : State) : Prop := ∀ b, held s b → s.pixels b.image = b.version
 
 inductive Step : State → State → Prop
-  | draw (s : State) (i : Nat) (h : free s i) :
+  | draw (s : State) (i : Nat) (running : s.stopped = false) (h : free s i) :
       Step s {s with pixels := fun j => if j = i then s.pixels j + 1 else s.pixels j}
-  | submit (s : State) (i : Nat) (idle : s.queued = none) (h : free s i) :
-      Step s {s with queued := some ⟨i, s.pixels i⟩, ticket := s.ticket + 1}
-  | flip (s : State) (b : Held) (token : Nat)
-      (matchToken : token = s.ticket) (pending : s.queued = some b) :
-      Step s {s with live := some b, queued := none}
-  | disable (s : State) (idle : s.queued = none) :
-      Step s {s with live := none}
+  | submit (s : State) (f : Snapshot) (running : s.stopped = false)
+      (idle : s.queued = none) (ready : ∀ p b, f p = some b → s.pixels b.image = b.version) :
+      Step s {s with queued := some f, ticket := s.ticket + 1}
+  | flip (s : State) (f : Snapshot) (token : Nat) (running : s.stopped = false)
+      (matchToken : token = s.ticket) (pending : s.queued = some f) :
+      Step s {s with live := f, queued := none}
+  | timeout (s : State) (running : s.stopped = false) :
+      Step s {s with stopped := true}
 
 theorem preserved {s t : State} (inv : stable s) (step : Step s t) : stable t := by
-  intro b protectedImage
+  intro b hb
   cases step with
-  | draw i h =>
-    change s.live = some b ∨ s.queued = some b at protectedImage
-    have ne : b.image ≠ i := protectedImage.elim (h.1 b) (h.2 b)
-    exact (ite_eq_right ne).trans (inv b protectedImage)
-  | submit i idle h =>
-    rcases protectedImage with live | queued
-    · exact inv b (.inl live)
-    · cases Option.some.inj queued
-      rfl
-  | flip held token same pending =>
-    rcases protectedImage with live | impossible
-    · exact inv b (.inr (pending.trans live))
+  | draw i _ h => exact (ite_eq_right (h b hb)).trans (inv b hb)
+  | submit f _ _ ready =>
+    obtain ⟨p, hp | ⟨g, hg, hp⟩⟩ := hb
+    · exact inv b ⟨p, .inl hp⟩
+    · change some f = some g at hg
+      cases hg
+      exact ready p b hp
+  | flip f _ _ _ pending =>
+    obtain ⟨p, hp | ⟨_, impossible, _⟩⟩ := hb
+    · exact inv b ⟨p, .inr ⟨f, pending, hp⟩⟩
     · cases impossible
-  | disable idle =>
-    rcases protectedImage with impossible | queued
-    · cases impossible
-    · exact inv b (.inr queued)
+  | timeout _ => exact inv b hb
 
 inductive Reachable : State → Prop
-  | start (p : Nat → Nat) : Reachable ⟨none, none, 0, p⟩
+  | start (p : Nat → Nat) : Reachable ⟨fun _ => none, none, 0, p, false⟩
   | next {s t : State} : Reachable s → Step s t → Reachable t
 
 theorem noOverwrites {s : State} (path : Reachable s) : stable s := by
   induction path with
-  | start => simp [stable]
+  | start => simp [stable, held]
   | next _ step ih => exact preserved ih step
 
--- Relate the adapter's two indices to both possible KMS states. A delayed
--- acknowledgement may leave the adapter behind the hardware. The preceding
--- image can only be acquired early after a matching acknowledgement.
-theorem acquireSafe (s : State) (latest prior : Held) (i : Nat) (pending : Bool)
-    (kms : (pending = true ∧ s.live = some prior ∧ s.queued = some latest) ∨
-           (s.live = some latest ∧ s.queued = none))
-    (driver : latest.image ≠ i)
-    (guarded : pending = true → prior.image ≠ i) :
+theorem timeoutStops {s t : State} (h : s.stopped = true) : ¬ Step s t := by
+  intro step
+  cases step <;> simp_all
+
+def disable (f : Snapshot) : Snapshot
+  | .primary => f .primary
+  | .overlay => none
+
+theorem disablingHeld (s : State) (b : Held) (live : s.live .overlay = some b) (stop : Bool) :
+    ¬ free {s with queued := some (disable s.live), stopped := stop} b.image := by
+  exact fun h => h b ⟨.overlay, .inl live⟩ rfl
+
+theorem acquireSafe (s : State) (i : Nat)
+    (live : ∀ p b, s.live p = some b → b.image ≠ i)
+    (next : ∀ f p b, s.queued = some f → f p = some b → b.image ≠ i) :
     free s i := by
-  rcases kms with ⟨waiting, live, next⟩ | ⟨live, next⟩
-  · simp [free, live, next, driver, guarded waiting]
-  · simp [free, live, next, driver]
+  rintro b ⟨p, h | ⟨f, hf, h⟩⟩
+  · exact live p b h
+  · exact next f p b hf h
 
 -- Kernel events carry the low 32 bits of the vblank sequence. Assume the
 -- event and each reference are less than half a counter cycle apart.

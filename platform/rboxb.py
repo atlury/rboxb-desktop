@@ -4,7 +4,7 @@ from pathlib import Path
 import io, runpy, shutil, subprocess, tarfile, tempfile
 
 CLI=Path(__file__).resolve().parents[2]/"rboxb"
-REVISION="23fcd6226b1574d8d82b94c559227b5f65c7232a"
+REVISION="b2ad6c561f1c06a240896b4111ed1967b31d1ef9"
 
 @contextmanager
 def sources(*paths,repository=CLI,revision=REVISION):

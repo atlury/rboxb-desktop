@@ -1,5 +1,36 @@
 namespace rbd
 
+// Q8 coordinates use the full encoder domain. Projecting onto a line
+// also multiplies a delta by a dot product bounded by its squared length.
+fn view_coord(op:u8,v:u32) -> bool {
+    let limit=if op==V_LINE || op==V_DISC { 1048576u32 } else { 8192u32 }
+    v>=1048576-limit && v<=1048576+limit
+}
+fn projection_fits(dx:i64,dy:i64) -> bool {
+    let span=if dx>dy { dx } else { dy }
+    span==0 || dx*dx+dy*dy<=std.i64.MAX/span
+}
+fn slot_clip(r:Rect,c:Rect) -> bool {
+    r.x1==c.x1 && r.y1==c.y1 && r.x2==c.x2 && r.y2==c.y2
+}
+fn replay_counterexample()->u64 {
+    let r=rect_new(0,0,3840,2160)
+    for i:i32 in 0..16 {
+        let c=rect_new(i&1,(i>>1)&1,3840-((i>>2)&1),2160-((i>>3)&1))
+        if slot_clip(r,c)!=(i==0) { return 1+i.to_u64() }
+    }
+    for op in [V_LINE,V_DISC] {
+        for px:u32 in [0u32,1536,1920,2160,3840,4096] {
+            if !view_coord(op,1048576+px*256) || !view_coord(op,1048576-px*256) { return 17 }
+        }
+        if view_coord(op,2097153) { return 18 }
+    }
+    if view_coord(V_FILL,1048576+8193) || !projection_fits(3840*256,2160*256) ||
+        projection_fits(2097152,2097152) || !projection_fits(0,0) { return 19 }
+    0
+}
+const REPLAY_OK:Verified=Verified(replay_counterexample())
+
 // Untrusted input. Bound coordinates before fixed-point arithmetic and charge
 // work before entering any drawing loop. Output only a complete window.
 fn view_read(data:[u8],mut pixels:std.bytes.Bytes,desktop:bool,slots:[u8],mut budget:i64) -> bool {
@@ -16,10 +47,9 @@ fn view_read(data:[u8],mut pixels:std.bytes.Bytes,desktop:bool,slots:[u8],mut bu
         let op=data[i]
         let q:[i32;4]=[0i32;4]
         let box:[i32;4]=[0i32;4]
-        let limit=if op==V_LINE || op==V_DISC { 393216u32 } else { 8192u32 }
         for k:u64 in 0..4 {
             let v=wal_rd_u32_le(data,i+1+k*4)
-            if v<1048576-limit || v>1048576+limit { return false }
+            if !view_coord(op,v) { return false }
             q[k]=v.to_i32()-1048576
             box[k]=wav_rd_u16_le(data,i+17+k*2).to_i32()
         }
@@ -53,15 +83,17 @@ fn view_read(data:[u8],mut pixels:std.bytes.Bytes,desktop:bool,slots:[u8],mut bu
             let pad=arg.to_i64()/128+6
             let dx=if op==V_DISC { 0 } else if x>sz { x-sz } else { sz-x }
             let dy=if op==V_DISC { 0 } else if y>q[3] { y-q[3] } else { q[3]-y }
+            if !projection_fits(dx.to_i64(),dy.to_i64()) { return false }
             cost=(dx.to_i64()/256+pad)*(dy.to_i64()/256+pad)
         } else if op==V_RING {
             if sz<1 || sz>512 || q[3]!=0 || arg>3 || n!=8 { return false }
             cost=4*sz.to_i64()*sz.to_i64()
         } else if op==V_SKY || op==V_SHADOW || op==V_SLOT {
             if rect_empty(r) { return false }
-            if op==V_SKY && (arg>1 || x<0 || y<0 || r.x2>w || r.y2>h || x!=c.x1 || y!=c.y1 || r.x2!=c.x2 || r.y2!=c.y2) { return false }
+            if op!=V_SHADOW && (!slot_clip(r,c) || x<0 || y<0 || r.x2>w || r.y2>h) { return false }
+            if op==V_SKY && arg>1 { return false }
             if op==V_SHADOW && (arg!=0 || color.r>16 || color.g<1 || color.g>16 || color.b>16) { return false }
-            if op==V_SLOT && (!desktop || count>=27 || x<0 || y<0 || r.x2>w || r.y2>h || arg!=0 || next+4>slots.len) { return false }
+            if op==V_SLOT && (!desktop || count>=27 || arg!=0 || next+4>slots.len) { return false }
             cost=(r.x2-x+32).to_i64()*(r.y2-y+32).to_i64()
         } else { return false }
         budget-=cost
@@ -109,6 +141,7 @@ fn view_read(data:[u8],mut pixels:std.bytes.Bytes,desktop:bool,slots:[u8],mut bu
 // Standalone views retain their original limit. Only the negotiated
 // high-resolution stream accepts wider workspaces.
 pub fn replay(data:[u8],mut pixels:std.bytes.Bytes,hd:bool) -> bool {
+    let _=REPLAY_OK
     if data.len<8 || data.len>1048576 { return false }
     let screen=std.bytes.eq(data[..4],b"RBS1")
     let start=if screen { 8u64 } else { 0u64 }
