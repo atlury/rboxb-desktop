@@ -37,7 +37,7 @@ def inspect(binary,mode,names,tmp):
                     if role=='checkbox': assert type(n['checked'])==bool
                     if 'value' in n: assert mode=='--virtual' and name=='DeskCalc'
                     totals[role]+=1
-                if name in {'StyledEdit','Notes','People','Terminal','DeskCalc','Tracker','Tasks','Logs','Updates'}:
+                if name in {'StyledEdit','Notes','People','Terminal','DeskCalc','Tracker','Tasks','Logs'}:
                     assert nodes[0]['role']=='field' and nodes[0]['enabled'],name
                 if name=='Updates':
                     button=next(n for n in nodes if n['name']=='Update')

@@ -55,7 +55,7 @@ python3 -B platform/session.py bin/arm64/rbd-session
 python3 -B platform/diagnostics.py bin/arm64/rboxb
 ```
 
-The session, Terminal and remote builds read [the pinned rboxb tree](https://github.com/atlury/rboxb/tree/652a4dc46ebba1120fb8426a357c12bdef249dea) from the adjacent Git repository. Local edits and the currently checked out branch do not affect source selection. The compiler and host tools stay on the build machine. The five Terminal programs are installed separately for the trial.
+The session, Terminal and remote builds read [the pinned rboxb tree](https://github.com/atlury/rboxb/tree/b0102cf5380d3c34c660dd6a9b07f1bbd6b0c734) from the adjacent Git repository. Local edits and the currently checked out branch do not affect source selection. The compiler and host tools stay on the build machine. The five Terminal programs are installed separately for the trial.
 
 [diagnostics.py](diagnostics.py) probes the target headers, checks the ARM64 utmp layout and uses CLOCK_BOOTTIME for uptime. It requires qemu-aarch64 in the build container. To cross-build additional read-only tools for testing, specify their names and a separate output directory. For example, run \`python3 -B platform/diagnostics.py bin/arm64/probes ps findmnt lsblk\`. Test programs outside Terminal are never added to its allowlist.
 
@@ -88,7 +88,7 @@ Note.txt, Notes.txt and People.txt hold up to 4096 printable ASCII or LF bytes e
 
 Expander expects Inbox.tar with one regular POSIX ustar member, two zero end blocks and a total size of at most 4096 bytes. The name must be a single printable component without a leading dot, slash or backslash. Only printable ASCII and LF are accepted in the payload. The service rechecks the archive and payload under the directory lock before creating Expanded.txt exclusively with mode 0600. Screenshot uses Enter while focused and saves a masked 320 × 180 P6 preview as Capture.ppm. Viewer reads that exact format. Neither operation replaces an existing output. Move completed outputs elsewhere before reusing their names.
 
-Media accepts private Clip.wav and Clip.rgb files. Use a canonical 44-byte PCM header with 48 kHz, stereo, signed 16-bit little-endian samples, a whole number of 100 ms intervals and a maximum duration of 30 seconds. Each interval requires one tightly packed 320 × 180 RGB24 frame. Both files must fit the volume. Only Play opens the PCM. Closing Media stops playback. Minimizing leaves audio active.
+Media accepts private Clip.wav and Clip.rgb files. Use a canonical 44-byte PCM header with 48 kHz, stereo, signed 16-bit little-endian samples, a whole number of 100 ms intervals and a maximum duration of 30 seconds. Each interval requires one tightly packed 320 × 180 RGB24 frame. Both files must fit the volume. Only Play opens the PCM. Choose HDMI, headphones or default before playing. Louder and Quieter adjust the player in 10% steps. Closing Media stops playback. Minimizing leaves audio active.
 
 ### Status tray
 
@@ -131,7 +131,10 @@ For a line like `window 4 4.2`, send `click 4.2 7` to activate the named button.
 | `workspace 2`, `send 2` | Switch to desk 2 or move the focused window there. Alt+1 through 4 switches, Shift+Alt+1 through 4 sends. Drag a title tab onto a workspace preview to send it |
 | `open Logs`, `kind`, `pause` | Filter the last 15 session events by type, toggle updates or type a search. The time source is the display clock. |
 | `open Disk Usage`, `open Drive Setup`, `row 0`, `refresh` | Choose a mounted volume by zero-based row or by arrow keys. Counts are snapshots. The ring and bar show used, reserved and available space. |
-| `open To-Do`, `open Updates` | Select rows in two nonpersistent previews. No service or install action. |
+| `open To-Do` | Select rows in a nonpersistent preview. |
+| `open Updates` | Review signed private package changes, approve, audit or roll back with the [optional service](SERVICES.md). The standard trial disables these operations. |
+| `open Preferences`, `open Drive Setup` | Devices and Manage open the optional controls. Only a trusted local launch can enable the workers. |
+| `open Keymap` | Change Y/Z layout, repeat, mouse primary button, wheel direction and pointer speed. |
 | `dayview`, `week`, `month`, `earlier`, `later` | Change Calendar view or time range. |
 | `day 25`, `refresh` | In Calendar, select a date in the displayed month or return to today. Click the Deskbar date for Calendar or its time for Clock |
 | `overview`, `memory`, `pause`, `resume`, `refresh` | Select and control Activity readings |
@@ -164,7 +167,7 @@ Use open followed by any name from Deskbar. See [the application inventory](../P
 
 The input reader and display loop are separate. A full input mailbox applies backpressure to the reader. It never waits directly for a client to finish drawing. The display owner keeps the last completed client image, enforces a five-second startup deadline and waits at most two seconds for a flip event. A stalled app after startup remains visible until recovery or explicit stop. The two-page scanout path updates both generations of damage. Changes while a flip is pending coalesce into a full refresh.
 
-Renderers have a 32-descriptor limit, a 96 MiB address-space limit and an ARM64 seccomp allowlist. A renderer cannot open paths or execute programs. A private service per applicable role handles fixed file, telemetry, diagnostic or playback requests. All 20 support roles have [syscall filters](policy.h) and the same resource ceilings. Terminal pins five program descriptors before filtering. Its PTY and loader require extra operations. Media uses separate syscall filters for the file reader and the ALSA thread in one address space. The display owner has broader authority. Syscall filters do not confine filesystem paths. They share the same Linux identity and supplementary groups. The current kernel lacks Landlock. These measures reduce renderer authority. Hostile workloads, service compromise, same-UID interference and denial of service remain outside the assurance evidence. Use the trial for trusted local applications only.
+Renderers have a 32-descriptor limit, a 96 MiB address-space limit and an ARM64 seccomp allowlist. A renderer cannot open paths or execute programs. A private service per applicable role handles fixed file, telemetry, diagnostic or playback requests. The 20 standard support roles have [syscall filters](policy.h) and the same resource ceilings. Terminal pins five program descriptors before filtering. Its PTY and loader require extra operations. Media uses separate syscall filters for the file reader and the ALSA thread in one address space. The display owner has broader authority. Syscall filters do not confine filesystem paths. They share the same Linux identity and supplementary groups. The current kernel lacks Landlock. These measures reduce renderer authority. Hostile workloads, service compromise, same-UID interference and denial of service remain outside the assurance evidence. Use the trial for trusted local applications only. The separate [optional OS workers](SERVICES.md) have different resource limits and rely on the caller’s OS permissions. They are disabled by default.
 
 ## Optional VC4 game window
 

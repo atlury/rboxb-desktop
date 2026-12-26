@@ -2,7 +2,8 @@
 # Run full rboxb-desktop verification inside the Linux x86_64 Docker VM (colima rboxv).
 set -eu
 ROOT=$(cd "$(dirname "$0")" && pwd -P)
-docker run --rm --network=none \
+# Use a private filesystem supporting O_TMPFILE for image publication.
+docker run --rm --network=none --tmpfs /images:rw,nosuid,nodev,noexec,size=160m,mode=1777 \
   -v rbd-linux-blood:/cache:ro \
   -v "$ROOT:/work:ro" \
   rbd-linux:24.04 bash -euo pipefail -c '
@@ -42,6 +43,13 @@ for name in build.TARGETS:
     build.blood(pkg, "build", "--release", "--opt", "z", "-o", str(binary))
     print(f"BUILT {name} ({binary.stat().st_size}B)", flush=True)
 BUILD
+    echo "=== Separate OS service and private ext4 image checks ==="
+    python3 -B /work/platform/services.py "$tmp/actions" --linux
+    "$tmp/actions/rbd-services" --help
+    chmod 711 "$tmp"
+    setpriv --no-new-privs --clear-groups --reuid 65534 --regid 65534 \
+        env HOME=/tmp TMPDIR=/images python3 -IB /work/tests/services_test.py "$tmp/actions" storage
+    chmod 700 "$tmp"
     echo "=== Blood Test Suite on Linux x86_64 ==="
     (cd "$tmp/pkg-rbd-core" && blood test)
     (cd "$tmp/pkg-rbd-pqc-wire" && blood test)

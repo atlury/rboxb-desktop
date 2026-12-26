@@ -12,14 +12,14 @@ The important link is `spawn_and_register_managed_applet` in `applets/display/sr
 
 ### Application inventory
 
-The session hosts Deskbar and the switch palette. Each of the other 22 families launches a private process. Four start by default. [Window management](src/session.blood), [panel events](src/panels.blood), [documents and Tracker](src/documents.blood), [system views](src/utilities.blood) and [accessories](src/accessories.blood) share the same event protocol. Five [additional views](src/extra.blood) bring the total to 27. All 27 ran together on the Pi at the headless test geometry. Large surfaces still share the 24 MiB scene limit. This table distinguishes tested slices from remaining product work.
+The session hosts Deskbar and the switch palette. Each of the other 22 families launches a private process. Four start by default. [Window management](src/session.blood), [panel events](src/panels.blood), [documents and Tracker](src/documents.blood), [system views](src/utilities.blood) and [accessories](src/accessories.blood) share the same event protocol. Four [additional views](src/extra.blood) and [Updates](src/settings.blood) bring the total to 27. All 27 ran together on the Pi at the headless test geometry. Large surfaces still share the 24 MiB scene limit. This table distinguishes tested slices from remaining product work.
 
 | Rust entry | Available now | Remaining work |
 |---|---|---|
 | deskbar | Fold to a workspace summary, six named tray controls, live graphs, date and clock shortcuts, four workspace previews, tab transfer and app restore | Multiple instances, keyboard traversal of the bar and configurable docking |
 | agent-screens | AgentScreens uses three private DeskCalc states with named buttons and a screen switch | Attach independent CLI grants, human takeover and arbitrary applications |
 | deskcalc | Theme-aware keypad, exact decimal and rational arithmetic, Up recall, named keys and division errors | Longer history, clipboard and richer error reporting |
-| preferences | Live Day and Night themes, clickable previews and persisted choice | More contrast settings, scaling and per-client density |
+| preferences | Day and Night previews, saved choice and optional [device controls](platform/SERVICES.md) | More contrast settings, scaling and per-client density |
 | activity | CPU, RAM and USB history, live and paused readings, thermal status, memory breakdown, load averages and a link to Tasks | Per-core CPU, pressure data where available and GPU counters |
 | tracker | Six read-only places, selectable rows, type labels, page controls and case-insensitive filtering and global sorting before paging | General directory grants, stable snapshots, long names and file actions |
 | terminal | One PTY per diagnostic, five pinned ARM64 rboxb tools, bounded transcript and Up recall | More tools by grant, interactive PTY, resize and scrollback |
@@ -28,7 +28,7 @@ The session hosts Deskbar and the switch palette. Each of the other 22 families 
 | viewer | Load Capture.ppm, zoom and pan | Other sizes, formats, file grants and fit controls |
 | screenshot | Explicit focused Enter or USB capture, masks client bodies and saves an exclusive preview | User-selected rectangle and destination, revocable sharing |
 | doctor | Inspect private directory, session user and groups, service filter, privileges, clock and swap | End-to-end service probes and recovery actions |
-| media | ALSA playback worker, audio-position-driven RGB preview, skip stale frames after a pause | General containers, seeking, device changes and measured lip sync |
+| media | ALSA playback worker, audio-position-driven RGB preview, software gain and stopped-player output selection | General containers, seeking, hot switching and measured lip sync |
 | calendar | UTC day, week and month grids, select a date to see its distance from today, month navigation and time source label | Local time zones, appointments and notifications |
 | mail / notes | Notes stores a private editable Notes.txt with conflict recovery | Structured messages, mail transport and search |
 | power | USB link and available battery capacity on refresh | Hardware change subscription, remaining-time estimates |
@@ -39,11 +39,11 @@ The session hosts Deskbar and the switch palette. Each of the other 22 families 
 | clock | UTC system or USB estimate, suspends timer when hidden | Time source validation, local zones and alarms |
 | tasks | Filter names and sort a read-only snapshot of the top 127 by PID, RSS, anonymous resident memory or threads | Full paging beyond the snapshot, per-process CPU deltas and stable identity for any future process actions |
 | expander | Check a bounded single-file ustar archive, save to an exclusive fixed name | Multiple entries, compressed input and transaction recovery |
-| keymap | Save QWERTY or a Y/Z swap for the physical keyboard | Full layouts, modifiers, repeat policy and configurable shortcuts |
+| keymap | Save Y/Z swap, repeat suppression, primary button, scroll direction and pointer speed | Full layouts, modifiers, repeat rate and configurable shortcuts |
 
 ### Connecting rboxb
 
-The [applet suite](https://github.com/atlury/rboxb/tree/652a4dc46ebba1120fb8426a357c12bdef249dea) owns the reusable Blood sources. The native session and SSH adapters take the files named in its [component list](https://github.com/atlury/rboxb/tree/652a4dc46ebba1120fb8426a357c12bdef249dea/linux/components.py) at [one pinned revision](platform/rboxb.py). The desktop owns framing of window data, selection, drawing and interaction. Each service retains its existing permissions. No shared daemon or general command runner is needed.
+The [applet suite](https://github.com/atlury/rboxb/tree/b0102cf5380d3c34c660dd6a9b07f1bbd6b0c734) owns the reusable Blood sources. The native session and SSH adapters take the files named in its [component list](https://github.com/atlury/rboxb/tree/b0102cf5380d3c34c660dd6a9b07f1bbd6b0c734/linux/components.py) at [one pinned revision](platform/rboxb.py). The desktop owns framing of window data, selection, drawing and interaction. Each service retains its existing permissions. No shared daemon or general command runner is needed.
 
 * Tracker and the Tasks reader use the same directory cursor as ls. Tracker accepts only the six displayed locations, filters before sorting, then pages the result. Tasks reads process status using the ps parser. It shows up to 127 rows and never requests arguments or environments.
 * Drive Setup and Disk Usage use df's checked block counts. The platform adapter collects the mount records. The renderer distinguishes used, reserved and available space.
@@ -53,11 +53,11 @@ The [applet suite](https://github.com/atlury/rboxb/tree/652a4dc46ebba1120fb8426a
 | Desktop operation | Reuse or extend | Missing work |
 |---|---|---|
 | Tasks and Activity | ps -J, free, vmstat, iostat, uptime | Keep live graph sampling on existing descriptors. The ps fields RSS and ANON use KiB. START counts clock ticks since boot. |
-| Drive Setup and Disk Usage | lsblk -J, findmnt -J, blkid, df, du | Add cancellable tree accounting and filesystem-specific format and repair support only with a separate write grant. Current sfdisk inspects images. |
+| Drive Setup and Disk Usage | lsblk -J, findmnt -J, blkid, df, du | The optional adapter supports UUID mounts and private ext4 images. Physical formatting, repair and cancellable tree accounting remain open. |
 | Tracker, documents and archives | stat, find, file, cp, mv, diff, xxd, tar, unzip | Confine each request to approved objects and expose progress, cancellation and recovery. |
 | Logs | dmesg, logger, syslogd | The current view records window events only. Add scoped, redacted history with retention limits. |
-| Updates | Blood zpk | Signed transaction plan, authorization, execution and restart recovery. Preview data must never authorize an update. |
-| Networking and hardware | ip, ss, rfkill, udhcpc, lsusb | Wi-Fi association, audio route and volume control, device policy and hotplug. |
+| Updates | Blood zpk | The optional adapter reviews and commits signed private upgrades, audit and rollback. Repository refresh, managed system activation and restart recovery remain open. |
+| Networking and hardware | ip, ss, rfkill, udhcpc, lsusb | Saved profiles, pairing, printing, scanning and temporary USB policy use separately installed providers. Hardware qualification and credential provisioning remain open. |
 | Calendar, To-Do, media, window management | Native Blood models and services | Event storage, recurrence, notifications and codecs. Keep rendering, input and real-time audio independent of command execution. |
 
 For future commands, validate bounded results and versions before updating a view. Use a separate broker with fixed executable identities, argument schemas, deadlines and output limits. Never let a renderer construct a shell command. For privileged operations, bind approval to a specific plan and recheck the target before committing.

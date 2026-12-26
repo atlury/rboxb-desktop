@@ -1,6 +1,7 @@
 namespace rbd
 
 extern service PanelIO {
+    fn operation(cmd:[u8],mut data:[u8]) -> i32 = "rbd_operation"
     fn observe(reply:i32,mut data:[u8]) -> i32 = "rbd_observe"
     fn connect() -> i32 = "rbd_connect"
     fn look() -> i32 = "rbd_look"
@@ -21,6 +22,7 @@ extern service PanelIO {
 
 @derive(Copy)
 struct PanelState {
+    job: PanelJob=PanelJob {},
     paused: bool=false, reverse: bool=false, meter: Meter=Meter {}, agent: DisplayServer=DisplayServer {}, pan_x: i32=0,pan_y: i32=0,
     id: u8=0, input: GapBuffer=GapBuffer {}, last: GapBuffer=GapBuffer {},
     dirty: bool=false, locked: bool=false, status: i32=0, scroll: u64=0,
@@ -246,7 +248,8 @@ fn run_panel() -> u8 needs { PanelIO, std.sys.Fs, std.os.Libc } {
         let n=PanelIO.note(0,mut app.input.buf,GB_CAP)
         if n<0 || n>4096 { app.locked=true } else { app.input.gap_start=n.to_u64(); app.count=n.to_u64(); app.data=app.input.buf }
     }
-    if id>=PANEL_TODO { extra_start(mut app) }
+    if id==PANEL_UPDATES { settings_open(mut app,PACKAGES) }
+    else if id>=PANEL_TODO { extra_start(mut app) }
     else if id>=PANEL_EXPANDER { accessory_start(mut app) }
     else if id>PANEL_CALC && !is_document(app.id) { utility_refresh(mut app,b"refresh") }
     if id==PANEL_TERM { run_tool(mut app,b"uname") }
@@ -287,7 +290,9 @@ fn panel_surface(mut app:PanelState,mut t:UiTheme,mut image:std.bytes.Bytes) -> 
         bind_action(b"",b"",Rect {})
         if fb.recording { view_start(mut fb) }
         fb_fill_rect(mut fb,c,c,t.panel)
-        if id>=PANEL_TODO { paint_extra(mut fb,app,t,c) }
+        let settings=id==PANEL_UPDATES || ((id==PANEL_PREFS || id==PANEL_DRIVE) && app.page!=0)
+        if settings { paint_settings(mut fb,mut app,t,c) }
+        else if id>=PANEL_TODO { paint_extra(mut fb,app,t,c) }
         else if id==PANEL_TRACKER { paint_tracker(mut fb,app,t,c) }
         else if id==PANEL_CALC { paint_calc(mut fb,app,t,c) }
         else if id==PANEL_TERM || is_document(app.id) { paint_document(mut fb,app,t,c) }
@@ -313,6 +318,14 @@ fn panel_surface(mut app:PanelState,mut t:UiTheme,mut image:std.bytes.Bytes) -> 
             }
             if std.bytes.eq(line,b"close") && !app.dirty { return 0 }
             if app.dirty && app.status== -6 && std.bytes.eq(line,b"discard") { return 0 }
+            if settings {
+                if settings_action(mut app,line) { break }
+                continue
+            }
+            if (id==PANEL_PREFS || id==PANEL_DRIVE) && std.bytes.eq(line,b"manage") {
+                settings_open(mut app,if id==PANEL_PREFS { NETWORK } else { VOLUMES })
+                break
+            }
             if id>=PANEL_TODO {
                 if extra_action(mut app,line) { break }
                 continue

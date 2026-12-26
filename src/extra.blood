@@ -39,15 +39,13 @@ fn extra_action(mut app:PanelState,line:[u8]) -> bool needs { PanelIO } {
         return true
     }
     if app.id>=PANEL_DRIVE && std.bytes.eq(line,b"refresh") { extra_start(mut app); return true }
-    let n=if app.id==PANEL_TODO { 4u64 } else if app.id==PANEL_UPDATES { 10u64 } else { app.count/VOLUME_BYTES }
+    let n=if app.id==PANEL_TODO { 4u64 } else { app.count/VOLUME_BYTES }
     let row=line.len==5 && std.bytes.eq(line[..4],b"row ")
     if row && line[4]>=48 && (line[4]-48).to_u64()<n {
         app.scroll=(line[4]-48).to_u64()
     } else if n>0 && std.bytes.eq(line,b"key down") { app.scroll=(app.scroll+1)%n }
     else if n>0 && std.bytes.eq(line,b"key up") { app.scroll=(app.scroll+n-1)%n }
-    else if app.id!=PANEL_UPDATES { return false }
-    else if !std.bytes.eq(line,b"key space") { return filter_text(mut app,line) }
-    if app.id==PANEL_UPDATES && (row || std.bytes.eq(line,b"key space")) { app.data[app.scroll]=1-app.data[app.scroll] }
+    else { return false }
     true
 }
 
@@ -238,13 +236,13 @@ fn paint_extra(mut fb:Framebuffer,app:PanelState,t:UiTheme,c:Rect) needs { Panel
     let x=16i32
     menu_item(mut fb,mut x,panel_name(app.id),b"",t,c)
     if app.id>=PANEL_DRIVE { menu_item(mut fb,mut x,b"Refresh",b"refresh",t,c) }
+    if app.id==PANEL_DRIVE { menu_item(mut fb,mut x,b"Manage",b"manage",t,c) }
     menu_item(mut fb,mut x,b"Close",b"close",t,c)
-    monitor_right(mut fb,c.x2-17,7,if app.id<=PANEL_UPDATES { b"Design preview   /   Sample data"[..] } else { b"Read only"[..] },false,t,c)
+    monitor_right(mut fb,c.x2-17,7,if app.id==PANEL_TODO { b"Design preview   /   Sample data"[..] } else { b"Read only"[..] },false,t,c)
     if app.status<0 { caption(mut fb,17,44,if app.id==PANEL_LOGS { b"Log unavailable"[..] } else { b"Volume information unavailable"[..] },false,t,c) }
     else if app.id>=PANEL_DRIVE { paint_volumes(mut fb,app,t,c) }
     else if app.id==PANEL_LOGS { paint_logs(mut fb,app,t,c) }
     else if app.id==PANEL_TODO { paint_todo(mut fb,app,t,c) }
-    else { paint_updates(mut fb,app,t,c) }
 }
 
 // Preview rows have no service, package source or persistence.
@@ -318,47 +316,4 @@ fn paint_todo(mut fb:Framebuffer,app:PanelState,t:UiTheme,c:Rect) needs { PanelI
         aa_draw_text(mut fb,r+17,342,b"None",12,false,t.muted,c)
         native_button(mut fb,rect_new(r+17,c.y2-40,r+97,c.y2-16),b"Delete",b"",t,c)
     }
-}
-
-fn paint_updates(mut fb:Framebuffer,app:PanelState,t:UiTheme,c:Rect) needs { PanelIO } {
-    let wide=c.x2>=740
-    let l=if wide { 201 } else { 17 }
-    let r=c.x2-17
-    let end=c.y2-64
-    if wide {
-        inset(mut fb,rect_new(17,39,187,c.y2-17),t.surface,t,c)
-        aa_draw_text(mut fb,35,54,b"RBOXB",10,true,t.muted,c)
-        fb_fill_rect(mut fb,rect_new(18,69,186,93),c,c_mix(t.panel,t.accent,23))
-        for i:i32 in 0..3 {
-            kit_icon(mut fb,35,73+24*i,if i==0 { 10u8 } else if i==1 { 7u8 } else { 11u8 },16,c)
-            caption(mut fb,57,74+24*i,if i==0 { b"Updates"[..] } else if i==1 { b"Repositories"[..] } else { b"History"[..] },false,t,c)
-        }
-    }
-    query_box(mut fb,rect_new(l,39,r,63),app,b"Search packages",t,c)
-    let step=(r-l+10)/3
-    native_button(mut fb,rect_new(l,74,l+step-10,98),b"All kinds",b"",t,c)
-    native_button(mut fb,rect_new(l+step,74,l+2*step-10,98),b"All repositories",b"",t,c)
-    native_button(mut fb,rect_new(l+2*step,74,r,98),b"All packages",b"",t,c)
-    table_head(mut fb,rect_new(l,110,r,end),t,c)
-    caption(mut fb,l+34,113,b"Package",false,t,c)
-    caption(mut fb,l+167,113,b"Installed",false,t,c)
-    caption(mut fb,l+272,113,b"Update",false,t,c)
-    caption(mut fb,l+376,113,b"Kind",false,t,c)
-    if wide { caption(mut fb,l+505,113,b"Source",false,t,c) }
-    let y=130i32
-    let visible=((end-y)/20).to_u64()
-    let first=if app.input.gap_start==0 && app.scroll>=visible { app.scroll+1-visible } else { 0u64 }
-    for i:u64 in first..10 {
-        let name=if i==0 { b"rboxb-desktop"[..] } else { panel_name(i.to_u8()) }
-        if search_rank(name,app.input.buf[..app.input.gap_start])==2 || y+20>end { continue }
-        table_row(mut fb,rect_new(l+1,y,r-1,y+20),i,app.scroll==i,.Some(app.data[i]==0),t,c)
-        caption(mut fb,l+34,y+3,name,false,t,c)
-        caption(mut fb,l+167,y+3,b"0.1",false,t,c)
-        caption(mut fb,l+272,y+3,b"0.2",false,t,c)
-        caption(mut fb,l+376,y+3,if i%3==0 { b"Fix"[..] } else { b"Enhancement"[..] },false,t,c)
-        if wide { caption(mut fb,l+505,y+3,b"Example",false,t,c) }
-        y+=20
-    }
-    caption(mut fb,l,c.y2-34,b"No repository connected",false,t,c)
-    native_button(mut fb,rect_new(r-180,c.y2-40,r,c.y2-16),b"Update",b"",t,c)
 }

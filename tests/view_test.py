@@ -121,11 +121,7 @@ def capture(binary, mode, tmp, apps=None):
                         send(cmd)
                         wait("frame 7 ")
                 if app==24:
-                    assert nodes["row 1"]["checked"]
-                    send(f"click {v} row 1")
-                    wait("frame 24 ")
-                    _,nodes=tree()
-                    assert nodes["row 1"]["selected"] and not nodes["row 1"]["checked"]
+                    assert not any(nodes[k]["enabled"] for k in ("Check","Audit","Update","Review rollback"))
                 shot(name.replace(" ","_"))
             send("return")
             assert p.wait(5)==0

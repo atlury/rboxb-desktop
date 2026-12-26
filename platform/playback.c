@@ -11,6 +11,22 @@ enum { RATE=48000, STEP=RATE/10, MAX_SECONDS=30, FINISHED=10000 };
 static atomic_int position,running;
 static int audio=-1,video=-1,tick;
 static unsigned total;
+static atomic_int level=10;
+static unsigned route;
+static const char *const sinks[]={"hdmi:CARD=vc4hdmi,DEV=0","hw:CARD=Headphones,DEV=0","default"};
+
+int media_adjust(const char *cmd,unsigned char *out) {
+    int v=atomic_load(&level);
+    if (!strcmp(cmd,"louder")) { if (v<10) v++; }
+    else if (!strcmp(cmd,"softer")) { if (v) v--; }
+    else if (!strcmp(cmd,"output")) {
+        if (atomic_load(&running)) return -1;
+        route=(route+1)%3;
+    } else if (strcmp(cmd,"audio")) return -1;
+    atomic_store(&level,v);
+    out[0]=v;out[1]=route;
+    return 2;
+}
 
 static void notify_frame(int value) {
     atomic_store(&position,value);
@@ -20,7 +36,7 @@ static void notify_frame(int value) {
 
 static void play(void) {
     snd_pcm_t *pcm=NULL;
-    static const char sink[]="hdmi:CARD=vc4hdmi,DEV=0";
+    const char *sink=sinks[route];
     int result=-1;
     if (snd_pcm_open(&pcm,sink,SND_PCM_STREAM_PLAYBACK,SND_PCM_NONBLOCK)<0) goto end;
     if (snd_pcm_set_params(pcm,SND_PCM_FORMAT_S16_LE,SND_PCM_ACCESS_RW_INTERLEAVED,
@@ -38,6 +54,8 @@ static void play(void) {
             size_t n=total-submitted<960?total-submitted:960;
             if (TEMP_FAILURE_RETRY(pread(audio,buf,n*4,44+submitted*4))!=(ssize_t)n*4) goto end;
         }
+        int gain=atomic_load(&level);
+        if (gain<10) for (int i=0;i<960;i++) for (int j=0;j<2;j++) buf[i][j]=(int)buf[i][j]*gain/10;
         rc=snd_pcm_writei(pcm,buf,960);
         if (rc<=0) goto recover;
         submitted+=rc;

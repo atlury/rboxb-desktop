@@ -30,7 +30,9 @@ The [status tray](platform/PI.md#status-tray) works by mouse, keyboard and USB. 
 
 Open **Activity** for live CPU, USB and memory history. Choose **Memory** to see available RAM, completely free pages and cache. **Processes** opens the sortable Tasks list. DeskCalc accepts decimals and keeps results exact, including fractions.
 
-[Native screenshots and artwork credits](platform/gallery/README.md) include the 27-client session's new storage and log views. **Drive Setup** and **Disk Usage** show real, read-only mount data. **Logs** shows recent desktop events. **To-Do** and **Updates** are visual previews with sample data.
+[Native screenshots and artwork credits](platform/gallery/README.md) include the 27-client session's new storage and log views. **Drive Setup** and **Disk Usage** show live mount data on refresh. **Logs** shows recent desktop events. **To-Do** remains a visual preview.
+
+[Optional desktop services](platform/SERVICES.md) connect **Updates** to signed zpk reviews, confirmation, auditing and whole-tree rollback in a private installation. **Preferences → Devices** handles saved network profiles, Bluetooth, USB policy, printers and scanners. **Drive Setup → Manage** handles UUID mounts and private ext4 images. The default USB session leaves these services off. Keymap and Media have their own input and playback controls.
 
 ![Day on the Pi at 1920 × 1080 with Tracker, Calendar, Terminal and DeskCalc](platform/pi-session.png)
 

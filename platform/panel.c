@@ -45,6 +45,7 @@ static unsigned preference,paused;
 static int attach_service(void);
 #include "policy.h"
 static int appearance;
+#include "actions.h"
 int rbd_look(void) { return appearance; }
 int rbd_connect(void) {
     uint32_t size[2];
@@ -58,6 +59,7 @@ int rbd_connect(void) {
     if (prctl(PR_SET_DUMPABLE,0) || signal(SIGCHLD,SIG_IGN)==SIG_ERR) return -1;
     int role=attach_service();
     if (role) return role;
+    start_actions();
     if (restrict_panel(0)) return -1;
     if (open("/dev/null",O_RDONLY)!=-1 || errno!=EPERM ||
         syscall(SYS_kill,getpid(),0)!=-1 || errno!=EPERM ||
@@ -138,6 +140,13 @@ int rbd_wait(uint8_t *data,size_t cap) {
     struct { RbdWireHdr h; uint8_t data[96]; } msg;
     static int hidden;
     if (!data || cap<7) return -1;
+    if (pending_until || (usb_view && watch>=0 && !hidden)) {
+        int event=operation_event();
+        if (event<=0) return event;
+        if (event==1 || event==2) {
+            memcpy(data,event==1?"result":"hotusb",6);return 6;
+        }
+    }
     if (!hidden && tick>=0) {
         struct pollfd f[2]={{3,POLLIN,0},{tick,POLLIN,0}};
         if (TEMP_FAILURE_RETRY(poll(f,2,-1))<=0) return -1;
@@ -348,7 +357,8 @@ static int nnp;
 static char identity[144];
 static int fetch(unsigned id,const char *cmd,unsigned char *out) {
     char *dst=(char *)out;
-    if (id==APP_MEDIA && !strcmp(cmd,"play")) {
+    if (id==APP_MEDIA && strcmp(cmd,"play")) return media_adjust(cmd,out);
+    if (id==APP_MEDIA) {
         int d=notes_dir();
         if (d<0) return -1;
         int rc=media_start(d,work);
@@ -410,20 +420,24 @@ static int fetch(unsigned id,const char *cmd,unsigned char *out) {
         return used;
     }
     if (id==APP_PREFS || id==APP_KEYMAP) {
-        if (!strcmp(cmd,"toggle")) {
+        unsigned mask=!strcmp(cmd,"toggle");
+        if (id==APP_KEYMAP && !strncmp(cmd,"input ",6) && cmd[6]>='0' && cmd[6]<='3' && !cmd[7])
+            mask=2U<<(cmd[6]-'0');
+        if (mask) {
             int d=locked_notes();
             if (d<0) return -1;
             const char *file=setting_file(id);
             int n=private_read(d,file,out,1);
             int rc=-1;
-            if (n==-6 || (n==1 && out[0]<=1)) {
-                out[0]=n==-6 || !out[0];
+            if (n==-6 || (n==1 && out[0]<=(id==APP_KEYMAP?31:1))) {
+                out[0]=(n==-6?0:out[0])^mask;
                 rc=publish(d,file,out,1,n==-6);
             }
             close(d);
             if (rc==-2) { out[1]=1; return 2; } // visible, durability uncertain
             return rc?-1:1;
         }
+        if (strcmp(cmd,"refresh")) return -1;
         out[0]=saved_setting(id); return 1;
     }
     if (id==APP_DIFF || id==APP_HEX || id==APP_EXPANDER) {
@@ -652,6 +666,6 @@ int rbd_fetch(const char *cmd,size_t n,void *out,size_t cap) {
         if (n==5 && !memcmp(cmd,"pause",5)) paused=1;
         if (n==6 && !memcmp(cmd,"resume",6)) paused=0;
     }
-    if ((win.win_id==APP_PREFS || win.win_id==APP_KEYMAP) && (r==1 || r==2)) preference=*(unsigned char *)out==1;
+    if ((win.win_id==APP_PREFS || win.win_id==APP_KEYMAP) && (r==1 || r==2)) preference=*(unsigned char *)out&1;
     return r;
 }

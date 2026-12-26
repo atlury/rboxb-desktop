@@ -1,0 +1,234 @@
+namespace rbd
+
+// The panel owns presentation and selection. Only the separate user service
+// validates arguments and starts tools. Each page belongs to one window.
+@derive(Copy)
+struct PanelJob {
+    available:bool=false, busy:bool=false, confirm:bool=false, index:u64=0,
+}
+const NETWORK:u32=1
+const RADIOS:u32=2
+const PORTS:u32=3
+const PAPER:u32=4
+const VOLUMES:u32=5
+const PACKAGES:u32=6
+const FIRST:[u64;7]=[0,0,6,11,14,19,24]
+const OPS:[str;28]=["wifi","profiles","current","activate","dhcp","static",
+    "radios","discover","pair","connect","disconnect","usb","allow","block",
+    "printers","queue","scanners","print","scan","volumes","mount","unmount","format","repair",
+    "review","restore","audit","apply"]
+const LABELS:[str;28]=["Nearby","Profiles","Status","Connect","DHCP","Static IP",
+    "Devices","Discover","Pair","Connect","Disconnect","List","Allow","Block",
+    "Printers","Queue","Scanners","Print PDF","Scan","Devices","Mount","Unmount","New ext4","Repair copy",
+    "Check","Review rollback","Audit","Update"]
+fn mutating(i:u64) -> bool {
+    (i>=3 && i<=5) || (i>=8 && i<=10) || i==12 || i==13 || i==17 || i==18 || (i>=20 && i<=23) || i==27
+}
+fn target_arg(i:u64) -> bool { mutating(i) && i!=18 && i!=22 && i!=23 && i!=27 }
+fn settings_note(mut app:PanelState,text:[u8]) {
+    app.last=GapBuffer {}
+    let _=gb_insert_bytes(mut app.last,text)
+    app.scroll=0
+}
+fn settings_open(mut app:PanelState,page:u32) needs { PanelIO } {
+    app.page=page;app.input=GapBuffer {};app.job=PanelJob {}
+    app.job.available=PanelIO.operation(b"?",mut app.last.buf)==0
+    if !app.job.available { settings_note(mut app,b"Service unavailable in this session.") }
+    else if page==PACKAGES { settings_note(mut app,b"Check the signed repository for changes to your private app tree.") }
+    else if page==VOLUMES { settings_note(mut app,b"New ext4 creates a 32 MiB Volume.img.\nRepair writes a separate Repaired.img.") }
+    else { settings_note(mut app,b"Choose a query or enter a target.") }
+}
+fn review_ready(app:PanelState) -> bool {
+    app.page==PACKAGES && app.last.gap_start>=72 && app.last.buf[71]==10 &&
+        std.bytes.eq(app.last.buf[..7],b"Review ") && (app.job.index==24 || app.job.index==25)
+}
+fn request_job(mut app:PanelState,i:u64) needs { PanelIO } {
+    let cmd=std.bytes.Bytes.new()
+    cmd.push_str(OPS[i])
+    if i==27 {
+        if !review_ready(app) { return }
+        cmd.push_str(if app.job.index==24 { " upgrade " } else { " rollback " })
+        cmd.push_bytes(app.last.buf[7..71])
+    } else if target_arg(i) {
+        cmd.push_byte(32);cmd.push_bytes(app.input.buf[..app.input.gap_start])
+    }
+    app.job.confirm=false
+    app.job.index=i
+    app.job.busy=PanelIO.operation(cmd.view_of(),mut app.last.buf)==0
+    settings_note(mut app,if app.job.busy {
+        if i==27 { b"Verifying the reviewed trees and committing changes..."[..] }
+        else if i==24 || i==25 { b"Verifying the proposed transaction..."[..] }
+        else { b"Waiting for the system service..."[..] }
+    } else { b"Service unavailable. Check state before retrying."[..] })
+}
+
+fn settings_action(mut app:PanelState,line:[u8]) -> bool needs { PanelIO } {
+    if app.job.busy {
+        if !std.bytes.eq(line,b"result") { return false }
+        app.job.busy=false
+        let n=PanelIO.operation(b"",mut app.last.buf)
+        if n<1 || n>4096 { settings_note(mut app,b"No reply. Inspect state before retrying.") }
+        else { app.last.gap_start=n.to_u64() }
+        return true
+    }
+    if app.page==PORTS && app.job.available && std.bytes.eq(line,b"hotusb") {
+        app.job.confirm=false
+        request_job(mut app,11)
+        return true
+    }
+    if app.job.confirm {
+        if std.bytes.eq(line,b"confirm") { request_job(mut app,if app.page==PACKAGES { 27u64 } else { app.job.index }) }
+        else if std.bytes.eq(line,b"cancel") || std.bytes.eq(line,b"key esc") { app.job.confirm=false }
+        else { return false }
+        return true
+    }
+    if app.id==PANEL_PREFS || app.id==PANEL_DRIVE {
+        if std.bytes.eq(line,b"back") {
+            let _=PanelIO.operation(b"-",mut app.last.buf)
+            app.page=0;app.scroll=0
+            if app.id==PANEL_DRIVE { extra_start(mut app) }
+            return true
+        }
+        if app.id==PANEL_PREFS && line.len==5 && std.bytes.eq(line[..4],b"tab ") && line[4]>=49 && line[4]<=52 {
+            let _=PanelIO.operation(b"-",mut app.last.buf)
+            settings_open(mut app,(line[4]-48).to_u32());return true
+        }
+    }
+    if std.bytes.eq(line,b"key up") && app.scroll>0 { app.scroll-=1;return true }
+    if std.bytes.eq(line,b"key down") && app.scroll+1<app.rows { app.scroll+=1;return true }
+    if !app.job.available { return false }
+    let page=app.page.to_u64()
+    for i:u64 in FIRST[page]..(if page==6 { 28u64 } else { FIRST[page+1] }) {
+        if !std.bytes.eq(line,OPS[i]) { continue }
+        if !mutating(i) { request_job(mut app,i);return true }
+        if i==27 && !review_ready(app) { return false }
+        if target_arg(i) && app.input.gap_start==0 { settings_note(mut app,b"Enter the target first.");return true }
+        if i!=27 {
+            app.job.index=i
+            if target_arg(i) && app.page!=PORTS { settings_note(mut app,app.input.buf[..app.input.gap_start]) }
+        }
+        app.job.confirm=true;return true
+    }
+    if app.page==PACKAGES { return false }
+    if std.bytes.eq(line,b"key esc") { app.input=GapBuffer {};return true }
+    if std.bytes.eq(line,b"key backspace") { return gb_backspace(mut app.input) }
+    if std.bytes.eq(line,b"key space") { return app.input.gap_start<128 && gb_insert_bytes(mut app.input,b" ") }
+    let text:[u8]=if line.len==5 && std.bytes.eq(line[..4],b"key ") { line[4..] }
+        else if line.len>5 && std.bytes.eq(line[..5],b"text ") { line[5..] } else { line[..0] }
+    for ch in text { if ch<32 || ch>126 { return false } }
+    text.len>0 && app.input.gap_start+text.len<=128 && gb_insert_bytes(mut app.input,text)
+}
+
+fn settings_hint(page:u32) -> [u8] {
+    if page==NETWORK { b"Profile UUID   /   Static IP adds address/prefix, gateway, DNS" }
+    else if page==RADIOS { b"Bluetooth address    01:23:45:67:89:AB" }
+    else if page==PORTS { b"USBGuard device number" }
+    else if page==PAPER { b"Printer name for Print.pdf   /   Scan saves Scan.png" }
+    else { b"Filesystem UUID for mount and unmount" }
+}
+fn paint_settings(mut fb:Framebuffer,mut app:PanelState,t:UiTheme,c:Rect) needs { PanelIO } {
+    strip(mut fb,t,c)
+    let x=16i32;let r=c.x2-16
+    let page=app.page.to_u64()
+    if page!=6 { menu_item(mut fb,mut x,if page==5 { b"Volumes"[..] } else { b"Appearance"[..] },b"back",t,c) }
+    menu_item(mut fb,mut x,b"Close",b"close",t,c)
+    monitor_right(mut fb,r,7,if app.job.busy { b"Working"[..] } else if page==6 { b"Private packages"[..] } else { b"Device settings"[..] },false,t,c)
+    let y=39i32
+    if page<=4 {
+        let names:[str;4]=["Network","Bluetooth","USB","Print and scan"]
+        let w=(r-16)/4
+        for j:u64 in 0..4 {
+            let l=16+j.to_i32()*w
+            let n=j+1
+            native_tab(mut fb,rect_new(l,y,l+w,y+24),names[j],"tab $n",page==n,t,c)
+        }
+        y+=32
+    }
+    if page!=6 {
+        let box=rect_new(16,y,r,y+25)
+        let q=app.input.buf[..app.input.gap_start]
+        inset(mut fb,box,t.surface,t,c)
+        input_field(box,q)
+        let start=0u64
+        while start<q.len && aa_text_width(q[start..],12)>r-34 { start+=1 }
+        caption(mut fb,23,y+5,if q.len==0 { settings_hint(app.page) } else { q[start..] },false,t,box)
+        y+=33
+    }
+    let first=FIRST[page]
+    let end=if page==6 { 27u64 } else { FIRST[page+1] }
+    let w=(r-16+5)/(end-first).to_i32()
+    for i:u64 in first..end {
+        let l=16+(i-first).to_i32()*w
+        native_button(mut fb,rect_new(l,y,l+w-5,y+24),LABELS[i],if app.job.available && !app.job.busy && !app.job.confirm { OPS[i] } else { "" },t,c)
+    }
+    y+=34
+    let bottom=c.y2-50
+    let box=rect_new(16,y,r,bottom)
+    table_head(mut fb,box,t,c)
+    let prior=review_ready(app)
+    let width=r-32
+    let columns:[i32;5]=[24,24+width*34/100,24+width*57/100,24+width*80/100,r-8]
+    if prior {
+        let names:[str;4]=["Package","Installed","Proposed","Bytes"]
+        for j:u64 in 0..4 { caption(mut fb,columns[j],y+2,names[j],true,t,box) }
+    } else {
+        caption(mut fb,24,y+2,if page==6 { b"Transaction report"[..] } else { b"Service report"[..] },true,t,box)
+    }
+    y+=25
+    let s=app.last.buf[..app.last.gap_start]
+    let at=if prior { 72u64 } else { 0u64 }
+    let rows=0u64
+    while at<s.len {
+        let stop=s.find_byte(at,s.len,10)
+        // Wrap long package names and versions within their own columns.
+        let starts=[0u64;4];let ends=[0u64;4]
+        let fields=if prior { 4u64 } else { 1u64 }
+        for j:u64 in 0..fields {
+            starts[j]=at
+            ends[j]=if j+1==fields { stop } else { s.find_byte(at,stop,32) }
+            at=if ends[j]==stop { stop } else { ends[j]+1 }
+        }
+        let more=true
+        while more {
+            more=false
+            let visible=rows>=app.scroll && y+16<bottom
+            if visible && (rows&1)==1 { fb_fill_rect(mut fb,rect_new(17,y-2,r-1,y+16),box,t.panel_alt) }
+            for j:u64 in 0..fields {
+                let left=starts[j]
+                let to=left
+                let space=if prior { columns[j+1]-columns[j]-6 } else { width }
+                while to<ends[j] {
+                    space-=aa_char_adv(s[to],12)
+                    if space<0 && to>left { break }
+                    to+=1
+                }
+                if visible { caption(mut fb,columns[j],y,s[left..to],false,t,box) }
+                starts[j]=to
+                if to<ends[j] { more=true }
+            }
+            if visible { y+=18 }
+            rows+=1
+        }
+        at=stop+1
+    }
+    if prior && rows==0 { caption(mut fb,24,y,b"File changes only",false,t,box) }
+    app.rows=rows
+    let b=bottom+12
+    if app.job.confirm {
+        let what=if page==6 { if app.job.index==24 { "Apply reviewed update?" } else { "Restore entire previous tree?" } } else { LABELS[app.job.index] }
+        caption(mut fb,16,b+5,what,true,t,rect_new(16,b,r-175,b+24))
+        native_button(mut fb,rect_new(r-172,b,r-91,b+24),b"Cancel",b"cancel",t,c)
+        native_button(mut fb,rect_new(r-82,b,r,b+24),b"Confirm",b"confirm",t,c)
+    } else {
+        native_button(mut fb,rect_new(16,b,59,b+24),b"Up",if app.scroll>0 { b"key up"[..] } else { b"x"[..0] },t,c)
+        native_button(mut fb,rect_new(64,b,119,b+24),b"Down",if app.scroll+1<rows { b"key down"[..] } else { b"x"[..0] },t,c)
+        if page==6 {
+            if prior {
+                let id=std.text.from_utf8_lossy(s[7..19])
+                caption(mut fb,133,b+5,"Plan $id",false,t,rect_new(133,b,r-103,b+24))
+            }
+            native_button(mut fb,rect_new(r-100,b,r,b+24),if prior && app.job.index==25 { b"Rollback"[..] } else { b"Update"[..] },
+                if prior { b"apply"[..] } else { b"x"[..0] },t,c)
+        }
+    }
+}

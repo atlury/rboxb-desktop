@@ -1,0 +1,101 @@
+// Optional, private socket to a separate user process. No tool or device
+// descriptors reach the renderer. Virtual sessions never receive this channel.
+#include <linux/netlink.h>
+static int actions=-1,watch=-1,usb_view;
+static int64_t pending_until;
+static int64_t deadline_ms(void);
+
+static int owned(int fd,int dir) {
+    struct stat s;
+    return fd>=0 && !fstat(fd,&s) && !s.st_uid && !(s.st_mode&06022) &&
+        (dir?S_ISDIR(s.st_mode):S_ISREG(s.st_mode) && s.st_nlink==1 && (s.st_mode&0111));
+}
+
+static void start_actions(void) {
+    const char *role=win.win_id==APP_PREFS?"devices":win.win_id==APP_DRIVE?"drives":
+                     win.win_id==APP_UPDATES?"updates":NULL;
+    const char *allow=getenv("RBD_SERVICES");
+    if (!role || !allow || strcmp(allow,"1") || (appearance&2) || !geteuid()) return;
+    int mode=O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK;
+    int workdir=open(role,mode|O_DIRECTORY),d=-1,app=-1,tools_fd=-1,pk=-1,p[2];
+    struct stat st;
+    char path[4096];
+    ssize_t n=readlink("/proc/self/exe",path,sizeof path);
+    if (workdir<0 || fstat(workdir,&st) || st.st_uid!=geteuid() || (st.st_mode&07777)!=0700 ||
+        n<=0 || n>=(ssize_t)sizeof path) goto out;
+    path[n]=0;
+    char *slash=strrchr(path,'/');
+    if (!slash) goto out;
+    *slash=0;
+    d=open(path,mode|O_DIRECTORY);
+    if (!owned(d,1) || !owned(app=openat(d,"rbd-services",mode),0)) goto out;
+    if (win.win_id==APP_UPDATES &&
+        (!owned(tools_fd=openat(d,"rboxb",mode|O_DIRECTORY),1) ||
+         !owned(pk=openat(tools_fd,"zpk",mode),0))) goto out;
+    if (socketpair(AF_UNIX,SOCK_CLOEXEC|SOCK_SEQPACKET,0,p)) goto out;
+    pid_t pid=fork();
+    if (!pid) {
+        struct rlimit memory={512UL<<20,512UL<<20},files={64,64};
+        int exe=fcntl(app,F_DUPFD_CLOEXEC,5);
+        umask(077);
+        if (exe<0 || setrlimit(RLIMIT_AS,&memory) || setrlimit(RLIMIT_NOFILE,&files) ||
+            prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0) || fchdir(workdir) ||
+            syscall(SYS_close_range,3u,~0u,CLOSE_RANGE_CLOEXEC) || dup2(p[1],3)!=3 ||
+            (pk>=0 && dup2(pk,4)!=4) || signal(SIGCHLD,SIG_DFL)==SIG_ERR) _exit(126);
+        // Finish an already accepted transaction even if the window goes away.
+        // EOF then retires the worker, including on resize or session exit.
+        fexecve(exe,(char *[]){"rbd-services",(char *)role,NULL},
+                (char *[]){"LC_ALL=C","HOME=/nonexistent","PATH=/usr/bin:/bin",NULL});
+        _exit(126);
+    }
+    close(p[1]);
+    if (pid<0) { close(p[0]); goto out; }
+    actions=p[0];
+    if (win.win_id==APP_PREFS) {
+        watch=socket(AF_NETLINK,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,NETLINK_KOBJECT_UEVENT);
+        struct sockaddr_nl a={.nl_family=AF_NETLINK,.nl_groups=1};
+        if (watch>=0 && bind(watch,(struct sockaddr *)&a,sizeof a)) { close(watch);watch=-1; }
+    }
+out:
+    if (workdir>=0) close(workdir);
+    if (d>=0) close(d);
+    if (app>=0) close(app);
+    if (tools_fd>=0) close(tools_fd);
+    if (pk>=0) close(pk);
+}
+
+int rbd_operation(const char *cmd,size_t n,uint8_t *data,size_t cap) {
+    if (actions<0 || cap!=LIMIT || n>160) return -1;
+    if (n==1 && *cmd=='?') return 0;
+    if (n==1 && *cmd=='-') { usb_view=0; return 0; }
+    if (n) {
+        int64_t now=deadline_ms();
+        if (pending_until || now<0 || TEMP_FAILURE_RETRY(send(actions,cmd,n,MSG_DONTWAIT|MSG_NOSIGNAL))!=(ssize_t)n) return -1;
+        pending_until=now+100000;
+        usb_view=n==3 && !memcmp(cmd,"usb",3);
+        return 0;
+    }
+    if (!pending_until) return -1;
+    pending_until=0;
+    ssize_t r=TEMP_FAILURE_RETRY(recv(actions,data,cap,MSG_TRUNC|MSG_DONTWAIT));
+    if (r>0 && r<=(ssize_t)cap) return (int)r;
+    close(actions);actions=-1;usb_view=0;
+    return -1;
+}
+
+static int operation_event(void) {
+    struct pollfd f[3]={{3,POLLIN,0},{pending_until?actions:-1,POLLIN,0},{!pending_until && usb_view?watch:-1,POLLIN,0}};
+    int64_t left=pending_until?pending_until-deadline_ms():-1;
+    if (pending_until && (left<=0 || left>100000)) return 1;
+    int n=poll(f,3,(int)left);
+    if (n<0) return errno==EINTR?0:-1;
+    if (!n || f[1].revents) return 1;
+    if (f[0].revents) return 3;
+    if (f[2].revents) {
+        char ev[4096];
+        ssize_t bytes=recv(watch,ev,sizeof ev,MSG_DONTWAIT);
+        if (bytes<0 && errno!=EAGAIN && errno!=EINTR && errno!=ENOBUFS) { close(watch); watch=-1; }
+        if ((bytes<0 && errno==ENOBUFS) || (bytes>0 && memmem(ev,bytes,"\0SUBSYSTEM=usb",14))) return 2;
+    }
+    return 0;
+}

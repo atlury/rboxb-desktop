@@ -1,0 +1,55 @@
+# Optional desktop services
+
+**Updates** manages a private installation. **Preferences → Devices** and **Drive Setup → Manage** use the account's existing permissions. Each window gets a separate Blood worker on demand. The default USB trial leaves these workers off. Virtual sessions never start them. Keymap and Media work independently.
+
+## Review an update
+
+![The Updates window showing a private test package changing from version 1-r0 to 2-r0](gallery/update-review.png)
+
+1. **Check** asks [zpk](https://github.com/atlury/rboxb/blob/b0102cf5380d3c34c660dd6a9b07f1bbd6b0c734/zpk/TRANSACTIONS.md#repository-approvals) to check the accepted release, authenticate the local index and packages, resolve dependencies and build the proposed tree in memory. The installed files stay as they are. A dash means the package is absent on that side. Bytes are archive sizes, even for already downloaded packages. **Current** means the proposed tree matches the installation.
+2. Read the installed and proposed versions. Use **Down** to read longer reports. **Update** opens a confirmation. **Cancel** returns to the report. **Confirm** sends the full 64-digit plan ID back to the same worker. Only a prefix is displayed.
+3. The worker accepts only its most recent matching plan. Under publication locks, zpk compares the operation, target path, installed tree and proposed tree. An upgrade also binds the signed index and signing key. On a mismatch, inspect the changes and check again. A plan ID conveys no privileges. It carries no expiry of its own.
+4. **Audit** compares managed files and permissions against package records. M marks modified content, A changed attributes, P changed permissions and X a missing entry. **Review rollback** looks for a unique predecessor of this exact tree. **Rollback** followed by **Confirm** restores that entire tree, including local files and configuration. File-only changes can have an empty package list.
+
+Closing the window does not cancel a transaction already accepted by the worker. A lost reply or directory sync failure can mean changes are already visible. Inspect the tree, run Audit and check the rollback list before retrying. Keep independent backups.
+
+The provider runs in a user-owned, mode 0700 directory named `updates` under the session working directory. It expects an initialized `tree`, accepted `authority/TRUST`, public `release.pub`, signed `repo/APKINDEX.tar.gz` and package files under `repo`. Supply these and a trusted clock independently. Keep signing keys off the client. The desktop does not download or accept new releases, update the running root filesystem or select a boot image.
+
+## Device operations
+
+| Window | Controls | System dependency and scope |
+|---|---|---|
+| Keymap | Standard or swapped Y/Z, disable repeat, right button primary, reverse scrolling, double pointer speed | A single byte in the private Layout file. Captured game input stays raw. |
+| Media | Quieter and Louder adjust playback in 10% steps. Cycle the output while stopped. | Per-player software gain and ALSA HDMI, headphones or default PCM. No global mixer change. |
+| Network | Nearby, Profiles, Status and Connect | [NetworkManager](https://networkmanager.pages.freedesktop.org/NetworkManager/NetworkManager/nmcli.html) uses an existing profile UUID. Provision Wi-Fi credentials separately. |
+| Network | Static IP takes four space-separated fields such as `UUID 192.0.2.10/24 192.0.2.1 192.0.2.53`. DHCP takes the UUID. | Saves IPv4 settings in the profile. Connect activates it and may interrupt networking. |
+| Bluetooth | List, discover, pair, connect and disconnect by device address | [BlueZ](https://man.archlinux.org/man/bluetoothctl.1.en) requires an appropriate pairing agent for interactive authentication. |
+| USB | List, Allow or Block a numbered device | [USBGuard](https://man.archlinux.org/man/usbguard.1.en) must already permit the caller. List starts hotplug refresh while visible. A changed inventory requires a fresh selection. Policy changes are temporary. Avoid blocking the input or management connection. |
+| Print and scan | List printers, inspect the queue and print the private Print.pdf to a named destination | [CUPS](https://www.cups.org/doc/man-lp.html) receives an open descriptor for a single-link 0600 document of at most 64 MiB. |
+| Print and scan | List scanners and scan to a new Scan.png | [SANE](https://man.archlinux.org/man/scanimage.1.en) uses the default scanner. The worker checks PNG framing and limits the response to 16 MiB. |
+| Drive Setup | Devices, Mount and Unmount | util-linux lsblk and [UDisks](https://man.archlinux.org/man/udisksctl.1.en) using a full 36-character filesystem UUID, with no interactive privilege request. |
+| Drive Setup | New ext4 and Repair copy | e2fsprogs creates a 32 MiB Volume.img or repairs a private Volume.img of at most 64 MiB into Repaired.img. Only regular images are accepted. Physical disk format and repair remain disabled. |
+
+Print and scan files live in `devices`, images in `drives`. Both directories must be private and mode 0700. Outputs use unnamed temporary files, exclusive publication and directory sync. Use a filesystem supporting O_TMPFILE and move the previous output before repeating a job. The Pi trial's 8 MiB document store is too small for these images.
+
+## Installation and tests
+
+Use the [Pi build environment](PI.md#build) and a trusted installer. Keep the OS providers separately packaged. Wi-Fi and Bluetooth link security stays in those services. The rboxb SSH and package authentication policies are unchanged.
+
+```sh
+python3 -B platform/services.py bin/arm64 --pi
+python3 -B platform/diagnostics.py bin/arm64/rboxb zpk
+```
+
+Install rbd-services next to rbd-session and zpk under its sibling rboxb directory. Use root-owned, non-writable-by-others installation directories and executables. The session itself must run as an ordinary user. The trusted local launcher sets `RBD_SERVICES=1` and supplies only the private working directories needed. Keep their parent private. Each worker gets a private socket and one fixed role. Only Updates receives the pinned zpk descriptor. Device commands use absolute system paths and fixed argument formats. No shell, path selection or credential prompts are provided.
+
+The renderer keeps its existing syscall filter. The new worker runs with no new privileges, a 512 MiB address-space limit and 64 descriptors. It needs broader system access than the renderer. It depends on the installed providers and their OS permissions. An on-screen confirmation guards against mistakes, and cannot establish human consent against a compromised renderer or an authorized input client. Use trusted local sessions only.
+
+Reports are bounded to 4096 bytes. Tool deadlines are 45 seconds for device queries and 90 seconds for zpk, with a 100-second window response deadline. Check the result after a timeout. A USB inventory comparison cannot eliminate races after the final query.
+
+Run the following as a disposable ordinary account. The desktop test needs the installed binaries above, the five Terminal commands and the stock native session. It uses temporary trees, synthetic signing keys and headless sessions. The storage test uses temporary files only.
+
+```sh
+python3 -IB tests/services_test.py /path/to/install packages desktop
+python3 -IB tests/services_test.py /path/to/install storage
+```

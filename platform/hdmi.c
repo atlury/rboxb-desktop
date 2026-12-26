@@ -514,7 +514,15 @@ int rbd_setting(unsigned id) {
     if (id!=APP_PREFS && id!=APP_KEYMAP) return 0;
     const RbdPanel *p=&clients[id].panel;
     int value=p->count?!!(p->nodes[0].flags&RBD_FLAG_OPTION):saved_setting(id);
-    if (id==APP_KEYMAP) rbd_keymap(value);
+    if (id==APP_KEYMAP) {
+        // Keymap publishes the four input checkboxes in layout order.
+        unsigned bit=2;
+        for (unsigned i=1;i<p->count && bit<=16;i++) if (p->nodes[i].role==RBD_ROLE_CHECK) {
+            if (p->nodes[i].flags&RBD_FLAG_CHECKED) value|=bit;
+            bit*=2;
+        }
+        rbd_keymap(value);
+    }
     else night=value;
     return value;
 }

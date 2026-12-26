@@ -139,6 +139,20 @@ int main(void) {
     assert(serve(&m,6)==2 && m.data[0]==0 && m.data[1]==1 && !saved_setting(APP_PREFS));
     fail=0;
     assert(!unlinkat(d,"Wallpaper",0));
+    assert(fetch(APP_PREFS,"input 1",data)<0 && fetch(APP_KEYMAP,"input 4",data)<0);
+    for (int i=0;i<4;i++) {
+        char cmd[]="input 0";
+        cmd[6]+=i;
+        assert(fetch(APP_KEYMAP,cmd,data)==1 && saved_setting(APP_KEYMAP)==(4<<i)-2);
+    }
+    assert(fetch(APP_KEYMAP,"toggle",data)==1 && data[0]==31 && saved_setting(APP_KEYMAP)==31);
+    assert(!unlinkat(d,"Layout",0));
+    assert(media_adjust("audio",data)==2 && data[0]==10 && !data[1]);
+    for (int i=0;i<12;i++) assert(media_adjust("softer",data)==2);
+    assert(!data[0]);
+    for (int i=0;i<12;i++) assert(media_adjust("louder",data)==2);
+    assert(data[0]==10 && media_adjust("other",data)<0);
+    for (int i=1;i<=3;i++) assert(media_adjust("output",data)==2 && data[1]==i%3);
     win.win_id=APP_NOTES;
     m.op=RECOVER;
     m.data[0]=0;

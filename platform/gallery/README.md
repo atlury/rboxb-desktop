@@ -10,7 +10,8 @@ These are unscaled crops of 1920 × 1080 DRM scanout on the Zero 2 W. Open a PNG
 | [Activity](activity.png) and [Tasks](tasks.png) | Independent CPU, USB and RAM history plus a filterable process snapshot |
 | [Logs](logs.png) | Most recent 15 desktop lifecycle events, with pause and filtering |
 | [Drive Setup](drive-setup.png) and [Disk Usage](disk-usage.png) | Real mounted filesystems. Blue is used, gold is reserved and green is available. Each band repeats the volume split. Directory scanning and partition changes are outside this view. |
-| [To-Do](to-do.png) and [Updates](updates.png) | Explicit previews with selectable sample rows. No data is saved and no packages are installed. |
+| [To-Do](to-do.png) | Preview with selectable sample rows. |
+| [Updates](update-review.png) | ARM64 VM capture of the native window with a signed test package, before confirmation. The [original design preview](updates.png) used sample rows. |
 
 ## Sources and redistribution
 

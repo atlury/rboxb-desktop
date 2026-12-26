@@ -16,7 +16,7 @@
 
 enum { LINE=96, DEVICES=16 };
 struct device {
-    int shift,alt,ctrl,skip,dx,dy,wheel;
+    int shift,alt,ctrl,skip,dx,dy,wheel,primary;
     unsigned generation;
     uint8_t held[KEY_MAX/8+1];
 };
@@ -25,8 +25,9 @@ static struct seat seat;
 #include <stdatomic.h>
 static atomic_uint grab;
 void rbd_grab(unsigned generation) { atomic_store(&grab,generation); }
-static atomic_int swap_yz;
-void rbd_keymap(int swap) { atomic_store(&swap_yz,swap); }
+enum { SWAP_YZ=1, NO_REPEAT=2, RIGHT_HAND_BUTTON=4, INVERT_WHEEL=8, FAST_POINTER=16 };
+static atomic_int layout;
+void rbd_keymap(int settings) { atomic_store(&layout,settings); }
 
 static int emit(const char *cmd) {
     size_t n=strlen(cmd);
@@ -43,7 +44,16 @@ static int key(struct device *d,int code,int value) {
         *mod=value?*mod|bit:*mod&~bit;
         return 0;
     }
-    if (code==BTN_LEFT) return emit(value?"down":"up");
+    int settings=atomic_load(&layout);
+    if (code==BTN_LEFT || code==BTN_RIGHT) {
+        if (value==1 && !d->primary && code==((settings&RIGHT_HAND_BUTTON)?BTN_RIGHT:BTN_LEFT)) {
+            d->primary=code;
+            return emit("down");
+        }
+        if (!value && d->primary==code) { d->primary=0; return emit("up"); }
+        return 0;
+    }
+    if (value==2 && (settings&NO_REPEAT)) return 0;
     if (!value) return 0;
     if (d->alt) {
         if (value!=1) return 0;
@@ -65,7 +75,7 @@ static int key(struct device *d,int code,int value) {
     if (d->ctrl) {
         if (value!=1) return 0;
         if (code==KEY_S) return emit("save");
-        return code==(atomic_load(&swap_yz)?KEY_Y:KEY_Z)?emit("undo"):0;
+        return code==((settings&SWAP_YZ)?KEY_Y:KEY_Z)?emit("undo"):0;
     }
     switch (code) {
     case KEY_F3: return value==1?emit("tray"):0;
@@ -88,7 +98,7 @@ static int key(struct device *d,int code,int value) {
     static const char shift[]="  !@#$%^&*()_+  QWERTYUIOP{}  ASDFGHJKL:\"~ |ZXCVBNM<>?";
     if ((unsigned)code>=sizeof base-1 || base[code]==' ') return 0;
     char cmd[]="key ?";
-    if (atomic_load(&swap_yz)) {
+    if (settings&SWAP_YZ) {
         if (code==KEY_Y) code=KEY_Z;
         else if (code==KEY_Z) code=KEY_Y;
     }
@@ -99,8 +109,9 @@ static int key(struct device *d,int code,int value) {
 static int clamp(int n,int end) { return n<0?0:n>=end?end-1:n; }
 static int motion(struct device *d) {
     if (!d->dx && !d->dy) return 0;
-    seat.x=clamp(seat.x+d->dx,seat.w);
-    seat.y=clamp(seat.y+d->dy,seat.h);
+    int scale=(atomic_load(&layout)&FAST_POINTER)?2:1;
+    seat.x=clamp(seat.x+scale*d->dx,seat.w);
+    seat.y=clamp(seat.y+scale*d->dy,seat.h);
     d->dx=d->dy=0;
     char line[40];
     snprintf(line,sizeof line,"pointer %d %d",seat.x,seat.y);
@@ -116,7 +127,7 @@ static int translate(struct device *d,struct input_event e) {
     unsigned g=atomic_load(&grab);
     if (g!=d->generation) {
         d->generation=g;
-        d->dx=d->dy=d->wheel=d->ctrl=d->alt=d->shift=0;
+        d->primary=d->dx=d->dy=d->wheel=d->ctrl=d->alt=d->shift=0;
     }
     if (e.type==EV_SYN && e.code==SYN_DROPPED) {
         *d=(struct device){.skip=1};
@@ -140,7 +151,7 @@ static int translate(struct device *d,struct input_event e) {
             return (x && game_event(g,EV_REL,REL_X,x)) || (y && game_event(g,EV_REL,REL_Y,y)) ||
                    (w && game_event(g,EV_REL,REL_WHEEL,w)) ? -1:0;
         }
-        int wheel=d->wheel;
+        int wheel=(atomic_load(&layout)&INVERT_WHEEL)?-d->wheel:d->wheel;
         d->skip=d->wheel=0;
         if (motion(d)) return -1;
         return wheel?emit(wheel>0?"key up":"key down"):0;
@@ -148,7 +159,7 @@ static int translate(struct device *d,struct input_event e) {
     if (d->skip) return 0;
     if (e.type==EV_KEY) {
         if (g) return 0;
-        if (e.code==BTN_LEFT && motion(d)) return -1;
+        if ((e.code==BTN_LEFT || e.code==BTN_RIGHT) && motion(d)) return -1;
         return key(d,e.code,e.value);
     }
     if (e.type==EV_REL && e.value>=-32768 && e.value<=32767) {

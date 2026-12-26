@@ -1,3 +1,48 @@
+Private update and device controls | Linux ARM64 and x86-64, 2026-12-26
+  Applet source         b0102cf5380d3c34c660dd6a9b07f1bbd6b0c734
+  ARM64 rbd-session     616824 bytes, up 45104 from 571720
+  SHA-256               5a9b0db08e94b67b2e76b404bbb2d1bd8eb4c188f516843a762d90098f5a6b44
+  ARM64 rbd-services    448616 bytes, optional separate worker
+  SHA-256               6916840034c0f0f9f2a961f28115651679dd87236cbce7eac8813741c92b89e6
+  ARM64 zpk             1935464 bytes, separate rboxb applet
+  SHA-256               457aa338d6eed8c561493760e256669a4dd238261668eef6646802e0282efcec
+
+  Blood                 20 native session tests and one service test passed.
+                        ARM64 ABI and linked ELF checks passed.
+  Zero 2 W headless     The 608632-byte session before the final column layout
+                        passed session_test, control_test and view_test. All
+                        27 clients replayed. 235 local and 231 virtual control
+                        nodes. The Updates comparison was pixel-identical.
+                        input_test and document_test passed on the board.
+                        services_test exercised review, cancel, local edit
+                        refusal, signed private upgrade, audit, rollback,
+                        disabled virtual actions and keymap persistence.
+                        Direct worker tests also checked repeated approval,
+                        current state and a changed file in the audit report.
+  Final layout          USB management became unavailable before transfer.
+                        With the final ARM64 binaries above, QEMU virt on
+                        Apple silicon booted the local 7.2.6-zero2w kernel
+                        and a disposable initramfs with no network or disk.
+                        The non-root client exercised Check, Update, Cancel,
+                        Confirm, Audit, Review rollback, Rollback and Confirm.
+                        Verified file contents 1 -> 1 -> 2 -> 1 and exit 0.
+                        The actual 520 x 339 review frame is in the gallery.
+                        The host renderer also wrapped a 4096-byte report and
+                        long fields at 366 pixels. No physical display claim.
+  Linux x86-64          A private Docker guest with real e2fsprogs created a
+                        32 MiB ext4 image, refused replacement, repaired to a
+                        new file and preserved the original bytes. e2fsck -fn
+                        passed all five checks. Use a filesystem supporting
+                        O_TMPFILE. This Docker overlay returned EOPNOTSUPP.
+                        A separate offline guest used fixture providers to
+                        check the fixed arguments for nmcli, bluetoothctl,
+                        USBGuard, UDisks, CUPS and SANE, a changed USB list,
+                        printing a private descriptor and exclusive scan output.
+  Limits                No hardware changes, real pairing, physical printing,
+                        scanning, removable disk writes or running OS update.
+                        Pi and VM release approvals were disposable test data.
+                        No independent consent channel or hostile-user proof.
+
 Pi Zero 2 W and Apple silicon | Shared applet sources, 2026-12-26
   Applet source         652a4dc46ebba1120fb8426a357c12bdef249dea
   ARM64 rbd-session     571720 bytes, up 32720 from the previous 539000

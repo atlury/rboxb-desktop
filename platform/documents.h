@@ -82,5 +82,5 @@ static inline int saved_setting(int id) {
     if (d<0) return 0;
     int n=private_read(d,setting_file(id),&value,1);
     close(d);
-    return n==1 && value==1;
+    return n==1 && value<=(id==APP_KEYMAP?31:1)?value:0;
 }

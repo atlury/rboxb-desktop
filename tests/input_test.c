@@ -46,6 +46,20 @@ int main(void) {
         assert(recv(f[1],buf,sizeof buf,MSG_DONTWAIT)==(ssize_t)strlen(want[i]));
         assert(!strcmp(buf,want[i]));
     }
+    rbd_keymap(NO_REPEAT|FAST_POINTER|INVERT_WHEEL|RIGHT_HAND_BUTTON);
+    EVENT(EV_KEY,KEY_X,2);
+    EVENT(EV_KEY,BTN_LEFT,1);
+    EVENT(EV_REL,REL_X,-12);
+    EVENT(EV_KEY,BTN_RIGHT,1);
+    EVENT(EV_REL,REL_WHEEL,1);
+    EVENT(EV_SYN,SYN_REPORT,0);
+    rbd_keymap(0);
+    EVENT(EV_KEY,BTN_RIGHT,0);
+    const char *changed[]={"pointer 775 350","down","key down","up"};
+    for (int i=0;i<4;i++) {
+        char buf[LINE]={0};
+        assert(recv(f[1],buf,sizeof buf,MSG_DONTWAIT)==(ssize_t)strlen(changed[i]) && !strcmp(changed[i],buf));
+    }
     rbd_grab(17);
     EVENT(EV_KEY,KEY_W,1);
     EVENT(EV_REL,REL_X,2500);

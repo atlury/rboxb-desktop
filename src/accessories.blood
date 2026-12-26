@@ -49,6 +49,7 @@ fn unpack_size(data: [u8]) -> i32 {
 fn accessory_start(mut app: PanelState) needs { PanelIO } {
     app.status=0
     app.scroll=0
+    if app.id==PANEL_MEDIA { let _=PanelIO.fetch(b"audio",mut app.data) }
     if app.id==PANEL_EXPANDER {
         utility_refresh(mut app,b"refresh")
         if app.status==0 && unpack_size(app.data[..app.count])<0 { app.status=-1 }
@@ -79,6 +80,9 @@ fn accessory_action(mut app: PanelState,line: [u8]) -> bool needs { PanelIO } {
         if std.bytes.eq(line,b"play") {
             if app.status==1 { return false }
             app.status=if PanelIO.fetch(line,mut app.data)==0 { 1 } else { -1 }
+        } else if std.bytes.eq(line,b"louder") || std.bytes.eq(line,b"softer") || std.bytes.eq(line,b"output") {
+            if app.status==1 && std.bytes.eq(line,b"output") { return false }
+            if PanelIO.fetch(line,mut app.data)!=2 { return false }
         } else if !std.bytes.eq(line,b"tick") { return false }
     } else if app.id==PANEL_SCREENSHOT {
         if std.bytes.eq(line,b"saved") { app.status=1 }
@@ -125,7 +129,15 @@ fn paint_accessory(mut fb: Framebuffer,mut app: PanelState,t: UiTheme,c: Rect,mu
     panel_menu(mut fb,mut x,b"Close",b"close",t,c)
     if app.id==PANEL_EXPANDER { panel_menu(mut fb,mut x,action,b"expand",t,c) }
     if app.id==PANEL_VIEWER { panel_menu(mut fb,mut x,action,b"zoom",t,c) }
-    if app.id==PANEL_MEDIA && !fb.recording { panel_menu(mut fb,mut x,action,b"play",t,c) }
+    if app.id==PANEL_MEDIA && !fb.recording {
+        panel_menu(mut fb,mut x,action,b"play",t,c)
+        let sink:[u8]=if app.data[1]==0 { b"HDMI"[..] } else if app.data[1]==1 { b"Headphones"[..] } else { b"Default"[..] }
+        panel_menu(mut fb,mut x,sink,if app.status==1 { b"x"[..0] } else { b"output"[..] },t,c)
+        panel_menu(mut fb,mut x,b"Quieter",b"softer",t,c)
+        panel_menu(mut fb,mut x,b"Louder",b"louder",t,c)
+        let volume=app.data[0].to_u64()*10
+        monitor_right(mut fb,c.x2-14,7,"$volume%",false,t,c)
+    }
     if app.id==PANEL_AGENTS { panel_menu(mut fb,mut x,action,b"next",t,c) }
     if app.id==PANEL_EXPANDER || app.id==PANEL_SCREENSHOT {
         let msg: [u8]=if app.status==-2 { b"File published. Directory sync failed."[..] }

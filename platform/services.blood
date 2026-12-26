@@ -1,0 +1,289 @@
+namespace actions
+
+// The launcher selects one role, working directory and private packet socket.
+// No executable, shell expression, environment variable or path comes from a window.
+extern service Port {
+    fn receive(fd:i32,mut bytes:[u8],flags:i32) -> i64 = "recv"
+    fn send(fd:i32,bytes:[u8],flags:i32) -> i64 = "send"
+    fn user() -> u32 = "geteuid"
+    fn cloexec(fd:i32,op:i32,flags:i32) -> i32 = "fcntl"
+}
+const CAP:u64=4096
+const TMPFILE_BIT:i32=4194304
+const AT_SYMLINK_FOLLOW:i32=1024
+const MSG_TRUNC:i32=32
+const MSG_NOSIGNAL:i32=16384
+const F_SETFD:i32=2
+fn digit(b:u8) -> bool { b>=48 && b<=57 }
+fn hex(b:u8) -> bool { digit(b) || b>=65 && b<=70 || b>=97 && b<=102 }
+fn decimal(s:[u8],max:u64) -> bool {
+    if s.len==0 || s.len>9 || (s[0]==48 && s.len>1) { return false }
+    let n=0u64
+    for c in s { if !digit(c) { return false };n=n*10+(c-48).to_u64() }
+    n<=max
+}
+fn address(a:str,prefix:bool) -> bool {
+    let pair=std.text.split(a,"/")
+    if prefix {
+        if pair.len()!=2 || !decimal(pair[1],32) { return false }
+    } else if pair.len()!=1 { return false }
+    let parts=std.text.split(pair[0],".")
+    if parts.len()!=4 { return false }
+    for p in parts { if !decimal(p,255) { return false } }
+    true
+}
+fn identity(w:[u8],radio:bool) -> bool {
+    if w.len!=(if radio { 17u64 } else { 36u64 }) { return false }
+    for i:u64 in 0..w.len {
+        if radio && i%3==2 { if w[i]!=58 { return false } }
+        else if !radio && (i==8 || i==13 || i==18 || i==23) { if w[i]!=45 { return false } }
+        else if !hex(w[i]) { return false }
+    }
+    true
+}
+fn invoke(tool:str,args:str) -> std.sys.Command {
+    let cmd=std.sys.command("/usr/bin/$tool")
+    for word in std.text.split(args," ") { if word!="" { std.sys.arg(mut cmd,word) } }
+    std.sys.timeout(mut cmd,45000000000)
+    cmd
+}
+fn provider(role:str,op:str,arg:str) -> Option<std.sys.Command> {
+    if role=="drives" {
+        if arg=="" && op=="volumes" { return .Some(invoke("lsblk","-o NAME,SIZE,TYPE,FSTYPE,UUID,MOUNTPOINT")) }
+        if (op=="mount" || op=="unmount") && identity(arg,false) {
+            return .Some(invoke("udisksctl","$op --block-device /dev/disk/by-uuid/$arg --no-user-interaction"))
+        }
+        return .None
+    }
+    if role!="devices" { return .None }
+    if arg=="" {
+        if op=="profiles" { return .Some(invoke("nmcli","-f NAME,UUID,TYPE,DEVICE connection show")) }
+        if op=="wifi" { return .Some(invoke("nmcli","-f SSID,SIGNAL,SECURITY device wifi list --rescan yes")) }
+        if op=="current" { return .Some(invoke("nmcli","-f GENERAL.DEVICE,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS device show")) }
+        if op=="radios" { return .Some(invoke("bluetoothctl","devices")) }
+        if op=="discover" { return .Some(invoke("bluetoothctl","--timeout 8 scan on")) }
+        if op=="usb" { return .Some(invoke("usbguard","list-devices")) }
+        if op=="printers" { return .Some(invoke("lpstat","-p -d")) }
+        if op=="queue" { return .Some(invoke("lpstat","-o")) }
+        if op=="scanners" { return .Some(invoke("scanimage","-L")) }
+        return .None
+    }
+    if op=="static" {
+        let v=std.text.split(arg," ")
+        if v.len()!=4 || !identity(v[0],false) || !address(v[1],true) || !address(v[2],false) || !address(v[3],false) { return .None }
+        let id=v[0];let ip=v[1];let gateway=v[2];let dns=v[3]
+        return .Some(invoke("nmcli","connection modify uuid $id ipv4.method manual ipv4.addresses $ip ipv4.gateway $gateway ipv4.dns $dns ipv4.ignore-auto-dns yes"))
+    }
+    if identity(arg,false) {
+        if op=="activate" { return .Some(invoke("nmcli","--wait 30 connection up uuid $arg")) }
+        if op=="dhcp" {
+            let cmd=invoke("nmcli","connection modify uuid $arg ipv4.method auto ipv4.ignore-auto-dns no")
+            for field in ["ipv4.addresses","ipv4.gateway","ipv4.dns"] {
+                std.sys.arg(mut cmd,field);std.sys.arg(mut cmd,"")
+            }
+            return .Some(cmd)
+        }
+    }
+    if identity(arg,true) && (op=="pair" || op=="connect" || op=="disconnect") {
+        return .Some(invoke("bluetoothctl","--timeout 30 $op $arg"))
+    }
+    if (op=="allow" || op=="block") && decimal(arg,2147483647) && arg!="0" {
+        return .Some(invoke("usbguard","$op-device $arg"))
+    }
+    .None
+}
+fn printer(name:[u8]) -> bool {
+    if name.len==0 || name.len>63 { return false }
+    for i:u64 in 0..name.len {
+        let b=name[i]
+        if !digit(b) && !(b>=65 && b<=90 || b>=97 && b<=122 || (i>0 && (b==45 || b==95 || b==46))) { return false }
+    }
+    true
+}
+// stdout is a bounded report. Never interpret a diagnostic as a plan.
+fn execute(cmd:std.sys.Command,op:str) -> str needs { std.sys.Process } {
+    let result=try { std.sys.run_bytes(cmd,CAP)? } catch { _=>return "Error  Provider unavailable. Check status before retrying." }
+    if result.truncated || result.timed_out { return "Error  Response limit or deadline. Recheck state." }
+    let changes=op=="audit" && (result.status is std.sys.Exit.Code { code:1 }) && result.stdout.len()!=0
+    if !changes && !(result.status is std.sys.Exit.Code { code:0 }) {
+        if std.text.from_utf8_lossy(result.stderr.view_of()).contains("transaction live") {
+            return "Error  Change is live. Directory sync failed. Inspect before retrying."
+        }
+        if op=="apply" { return "Error  Approval failed. Check installed files and review again." }
+        return "Error  Request failed. Check permissions, target and provider state."
+    }
+    if result.stdout.len()==0 { return "OK" }
+    let raw=result.stdout
+    for i:u64 in 0..raw.len() {
+        if raw[i]!=10 && (raw[i]<32 || raw[i]>126) { raw[i]=63 }
+    }
+    let text=std.text.from_utf8_lossy(raw.view_of())
+    if changes {
+        if text.len>CAP-20 { return "Error  Audit report exceeds the display limit." }
+        return "Audit differences\n$text"
+    }
+    text
+}
+
+fn packages(op:str,arg:str,mut pending:str) -> str needs { std.sys.Process } {
+    let action=if op=="review" { "upgrade" } else { "rollback" }
+    let apply=op=="apply" && pending!="" && arg==pending
+    pending="".clone()
+    if !apply && (arg!="" || op!="review" && op!="restore" && op!="audit") { return "Error  Review required" }
+    if apply {
+        let parts=std.text.split(arg," ")
+        if parts.len()!=2 { return "Error  Invalid approval" }
+        action=parts[0].clone()
+    }
+    let cmd=std.sys.command("/proc/self/fd/4")
+    std.sys.timeout(mut cmd,90000000000)
+    if action=="upgrade" {
+        for s in ["--trust","authority","--key","release.pub","-X","repo/APKINDEX.tar.gz"] { std.sys.arg(mut cmd,s) }
+    }
+    std.sys.arg(mut cmd,"--root");std.sys.arg(mut cmd,"tree")
+    if op=="audit" {
+        std.sys.arg(mut cmd,"audit");std.sys.arg(mut cmd,"--check-permissions")
+        return execute(cmd,op)
+    }
+    if apply {
+        std.sys.arg(mut cmd,"--approve");std.sys.arg(mut cmd,std.text.split(arg," ")[1])
+    } else { std.sys.arg(mut cmd,"--review") }
+    std.sys.arg(mut cmd,action)
+    let report=execute(cmd,op)
+    let b:[u8]=report
+    if !apply && b.len>=72 && std.bytes.eq(b[..7],b"Review ") && b[71]==10 {
+        for c in b[7..71] { if !hex(c) { return "Error  Invalid transaction" } }
+        let key=std.text.from_utf8_lossy(b[7..71])
+        pending="$action $key"
+    }
+    report
+}
+fn invalid() -> std.os.Errno { std.os.Errno { code:std.os.EINVAL } }
+fn validate(fd:std.os.Fd,links:u64) needs { Port,std.os.Libc } fails { std.os.Errno } {
+    let st=fd.fstat()?
+    if std.sys.stat_meta(st).kind!=.File || std.sys.stat_nlink(st)!=links || std.sys.stat_uid(st)!=Port.user() ||
+        std.sys.stat_mode(st).to_u64()&4095!=384 || std.sys.stat_size(st).to_u64()>67108864 { fail invalid() }
+}
+fn pass(fd:std.os.Fd) -> str needs { Port } fails { std.os.Errno } {
+    let id=fd.borrow().raw_fd()
+    if id<4 || Port.cloexec(id,F_SETFD,0)!=0 { fail invalid() }
+    "/proc/self/fd/$id"
+}
+fn file_operation(dir:std.os.DirFd,op:str,arg:str,mut live:bool) -> str
+    needs { std.sys.Process,std.os.Libc,Port } fails { std.os.Errno } {
+    let flags=std.os.o_nofollow()|std.os.O_NONBLOCK
+    if op=="print" {
+        let file=dir.open_at_bytes(b"Print.pdf",flags,0)?
+        defer std.os.close(move file)?
+        validate(file,1)?
+        let ref=pass(file)?
+        return execute(invoke("lp","-d $arg -- $ref"),op)
+    }
+    // Only new files are published. A correction always works on a copy.
+    // An unnamed inode cannot be left behind or replaced by a competing writer.
+    let output:[u8]=if op=="scan" { b"Scan.png"[..] } else if op=="format" { b"Volume.img"[..] } else { b"Repaired.img"[..] }
+    let fd=dir.open_at_bytes(b".",TMPFILE_BIT|std.os.o_directory()|std.os.O_RDWR,384)?
+    defer std.os.close(move fd)?
+    if op=="scan" {
+        let cmd=invoke("scanimage","--format=png")
+        let p=try { std.sys.run_bytes(cmd,16777216)? } catch { _=>fail invalid() }
+        let png=p.stdout.view_of()
+        if p.truncated || p.timed_out || !(p.status is std.sys.Exit.Code { code:0 }) || png.len<32 ||
+            !std.bytes.eq(png[..8],b"\x89PNG\r\n\x1a\n") || !std.bytes.eq(png[png.len-8..],b"IEND\xaeB\x60\x82") { fail invalid() }
+        std.os.write_all(fd,png)?
+    } else {
+        let format=op=="format"
+        if !format {
+            let from=dir.open_at_bytes(b"Volume.img",flags,0)?
+            defer std.os.close(move from)?
+            validate(from,1)?
+            let buf=[0u8;16384]
+            let before=from.fstat()?
+            let left=std.sys.stat_size(before).to_u64()
+            if left==0 { fail invalid() }
+            while left>0 {
+                let n=from.read(mut buf)?
+                if n==0 || n>left { fail invalid() }
+                std.os.write_all(fd,buf[..n])?
+                left-=n
+            }
+            let after=from.fstat()?
+            let a=std.sys.stat_ctime(before);let b=std.sys.stat_ctime(after)
+            if a.sec!=b.sec || a.nsec!=b.nsec || std.sys.stat_size(before)!=std.sys.stat_size(after) { fail invalid() }
+        }
+        let ref=pass(fd)?
+        let cmd=if format { std.sys.command("/usr/sbin/mkfs.ext4") } else { std.sys.command("/usr/sbin/e2fsck") }
+        std.sys.arg(mut cmd,if format { "-q" } else { "-p" })
+        std.sys.arg(mut cmd,ref)
+        if format { std.sys.arg(mut cmd,"32M") }
+        std.sys.timeout(mut cmd,45000000000)
+        let p=try { std.sys.run_bytes(cmd,CAP)? } catch { _=>fail invalid() }
+        if p.truncated || p.timed_out || !(p.status is std.sys.Exit.Code { code:0 }) &&
+            (format || !(p.status is std.sys.Exit.Code { code:1 })) { fail invalid() }
+    }
+    validate(fd,0)?
+    let _=std.os.Libc.fsync(fd.borrow().raw_fd())?
+    let number=fd.borrow().raw_fd()
+    std.os.DirFd.link_at_bytes(dir,"/proc/self/fd/$number",dir,output,AT_SYMLINK_FOLLOW)?
+    live=true
+    dir.sync()?
+    let name=std.text.from_utf8_lossy(output)
+    "Saved $name"
+}
+
+fn dispatch(role:str,request:str,mut pending:str) -> str needs { std.sys.Process,Port,std.os.Libc } {
+    let raw:[u8]=request
+    for c in raw { if c<32 || c>126 { return "Error  Invalid input" } }
+    let i=raw.find_byte(0,raw.len,32)
+    let op=std.text.from_utf8_lossy(raw[..i])
+    let arg=if i==raw.len { "".clone() } else { std.text.from_utf8_lossy(raw[i+1..]) }
+    if role=="updates" { return packages(op,arg,mut pending) }
+    let disk=role=="drives" && arg=="" && (op=="format" || op=="repair")
+    if disk || role=="devices" && (op=="print" && printer(arg) || op=="scan" && arg=="") {
+        let live=false
+        return try {
+            let dir=std.os.DirFd.open_dir_nofollow_bytes(b".")?
+            defer std.os.DirFd.close(move dir)?
+            file_operation(dir,op,arg,mut live)?
+        } catch { _=>if live { "Error  Published. Check directory durability." } else { "Error  Check private files, provider and free space." } }
+    }
+    let .Some(cmd)=provider(role,op,arg) else { return "Error  Check the selected operation and target." }
+    if op=="allow" || op=="block" {
+        // A USBGuard ID is meaningful only for the inventory that was shown.
+        let shown=pending.clone()
+        pending="".clone()
+        if shown=="" || !("\n$shown").contains("\n$arg: ") ||
+            execute(invoke("usbguard","list-devices"),"usb")!=shown {
+            return "Error  Refresh the USB list and review the device number."
+        }
+    }
+    let report=execute(cmd,op)
+    if role=="devices" { pending=if op=="usb" { report.clone() } else { "".clone() } }
+    report
+}
+pub fn main() -> u8 needs { std.sys.Env,std.os.Libc } {
+    let args=std.os.args_bytes()
+    if args.len()!=1 { return 2 }
+    let role=std.text.from_utf8_lossy(args[0].view_of())
+    if role=="--help" { return 0 }
+    if role!="devices" && role!="drives" && role!="updates" { return 2 }
+    provide { Port,std.sys.SystemProcess } {
+        if Port.user()==0 || Port.cloexec(3,F_SETFD,1)!=0 { return 1 }
+        let pending="".clone()
+        let raw=[0u8;160]
+        loop {
+            let size=Port.receive(3,mut raw,MSG_TRUNC)
+            if size<=0 || size>160 { return 0 }
+            let req=std.text.from_utf8_lossy(raw[..size.to_u64()])
+            let reply=dispatch(role,req,mut pending)
+            if reply.len==0 || reply.len>CAP || Port.send(3,reply,MSG_NOSIGNAL)!=reply.len.to_i64() { return 1 }
+        }
+    }
+}
+test "exact role and target" {
+    assert provider("drives","pair","01:23:45:67:89:ab") is .None
+    assert provider("devices","pair","01:23:45:67:89:ab") is .Some(_)
+    assert printer("Office-01") && !printer("-d") && !printer("") && !printer("new name")
+    assert provider("devices","activate","wifi") is .None
+    assert address("192.168.1.10/24",true) && !address("192.168.1.300/24",true)
+}
