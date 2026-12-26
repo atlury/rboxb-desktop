@@ -1,0 +1,193 @@
+namespace rb
+
+// Apple silicon only. The system ABI passes NSRect and NSSize in d0..d3.
+// All selector names are fixed, NUL-terminated literals. No network or keys.
+extern service Device {
+    fn cls(@ptr name:[u8])->u64 = "objc_getClass"
+    fn sel(@ptr name:[u8])->u64 = "sel_registerName"
+    fn get(o:u64,s:u64)->u64 = "objc_msgSend"
+    fn one(o:u64,s:u64,a:u64)->u64 = "objc_msgSend"
+    fn two(o:u64,s:u64,a:u64,b:u64)->u64 = "objc_msgSend"
+    fn three(o:u64,s:u64,a:u64,b:u64,c:u64)->u64 = "objc_msgSend"
+    fn four(o:u64,s:u64,a:u64,b:u64,c:u64,d:u64)->u64 = "objc_msgSend"
+    fn string(o:u64,s:u64,@ptr text:[u8])->u64 = "objc_msgSend"
+    fn rect(o:u64,s:u64,x:f64,y:f64,w:f64,h:f64,style:u64,backing:u64,later:u64)->u64 = "objc_msgSend"
+    fn image(o:u64,s:u64,cg:u64,w:f64,h:f64)->u64 = "objc_msgSend"
+    fn format(o:u64,s:u64,hz:f64,channels:u32)->u64 = "objc_msgSend"
+    fn date(o:u64,s:u64,seconds:f64)->u64 = "objc_msgSend"
+    fn latency(o:u64,s:u64)->f64 = "objc_msgSend"
+    fn read(o:u64,s:u64,mut dst:[u8])->() = "objc_msgSend"
+    fn copy(to:u64,src:[u8])->u64 = "memcpy"
+    fn data(allocator:u64,src:[u8])->u64 = "CFDataCreate"
+    fn provider(data:u64)->u64 = "CGDataProviderCreateWithCFData"
+    fn rgb()->u64 = "CGColorSpaceCreateDeviceRGB"
+    fn bitmap(w:u64,h:u64,bits:u64,depth:u64,row:u64,rgb:u64,flags:u32,source:u64,decode:u64,smooth:bool,intent:u32)->u64 = "CGImageCreate"
+    fn release(ref:u64)->() = "CFRelease"
+    fn time(clock:i32)->u64 = "clock_gettime_nsec_np"
+}
+fn get(obj:u64,name:[u8])->u64 needs { Device } { Device.get(obj,Device.sel(name)) }
+fn set(obj:u64,name:[u8],v:u64) needs { Device } { let _=Device.one(obj,Device.sel(name),v) }
+fn send(obj:u64,name:[u8]) needs { Device } { let _=get(obj,name) }
+fn text(s:[u8])->u64 needs { Device } { Device.string(Device.cls(b"NSString\0"),Device.sel(b"stringWithUTF8String:\0"),s) }
+fn alloc(name:[u8])->u64 needs { Device } { get(Device.cls(name),b"alloc\0") }
+fn checked(obj:u64)->u64 fails { std.os.Errno } { if obj==0 { fail bad() };obj }
+fn now()->u64 needs { Device } { Device.time(std.os.CLOCK_MONOTONIC) }
+
+fn picture(mut out:Sink,slot:u64,b:[u8])->u64 needs { Device } fails { std.os.Errno } {
+    if !valid_rgba(b,b.len) { fail bad() }
+    let w=std.bytes.load_u16_le(b,4).to_u64()
+    let h=std.bytes.load_u16_le(b,6).to_u64()
+    // Core Graphics owns an immutable copy before the parser reuses its buffer.
+    let data=checked(Device.data(0,b[8..]))?
+    defer Device.release(data)
+    let src=checked(Device.provider(data))?
+    defer Device.release(src)
+    let cg=checked(Device.bitmap(w,h,8,32,4*w,out.rgb,5,src,0,true,0))?
+    defer Device.release(cg)
+    checked(Device.image(alloc(b"NSImage\0"),Device.sel(b"initWithCGImage:size:\0"),cg,w.to_f64(),h.to_f64()))?
+}
+
+struct Sink {
+    engine:u64=0,node:u64=0,format:u64=0,latency:u64=0,
+    view:u64=0,rgb:u64=0
+}
+fn finish(p:Player) needs { Device } {
+    if p.out.node!=0 { send(p.out.node,b"stop\0") }
+    if p.out.engine!=0 { send(p.out.engine,b"stop\0") }
+    for obj in [p.out.node,p.out.engine,p.out.format] { send(obj,b"release\0") }
+    for obj in p.images { send(obj,b"release\0") }
+}
+fn open_audio(mut p:Sink) needs { Device } fails { std.os.Errno } {
+    p.engine=checked(get(Device.cls(b"AVAudioEngine\0"),b"new\0"))?
+    p.node=checked(get(Device.cls(b"AVAudioPlayerNode\0"),b"new\0"))?
+    p.format=checked(Device.format(alloc(b"AVAudioFormat\0"),Device.sel(b"initStandardFormatWithSampleRate:channels:\0"),48000.0,2))?
+    set(p.engine,b"attachNode:\0",p.node)
+    let mixer=checked(get(p.engine,b"mainMixerNode\0"))?
+    let _=Device.three(p.engine,Device.sel(b"connect:to:format:\0"),p.node,mixer,p.format)
+    send(p.engine,b"prepare\0")
+    if Device.one(p.engine,Device.sel(b"startAndReturnError:\0"),0)&1==0 { fail bad() }
+    let delay=Device.latency(p.node,Device.sel(b"outputPresentationLatency\0"))
+    if !(delay>=0.0 && delay<=2.0) { fail bad() }
+    p.latency=(delay*48000.0).to_u64()
+}
+fn schedule(mut p:Sink,pcm:[u8]) needs { Device } fails { std.os.Errno } {
+    if get(p.engine,b"isRunning\0")&1==0 && Device.one(p.engine,Device.sel(b"startAndReturnError:\0"),0)&1==0 { fail bad() }
+    let frames=pcm.len/4
+    let buf=checked(Device.two(alloc(b"AVAudioPCMBuffer\0"),Device.sel(b"initWithPCMFormat:frameCapacity:\0"),p.format,frames))?
+    defer send(buf,b"release\0")
+    set(buf,b"setFrameLength:\0",frames)
+    // Only the OS-provided two Float32 planes are destinations. No address,
+    // channel count, stride or sample format comes from the transport.
+    let ptr=checked(get(buf,b"floatChannelData\0"))?
+    let table=checked(Device.two(Device.cls(b"NSData\0"),Device.sel(b"dataWithBytes:length:\0"),ptr,16))?
+    let planes:[u8;16]=[0u8;16]
+    Device.read(table,Device.sel(b"getBytes:length:\0"),mut planes)
+    let row=std.bytes.Bytes.new()
+    row.reserve(pcm.len)
+    for c:u64 in 0..2 {
+        row.clear()
+        for i:u64 in 0..frames {
+            let raw=std.bytes.load_u16_le(pcm,4*i+2*c).to_i32()
+            let value=if raw>=32768 { raw-65536 } else { raw }
+            let float:f32=value.to_f32()/32768.0
+            row.push_u32_le(float.to_bits())
+        }
+        let _=Device.copy(checked(std.bytes.load_u64_le(planes,c*8))?,row.view_of())
+    }
+    let _=Device.two(p.node,Device.sel(b"scheduleBuffer:completionHandler:\0"),buf,0)
+}
+
+// NSImageView retains the immutable image synchronously. No outstanding swapchain.
+fn ready(mut out:Sink)->bool needs { Device } fails { std.os.Errno } {
+    if get(out.view,b"window\0")==0 { fail bad() }
+    true
+}
+fn play(out:Sink) needs { Device } fails { std.os.Errno } { send(out.node,b"play\0") }
+fn stop(out:Sink) needs { Device } { send(out.node,b"stop\0");send(out.engine,b"pause\0") }
+fn elapsed(out:Sink,sent:u64)->u64 needs { Device } fails { std.os.Errno } {
+    let stamp=get(out.node,b"lastRenderTime\0")
+    if stamp==0 { return 0 }
+    let time=Device.one(out.node,Device.sel(b"playerTimeForNodeTime:\0"),stamp)
+    let n=get(time,b"sampleTime\0")
+    if n<out.latency || n>=8589934592 { return 0 }
+    n-out.latency
+}
+fn draw(mut out:Sink,img:u64,skip:bool) needs { Device } fails { std.os.Errno } {
+    if !skip {
+        set(out.view,b"setImage:\0",img)
+        send(out.view,b"displayIfNeeded\0")
+    }
+    send(img,b"release\0")
+}
+fn events(app:u64,mode:u64) needs { Device } {
+    let past=get(Device.cls(b"NSDate\0"),b"distantPast\0")
+    for _:u64 in 0..32 {
+        let e=Device.four(app,Device.sel(b"nextEventMatchingMask:untilDate:inMode:dequeue:\0"),18446744073709551615,past,mode,1)
+        if e==0 { break }
+        set(app,b"sendEvent:\0",e)
+    }
+    send(app,b"updateWindows\0")
+}
+fn present(av:bool,hold:bool,report:bool) needs { Device,std.os.Libc } fails { std.os.Errno } {
+    let pool=checked(get(Device.cls(b"NSAutoreleasePool\0"),b"new\0"))?
+    defer send(pool,b"drain\0")
+    let app=checked(get(Device.cls(b"NSApplication\0"),b"sharedApplication\0"))?
+    set(app,b"setActivationPolicy:\0",1)
+    send(app,b"finishLaunching\0")
+    let window=checked(Device.rect(alloc(b"NSWindow\0"),Device.sel(b"initWithContentRect:styleMask:backing:defer:\0"),0.0,0.0,960.0,600.0,15,2,0))?
+    set(window,b"setReleasedWhenClosed:\0",0)
+    defer send(window,b"release\0")
+    set(window,b"setTitle:\0",text(b"rboxb  |  Remote view\0"))
+    let view=checked(get(Device.cls(b"NSImageView\0"),b"new\0"))?
+    defer send(view,b"release\0")
+    set(view,b"setImageScaling:\0",3)
+    set(window,b"setContentView:\0",view)
+    send(window,b"center\0")
+    let rgb=checked(Device.rgb())?
+    defer Device.release(rgb)
+    let mode=text(b"kCFRunLoopDefaultMode\0")
+    let run=get(Device.cls(b"NSRunLoop\0"),b"currentRunLoop\0")
+    let input=checked(get(Device.cls(b"NSFileHandle\0"),b"fileHandleWithStandardInput\0"))?
+    let notifications=get(Device.cls(b"NSNotificationCenter\0"),b"defaultCenter\0")
+    let arrived=checked(get(Device.cls(b"NSMutableArray\0"),b"new\0"))?
+    defer send(arrived,b"release\0")
+    let _=Device.four(notifications,Device.sel(b"addObserver:selector:name:object:\0"),arrived,Device.sel(b"addObject:\0"),text(b"NSFileHandleDataAvailableNotification\0"),input)
+    defer set(notifications,b"removeObserver:\0",arrived)
+    let p=Player { out:Sink { view,rgb } }
+    defer finish(p)
+    let r=Reader { data:std.bytes.Bytes.new() }
+    let visible=false
+    loop {
+        let cycle=get(Device.cls(b"NSAutoreleasePool\0"),b"new\0")
+        defer send(cycle,b"drain\0")
+        events(app,mode)
+        if visible && get(window,b"isVisible\0")&1==0 && get(window,b"isMiniaturized\0")&1==0 { break }
+        if r.until!=0 && now()>r.until { fail bad() }
+        refresh(mut p,r.eof)?
+        if !visible && p.shown!=0 {
+            set(window,b"orderFront:\0",0)
+            visible=true
+        }
+        if r.eof && p.next==p.heard {
+            if !visible { fail bad() }
+            if !hold { break }
+        }
+        if get(arrived,b"count\0")!=0 { send(arrived,b"removeAllObjects\0");r.waiting=false }
+        if !r.eof && can_read(p) {
+            if read_some(mut r,av)? {
+                if r.len!=0 && r.pos==r.len {
+                    queue(mut p,r.data.view_of(),av)?
+                    r.until=0;r.pos=0;r.len=0
+                }
+                continue
+            }
+            if !r.waiting { send(input,b"waitForDataInBackgroundAndNotify\0");r.waiting=true }
+        }
+        let date=Device.cls(b"NSDate\0")
+        let until=if p.next!=p.heard || r.until!=0 {
+            Device.date(date,Device.sel(b"dateWithTimeIntervalSinceNow:\0"),0.004)
+        } else { get(date,b"distantFuture\0") }
+        let _=Device.two(run,Device.sel(b"runMode:beforeDate:\0"),mode,until)
+    }
+    if report { stats(p)? }
+}

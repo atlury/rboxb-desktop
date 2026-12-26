@@ -209,6 +209,7 @@ const DBLCLICK_SLOP: i32 = 4
 
 @derive(Copy)
 struct WmWindow {
+    view_only: bool = false,
     desk: u8 = 0,
     id: u8 = 0,
     x: i32 = 0,

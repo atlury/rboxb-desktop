@@ -28,7 +28,7 @@ fn shelf_rows(mut s: Shelf,m: WmManager) {
             let w=m.wins[i]
             if s.search {
                 if w.id==PANEL_GAME && w.state==WIN_CLOSED { continue }
-                if search_rank(panel_name(w.id),s.query[..s.used])!=rank { continue }
+                if search_rank(window_title(w),s.query[..s.used])!=rank { continue }
             } else if rank!=0 || w.desk!=m.desk || w.state==WIN_CLOSED { continue }
             s.ids[s.count]=w.id
             s.count+=1
@@ -156,7 +156,7 @@ fn panel_bar(mut fb: Framebuffer,m: WmManager,t: UiTheme,s: Shelf,a: Tray) {
             else if w.rolled { b"Unroll"[..] } else { key[..0] }
         let y=first+(j-start).to_i32()*step
         if y+24>r.y2 { break }
-        ui_sidebar_row(mut fb,x+4,y,164,panel_icon(i),panel_name(i),badge,if s.search { s.cursor==j } else { focused==i },t,clip)
+        ui_sidebar_row(mut fb,x+4,y,164,panel_icon(i),window_title(w),badge,if s.search { s.cursor==j } else { focused==i },t,clip)
     }
 }
 

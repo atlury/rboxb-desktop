@@ -86,3 +86,35 @@ test "subpixel filter preserves every uniform channel and exact 2x2 means" {
         for j:u64 in 0..16 { assert row[j]==a }
     }
 }
+
+test "all authorized audio intervals and the 32-bit sample clock boundary" {
+    assert media_counterexample()==0
+    let head=std.bytes.Bytes.new()
+    head.push_bytes(b"RBM1")
+    head.push_u32_le(0)
+    head.push_u32_le(0)
+    for n:u32 in 0..4802 {
+        head.put_u32_le(8,n)
+        let size=audio_size(head.view_of(),0)
+        if n>=240 && n<=4800 {
+            assert size==AUDIO_HEADER+4*n.to_u64()
+            assert interval(size)==n.to_u64()
+        } else { assert size==0 }
+        assert audio_size(head.view_of(),1)==0
+    }
+    head.put_u32_le(8,240)
+    head.put_u32_le(4,4294967055)
+    assert audio_size(head.view_of(),4294967055)==972
+    head.put_u32_le(4,4294967056)
+    assert audio_size(head.view_of(),4294967056)==0
+    for n:u64 in 0..12 { assert audio_size(head.view_of()[..n],0)==0 }
+}
+
+test "the native picture reader requires a complete bounded RGBA frame" {
+    let h=b"RBA1\x00\x0f\x70\x08"
+    assert valid_rgba(h,MAX_PIXELS+8)
+    assert !valid_rgba(h,MAX_PIXELS+7) && !valid_rgba(h,MAX_PIXELS+9)
+    assert !valid_rgba(b"RBA1\x00\x00\x01\x00",8)
+    assert !valid_rgba(b"RBA1\x01\x0f\x01\x00",8+3841*4)
+    assert !valid_rgba(b"RBM1\x01\x00\x01\x00",12)
+}

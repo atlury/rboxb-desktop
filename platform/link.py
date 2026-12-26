@@ -15,7 +15,7 @@ def prepare(pkg,name):
     for mod in ("mlcommon","kem","signature","packet","exchange"):
         data=sp.check_output(["git","-C",CLI,"show",f"{REVISION}:linux/{mod}.blood"])
         (pkg/(mod+".blood")).write_bytes(data)
-    files=["channel","stream","seat","scanlines","edge"] if streaming else ["channel","link"]
+    files=["channel","stream","seat","scanlines","edge","media"] if streaming else ["channel","link"]
     for mod in files:
         (pkg/(mod+".blood")).write_bytes((build.ROOT/"platform"/(mod+".blood")).read_bytes())
     extra=',"setrlimit"' if streaming else ""

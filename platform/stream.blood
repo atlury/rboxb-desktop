@@ -16,6 +16,7 @@ const RAW:u8=1
 const PACKED:u8=2
 const LIST:u8=3
 const PATCH:u8=4
+const HOLD:u8=5
 const FRAME_LIMIT:u64=15000000000
 const HEADER:u64=20
 const LIST_LIMIT:u64=1048576
@@ -27,7 +28,9 @@ struct Frame {
 }
 fn blank() -> Frame { Frame { bytes:std.bytes.Bytes.new() } }
 fn matches_size(a:Frame,b:Frame) -> bool { a.w==b.w && a.h==b.h && a.drawing==b.drawing }
-fn read_frame(mut frame:Frame,first:bool) -> bool needs { Stream,std.os.Libc } fails { std.os.Errno } {
+struct Track { av:bool=false,next:u64=0,audio:std.bytes.Bytes }
+fn track(av:bool) -> Track { Track { av,audio:std.bytes.Bytes.new() } }
+fn read_frame(mut frame:Frame,first:bool,mut sound:Track) -> bool needs { Stream,std.os.Libc } fails { std.os.Errno } {
     let size:[u8;4]=[0u8;4]
     let n=stream_read(0,mut size,0)?
     if n==0 { return false }
@@ -35,6 +38,18 @@ fn read_frame(mut frame:Frame,first:bool) -> bool needs { Stream,std.os.Libc } f
     exact(src,mut size[n..])?
     if first && equal(size,b"RBF1") { exact(src,mut size)? }
     let len=std.bytes.load_u32_le(size,0).to_u64()
+    if sound.av {
+        if len<AUDIO_HEADER { fail invalid() }
+        sound.audio.resize(AUDIO_HEADER,0)
+        exact(src,mut sound.audio.slice_mut(0,AUDIO_HEADER))?
+        let bytes=audio_size(sound.audio.view_of(),sound.next)
+        if bytes==0 || bytes>len { fail invalid() }
+        sound.audio.resize(bytes,0)
+        exact(src,mut sound.audio.slice_mut(AUDIO_HEADER,bytes))?
+        sound.next+=interval(bytes)
+        len-=bytes
+        if len==0 && !first { frame=blank();return true }
+    }
     if len<8 || len>MAX_PIXELS+8 { fail invalid() }
     let head:[u8;8]=[0u8;8]
     exact(src,mut head)?
@@ -51,7 +66,7 @@ fn read_frame(mut frame:Frame,first:bool) -> bool needs { Stream,std.os.Libc } f
     } else {
         frame.w=std.bytes.load_u16_le(head,4).to_u64()
         frame.h=std.bytes.load_u16_le(head,6).to_u64()
-        if !starts(head,b"RBA1") || !dimensions(frame.w,frame.h) || len!=8+frame.w*frame.h*4 { fail invalid() }
+        if !valid_rgba(head,len) { fail invalid() }
         frame.bytes.resize(len-8,0)
         exact(src,mut frame.bytes.slice_mut(0,len-8))?
     }
@@ -66,13 +81,18 @@ fn raster(mut frame:Frame) fails { std.os.Errno } {
         frame.drawing=false
     }
 }
-fn output(frame:Frame,up:bool) needs { Stream,std.os.Libc } fails { std.os.Errno } {
+fn output(frame:Frame,up:bool,audio:[u8]) needs { Stream,std.os.Libc } fails { std.os.Errno } {
     let scale=if up { 2u64 } else { 1u64 }
     let w=frame.w*scale;let h=frame.h*scale
-    if !dimensions(w,h) || frame.bytes.len()!=frame.w*frame.h*4 { fail invalid() }
+    let hold=w==0 && h==0 && audio.len!=0 && !up
+    if (!hold && !dimensions(w,h)) || frame.bytes.len()!=frame.w*frame.h*4 { fail invalid() }
     let head=std.bytes.Bytes.new()
-    head.push_u32_le((w*h*4+8).to_u32());head.push_bytes(b"RBA1")
-    head.push_u16_le(w.to_u16());head.push_u16_le(h.to_u16())
+    head.push_u32_le((audio.len+if w==0 { 0u64 } else { w*h*4+8 }).to_u32())
+    head.push_bytes(audio)
+    if w!=0 {
+        head.push_bytes(b"RBA1")
+        head.push_u16_le(w.to_u16());head.push_u16_le(h.to_u16())
+    }
     let end=monotonic()?+FRAME_LIMIT
     stream_write(1,head.view_of(),end)?
     if !up { stream_write(1,frame.bytes.view_of(),end)?;return }
@@ -145,18 +165,19 @@ fn report(id:u32,mode:u8,w:u64,h:u64,n:u64,elapsed:u64) needs { Stream,std.os.Li
     let b=std.bytes.Bytes.new()
     b.push_str("frame=");b.push_u64(id.to_u64());b.push_str(" mode=")
     if mode==RAW { b.push_str("raw") } else if mode==PACKED { b.push_str("rows") }
-    else if mode==LIST { b.push_str("draw") } else { b.push_str("patch") }
+    else if mode==LIST { b.push_str("draw") } else if mode==PATCH { b.push_str("patch") } else { b.push_str("hold") }
     b.push_str(" size=");b.push_u64(w);b.push_byte(120);b.push_u64(h)
     b.push_str(" payload=");b.push_u64(n);b.push_str(" us=");b.push_u64(elapsed/1000);b.push_byte(10)
     stream_write(2,b.view_of(),monotonic()?+FRAME_LIMIT)?
 }
-fn broadcast(mut t:Transport,grant:bool,stats:bool,desk:bool) needs { Stream,KeyOS,std.os.Libc } fails { std.os.Errno } {
+fn broadcast(mut t:Transport,grant:bool,stats:bool,desk:bool,av:bool) needs { Stream,KeyOS,std.os.Libc } fails { std.os.Errno } {
     let seat=Seat { tree:std.bytes.Bytes.new() }
     let hello=receive(mut t)?
     let options=payload(hello.view_of())?
     if options.len!=1 || options[0]>EDGE { fail invalid() }
     let policy=options[0]
     let prev=blank()
+    let sound=track(av)
     let pace=Pace {}
     let prior_tree=std.bytes.Bytes.new()
     let id=0u32;let total=0u64
@@ -165,14 +186,14 @@ fn broadcast(mut t:Transport,grant:bool,stats:bool,desk:bool) needs { Stream,Key
         if desk {
             if !capture(mut t,mut seat,mut f)? { break }
         } else {
-            if wait_event(t.fd,true)? { fail invalid() }
-            if !read_frame(mut f,id==0)? {
+            if wait_event(t.fd,true,false)? { fail invalid() }
+            if !read_frame(mut f,id==0,mut sound)? {
                 if id==0 { fail invalid() }
                 break
             }
         }
         let start=monotonic()?
-        let up=half_allowed(policy,f.w,f.h,f.drawing,pace.reduced)
+        let up=f.w!=0 && half_allowed(policy,f.w,f.h,f.drawing,pace.reduced)
         if !choose_list(grant,f.drawing,policy) { raster(mut f)? }
         if up {
             f.bytes=half_frame(f.bytes.view_of(),f.w,f.h)
@@ -187,19 +208,20 @@ fn broadcast(mut t:Transport,grant:bool,stats:bool,desk:bool) needs { Stream,Key
         let diff=std.bytes.Bytes.new()
         let base:[u8]=if matches_size(prev,f) { prev.bytes.view_of() } else { prev.bytes.view_of()[..0] }
         if f.drawing { patch_list(base,f.bytes.view_of(),mut diff) }
-        else { compress(f.bytes.view_of(),base,f.w*4,mut diff) }
+        else if f.w!=0 { compress(f.bytes.view_of(),base,f.w*4,mut diff) }
         let smaller=diff.len()<f.bytes.len()
-        let kind=if f.drawing { if smaller { PATCH } else { LIST } } else if smaller { PACKED } else { RAW }
+        let kind=if f.w==0 { HOLD } else if f.drawing { if smaller { PATCH } else { LIST } } else if smaller { PACKED } else { RAW }
         let body=if smaller { diff.view_of() } else { f.bytes.view_of() }
         let tree=if desk && grant && policy!=EXACT { seat.tree.len() } else { 0u64 }
         if tree>32768 { fail invalid() }
-        total+=HEADER+body.len+tree
+        total+=HEADER+sound.audio.len()+body.len+tree
         if total>SESSION_LIMIT { fail invalid() }
         id+=1
         let desc=std.bytes.Bytes.new()
         desc.push_bytes(b"RBH1");desc.push_u32_le(id);desc.push_u16_le(f.w.to_u16());desc.push_u16_le(f.h.to_u16())
         desc.push_byte(kind);desc.push_byte(if up { 1 } else { 0 });desc.push_u16_le(tree.to_u16())
         desc.push_u32_le(body.len.to_u32())
+        desc.push_bytes(sound.audio.view_of())
         t.end=start+FRAME_LIMIT
         data_packet(mut t,desc.view_of())?
         if tree!=0 { data_packet(mut t,seat.tree.view_of())? }
@@ -208,7 +230,7 @@ fn broadcast(mut t:Transport,grant:bool,stats:bool,desk:bool) needs { Stream,Key
             let j=if body.len-i>32768 { i+32768 } else { body.len }
             data_packet(mut t,body[i..j])?;i=j
         }
-        let ack=credit(HEADER+body.len+tree)
+        let ack=credit(HEADER+sound.audio.len()+body.len+tree)
         loop {
             let response=receive(mut t)?
             if equal(response.view_of(),ack.view_of()) { break }
@@ -216,7 +238,8 @@ fn broadcast(mut t:Transport,grant:bool,stats:bool,desk:bool) needs { Stream,Key
             forward(mut t,response.view_of(),mut seat)?
         }
         let elapsed=monotonic()?-start
-        if stats { report(id,kind,f.w,f.h,body.len,elapsed)? }
+        if stats { report(id,kind,f.w,f.h,body.len+sound.audio.len(),elapsed)? }
+        if kind==HOLD { continue }
         if policy==AUTO && !f.drawing && !desk { feedback(mut pace,elapsed) }
         prev=f
     }
@@ -224,15 +247,16 @@ fn broadcast(mut t:Transport,grant:bool,stats:bool,desk:bool) needs { Stream,Key
     send_packet(mut t,CLOSE)?
     expect(mut t,CLOSE)?
 }
-fn subscribe(mut t:Transport,policy:u8,desk:bool) needs { Stream,KeyOS,std.os.Libc } fails { std.os.Errno } {
+fn subscribe(mut t:Transport,policy:u8,desk:bool,av:bool) needs { Stream,KeyOS,std.os.Libc } fails { std.os.Errno } {
     let choice:[u8;1]=[policy]
     data_packet(mut t,choice)?
     let id=0u32;let total=0u64
     let prev=blank()
+    let next=0u64
     let seat=Seat { tree:std.bytes.Bytes.new() }
     let pending=0u64
     loop {
-        if desk && pending==0 && !seat.closing && (seat.at<seat.end || !wait_event(t.fd,true)?) {
+        if desk && pending==0 && !seat.closing && (seat.at<seat.end || !wait_event(t.fd,true,true)?) {
             let cmd=std.bytes.Bytes.new()
             t.end=monotonic()?+FRAME_LIMIT
             if !line(mut seat,mut cmd,96,t.end)? || equal(cmd.view_of(),b"detach") {
@@ -244,7 +268,7 @@ fn subscribe(mut t:Transport,policy:u8,desk:bool) needs { Stream,KeyOS,std.os.Li
             }
             continue
         }
-        if !desk { let _=wait_event(t.fd,false)? }
+        if !desk { let _=wait_event(t.fd,false,true)? }
         t.end=monotonic()?+FRAME_LIMIT
         let head=receive(mut t)?
         if equal(head.view_of(),CLOSE) {
@@ -254,8 +278,13 @@ fn subscribe(mut t:Transport,policy:u8,desk:bool) needs { Stream,KeyOS,std.os.Li
         if pending!=0 && equal(head.view_of(),credit(pending).view_of()) { pending=0;continue }
         let desc=payload(head.view_of())?
         id+=1
-        if desc.len!=HEADER || !starts(desc,b"RBH1") || std.bytes.load_u32_le(desc,4)!=id ||
+        if desc.len<HEADER || !starts(desc,b"RBH1") || std.bytes.load_u32_le(desc,4)!=id ||
             desc[13]>1 { fail invalid() }
+        let audio=desc[HEADER..]
+        if av {
+            if audio.len==0 || audio_size(audio,next)!=audio.len { fail invalid() }
+            next+=interval(audio.len)
+        } else if audio.len!=0 { fail invalid() }
         let tree=std.bytes.load_u16_le(desc,14).to_u64()
         if tree>32768 || (tree!=0 && (!desk || policy==EXACT)) { fail invalid() }
         let f=blank()
@@ -264,7 +293,13 @@ fn subscribe(mut t:Transport,policy:u8,desk:bool) needs { Stream,KeyOS,std.os.Li
         let n=std.bytes.load_u32_le(desc,16).to_u64()
         f.drawing=kind==LIST || kind==PATCH
         let pixels=f.w*f.h*4
-        total+=HEADER+n+tree
+        total+=desc.len+n+tree
+        if kind==HOLD {
+            if !av || id==1 || up || n!=0 || f.w!=0 || f.h!=0 || total>SESSION_LIMIT { fail invalid() }
+            output(f,false,audio)?
+            send_packet(mut t,credit(desc.len).view_of())?
+            continue
+        }
         if !dimensions(f.w,f.h) || total>SESSION_LIMIT || n==0 || kind<RAW || kind>PATCH ||
             (kind==PACKED && n<2*f.h) || (desk && (f.w!=1280 || f.h!=800 || up)) ||
             (f.drawing && (up || policy==EXACT || n>LIST_LIMIT)) ||
@@ -297,14 +332,14 @@ fn subscribe(mut t:Transport,policy:u8,desk:bool) needs { Stream,KeyOS,std.os.Li
                 std.bytes.load_u16_le(code,at+2).to_u64()!=f.h { fail invalid() }
             let frame=Frame { w:f.w,h:f.h,bytes:std.bytes.Bytes.new() }
             if !rbd.replay(code,mut frame.bytes,true) { fail invalid() }
-            output(frame,false)?
-        } else { output(f,up)? }
+            output(frame,false,audio)?
+        } else { output(f,up,audio)? }
         t.end=monotonic()?+FRAME_LIMIT
         if desk && policy!=EXACT {
             if tree==0 { meta.push_bytes(b"{}\n") }
             stream_write(2,meta.view_of(),t.end)?
         }
-        send_packet(mut t,credit(HEADER+n+tree).view_of())?
+        send_packet(mut t,credit(desc.len+n+tree).view_of())?
         prev=f
     }
 }
@@ -352,25 +387,58 @@ fn restore_pipe(fd:i32,changed:bool) needs { std.os.Libc } {
     if changed { try { std.os.fcntl_nonblocking(fd,false)? } catch { _=>{} } }
 }
 
+// Pair one independent PCM descriptor with a fixed-rate picture stream.
+fn mux(fps:[u8]) needs { Stream,std.os.Libc } fails { std.os.Errno } {
+    let i=0u64
+    let rate=try { std.bytes.parse_u64(fps,10,mut i)? } catch { _=>fail invalid() }
+    if i!=fps.len || rate<10 || rate>200 || RATE%rate!=0 { fail invalid() }
+    let n=RATE/rate
+    let sound=track(false)
+    let frame=blank()
+    let next=0u64
+    while read_frame(mut frame,next==0,mut sound)? {
+        if next+n>4294967295 { fail invalid() }
+        let b=std.bytes.Bytes.new()
+        let picture=frame.bytes.len()+if frame.drawing { 0u64 } else { 8u64 }
+        b.push_u32_le((picture+AUDIO_HEADER+4*n).to_u32())
+        b.push_bytes(b"RBM1");b.push_u32_le(next.to_u32());b.push_u32_le(n.to_u32())
+        let end=monotonic()?+FRAME_LIMIT
+        b.resize(16+4*n,0)
+        exact(Transport { fd:5,end },mut b.slice_mut(16,16+4*n))?
+        if !frame.drawing {
+            b.push_bytes(b"RBA1");b.push_u16_le(frame.w.to_u16());b.push_u16_le(frame.h.to_u16())
+        }
+        stream_write(1,b.view_of(),end)?
+        stream_write(1,frame.bytes.view_of(),end)?
+        next+=n
+    }
+    let tail:[u8;1]=[0u8;1]
+    if next==0 || stream_read(5,mut tail,monotonic()?+FRAME_LIMIT)?!=0 { fail invalid() }
+}
+
 fn native(args:Vec<std.bytes.Bytes>) needs { Stream,KeyOS,Limits,std.os.Libc } fails { std.os.Errno } {
     let mode=args[0].view_of()
     let changed=bounded_pipe(1)?
     defer restore_pipe(1,changed)
     if equal(mode,b"--help") {
-        stream_write(1,b"rbd-stream identity 3>NEW-SEED >NEW-PUBLIC\nrbd-stream host|desk IP PORT private|share [--stats] 3<SEED 4<PEER\nrbd-stream view|drive IP PORT exact|draw|auto|edge 3<SEED 4<PEER\nrbd-stream local|half|upscale <FRAMES >FRAMES\n",monotonic()?+FRAME_LIMIT)?
+        stream_write(1,b"rbd-stream identity 3>NEW-SEED >NEW-PUBLIC\nrbd-stream mux FPS 5<PCM <FRAMES >MEDIA\nrbd-stream host|desk IP PORT private|share [--stats] [--av (host only)] 3<SEED 4<PEER\nrbd-stream view|drive IP PORT exact|draw|auto|edge [--av (view only)] 3<SEED 4<PEER\nrbd-stream local|half|upscale [--av] <FRAMES >FRAMES\n",monotonic()?+FRAME_LIMIT)?
         return
     }
-    if args.len()==1 && (equal(mode,b"local") || equal(mode,b"upscale") || equal(mode,b"half")) {
+    if args.len()==2 && equal(mode,b"mux") { mux(args[1].view_of())?;return }
+    let av=equal(args[args.len()-1].view_of(),b"--av")
+    let count=if av { args.len()-1 } else { args.len() }
+    if count==1 && (equal(mode,b"local") || equal(mode,b"upscale") || equal(mode,b"half")) {
         let frame=blank();let first=true
-        while read_frame(mut frame,first)? {
+        let sound=track(av)
+        while read_frame(mut frame,first,mut sound)? {
             first=false
             raster(mut frame)?
-            if equal(mode,b"half") {
+            if frame.w!=0 && equal(mode,b"half") {
                 if frame.w%2!=0 || frame.h%2!=0 { fail invalid() }
                 frame.bytes=half_frame(frame.bytes.view_of(),frame.w,frame.h)
                 frame.w/=2;frame.h/=2
             }
-            output(frame,equal(mode,b"upscale"))?
+            output(frame,frame.w!=0 && equal(mode,b"upscale"),sound.audio.view_of())?
         }
         if first { fail invalid() }
         return
@@ -380,8 +448,8 @@ fn native(args:Vec<std.bytes.Bytes>) needs { Stream,KeyOS,Limits,std.os.Libc } f
     if args.len()==1 && equal(mode,b"identity") { keygen()?;return }
     let desk=equal(mode,b"desk") || equal(mode,b"drive")
     let host=equal(mode,b"host") || equal(mode,b"desk")
-    let stats=args.len()==5 && equal(args[4].view_of(),b"--stats")
-    if (args.len()!=4 && !(host && stats)) || (!host && !desk && !equal(mode,b"view")) { fail invalid() }
+    let stats=count==5 && equal(args[4].view_of(),b"--stats")
+    if (av && desk) || (count!=4 && !(host && stats)) || (!host && !desk && !equal(mode,b"view")) { fail invalid() }
     let ip=try { std.sys.Ipv4Addr.parse_bytes(args[1].view_of())?.bits() } catch { _=>fail invalid() }
     let port=0u32
     let digits=args[2].view_of()
@@ -417,14 +485,16 @@ fn native(args:Vec<std.bytes.Bytes>) needs { Stream,KeyOS,Limits,std.os.Libc } f
     if host { serve(mut t,pin,seed)? }
     else { authenticate(mut t,ssh_public(pin).view_of(),b"desktop",seed,b"")? }
     std.mem.volatile_zero(mut seed)
-    if desk { negotiate(mut t,host,b"rbd-seat-v1")? }
+    if av { negotiate(mut t,host,b"rbd-media-v1")? }
+    else if desk { negotiate(mut t,host,b"rbd-seat-v1")? }
     else { negotiate(mut t,host,b"rbd-stream-v1")? }
-    if host { broadcast(mut t,grant,stats,desk)? }
-    else { subscribe(mut t,policy,desk)? }
+    if host { broadcast(mut t,grant,stats,desk,av)? }
+    else { subscribe(mut t,policy,desk,av)? }
 }
 pub fn main() -> u8 needs { std.sys.Env,std.os.Libc } {
     let args=std.os.args_bytes()
     let _=STREAM_OK
+    let _=MEDIA_OK
     if args.len()==0 { return if packet_counterexample()==0 { 0 } else { 1 } }
     provide { KeyOS,Stream,Limits } {
         try { native(args)?;0u8 } catch {

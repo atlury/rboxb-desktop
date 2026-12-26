@@ -24,6 +24,11 @@ extern service SessionIO {
     fn show(data: [u8], x: i32, y: i32, w: i32, h: i32) -> i32 = "rbd_show"
 }
 
+fn window_title(w:WmWindow) -> [u8] {
+    if w.view_only { return b"Remote view" }
+    panel_name(w.id)
+}
+
 fn panel_icon(id: u8) -> u8 {
     let icons:[u8;29]=[IC_ORB,32,33,34,35,IC_ORB,36,37,55,IC_BATTERY,45,38,44,54,33,
         IC_MAIL,47,46,IC_FOLDER,48,49,50,51,41,42,43,39,40,50]
@@ -110,7 +115,7 @@ fn compose_windows(mut fb:Framebuffer,m:WmManager,shelf:Shelf,tray:Tray,mouse:Se
         }
         let r=panel_rect(win)
         let bounds=if win.rolled { rect_new(win.x,win.y,win.x+win.w,win.y+TAB_H) } else { clip }
-        desk_window(mut fb,r,panel_name(win.id),t,win.id==focused,bounds)
+        desk_window(mut fb,r,window_title(win),t,win.id==focused,bounds)
         if !win.rolled {
             if fb.recording {
                 ids.push_byte(win.id)
@@ -160,7 +165,9 @@ fn choose_panel(line: [u8]) -> u8 {
 }
 
 fn run_session(mode: i32) -> u8 needs { SessionIO } {
-    let size=SessionIO.start(mode)
+    // Reuse the external surface offer, never the game input or direct scanout grant.
+    let viewer=mode==7 || mode==8
+    let size=SessionIO.start(if viewer { mode-4 } else { mode })
     if size<0 { return 1 }
     if mode==0 { return 0 }
     let w=size%65536
@@ -176,10 +183,10 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
     let fb=if mode==6 { Framebuffer { width:w.to_u32(),height:h.to_u32(),pixels:std.bytes.Bytes.new(),surface:std.SharedRwHandle.empty(),recording:true } }
         else { fb_new(w.to_u32(),h.to_u32(),rgba_black()) }
     for i: u64 in 0..4 { spawn_panel(mut m.wins[i]) }
-    if mode>=3 && mode<=5 {
+    if viewer || (mode>=3 && mode<=5) {
         let i=m.count
         if w<856 { return 1 }
-        m.wins[i]=WmWindow { id:PANEL_GAME,x:(w-184-648)/2,y:(h-488-TAB_H)/2,w:648,h:488+TAB_H,min_w:648,min_h:488+TAB_H }
+        m.wins[i]=WmWindow { id:PANEL_GAME,view_only:viewer,x:(w-184-648)/2,y:(h-488-TAB_H)/2,w:648,h:488+TAB_H,min_w:648,min_h:488+TAB_H }
         m.order[i]=i.to_u8()
         m.count+=1
         spawn_panel(mut m.wins[i])
@@ -273,7 +280,7 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
             }
             if std.bytes.eq(line,b"screen") {
                 let ok=if fb.recording { compose_windows(mut fb,m,shelf,tray,mouse,work,true) }
-                    else { mode==2 && SessionIO.screen(fb.pixels.view_of(),b"")==0 }
+                    else { (mode==2 || mode==8) && SessionIO.screen(fb.pixels.view_of(),b"")==0 }
                 if !ok { let _=SessionIO.describe(b"refused") }
                 continue
             }
@@ -303,7 +310,7 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 if !session_paint(mut fb,bg.pixels.view_of(),m,shelf,tray,0,mouse,work) { return 1 }
                 if toggle { continue }
             } else if toggle {
-                if panel_focus(m)==PANEL_GAME && !shelf.search && !mouse.held && !m.wins[APPS.to_u64()].rolled {
+                if !viewer && panel_focus(m)==PANEL_GAME && !shelf.search && !mouse.held && !m.wins[APPS.to_u64()].rolled {
                     captured=SessionIO.game(1)==0
                     if !session_paint(mut fb,bg.pixels.view_of(),m,shelf,tray,0,mouse,work) { return 1 }
                 }
@@ -369,7 +376,7 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                             continue
                         }
                         let t=desk_theme(shelf.night)
-                        desk_window(mut fb,panel_rect(next),panel_name(next.id),t,true,box)
+                        desk_window(mut fb,panel_rect(next),window_title(next),t,true,box)
                         if !panel_copy(mut fb,next,t) { return 1 }
                         let damage=enclosing(enclosing(old,box),rect_new(l,top,r,b))
                         l=damage.x1; top=damage.y1; r=damage.x2; b=damage.y2
@@ -480,7 +487,7 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                     else if !mouse.moved && dx==0 && dy==0 { wm_toggle_rollup(mut m.wins[i]) }
                     else if !old.rolled && (dx!=0 || dy!=0) { wm_drag_by(mut m.wins[i],dx,dy,work) }
                 } else if mouse.zone!=tab_zone(old,mouse.x,mouse.y) { continue }
-                else if target==PANEL_GAME && mouse.zone==HIT_CLIENT && !mouse.moved && !shelf.search {
+                else if !viewer && target==PANEL_GAME && mouse.zone==HIT_CLIENT && !mouse.moved && !shelf.search {
                     captured=SessionIO.game(1)==0
                 }
                 else if mouse.zone==HIT_CLOSE { let _=SessionIO.input(target.to_u32(),b"close") }
@@ -533,7 +540,7 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                     if m.wins[i].rolled || (dx==0 && dy==0) { continue }
                     wm_drag_by(mut m.wins[i],dx,dy,work)
                 } else {
-                    if !m.wins[i].rolled || std.bytes.eq(line,b"close") { let _=SessionIO.input(cur.to_u32(),line) }
+                    if (!old.view_only && !old.rolled) || std.bytes.eq(line,b"close") { let _=SessionIO.input(cur.to_u32(),line) }
                     continue
                 }
                 reshape(mut m.wins[i],old)
@@ -582,7 +589,7 @@ fn session_counterexample() -> u64 {
         let m=panel_layout(1280,800)
         if i>=4 { wm_reopen(mut m.wins[i]) }
         let win=m.wins[i]
-        let tw=tab_width(panel_name(win.id))
+        let tw=tab_width(window_title(win))
         let work=rect_new(12,12,1084,788)
         let cursor=Seat { x:1279,y:799,target:win.id,zone:HIT_TITLEBAR }
         let dest=drag_position(win,cursor,work)
@@ -596,7 +603,7 @@ fn session_counterexample() -> u64 {
             tab_zone(win,win.x+tw+1,win.y+13)!=HIT_NONE ||
             tab_zone(win,win.x+win.w-1,win.y+win.h-1)!=10+EDGE_E+EDGE_S { return 1200+i }
         for j: u64 in 0..i {
-            if std.bytes.eq(panel_name(win.id),panel_name(j.to_u8()+1)) { return 1300+i }
+            if std.bytes.eq(window_title(win),panel_name(j.to_u8()+1)) { return 1300+i }
         }
     }
     for i: i32 in 0..4 {
@@ -673,6 +680,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.os.Libc, std.sys.Fs } {
         else if std.bytes.eq(mode,b"--headless") { 2 }
         else if std.bytes.eq(mode,b"--virtual") { 6 }
         else if std.bytes.eq(mode,b"--game-trial") { 3 } else if std.bytes.eq(mode,b"--game-headless") { 4 }
+        else if std.bytes.eq(mode,b"--view-trial") { 7 } else if std.bytes.eq(mode,b"--view-headless") { 8 }
         else if std.bytes.eq(mode,b"--game-direct") { 5 } else { -1 }
     if action<0 { return 2 }
     provide { SessionIO } { run_session(action) }

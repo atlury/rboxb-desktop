@@ -1,0 +1,172 @@
+namespace rb
+
+// ARM64 Linux. Reuse the private desktop client ABI and ALSA device.
+// The receiver can only commit a 640x480 back buffer, never a DRM plane.
+const WIDTH:u64=640
+const HEIGHT:u64=480
+const SURFACE:u64=WIDTH*HEIGHT*4
+@repr(C)
+struct Window { storage:[u64;10]=[0u64;10] }
+@repr(C)
+struct Label {
+    role:u8=2,depth:u8=0,subtree:u8=1,visible:u8=1,
+    left:i16=0,top:i16=0,right:i16=640,bottom:i16=480,
+    name:[u8;32]=[0u8;32]
+}
+@repr(C)
+struct Handle { ptr:u64=0 }
+@repr(C)
+struct Delay { value:i64=0 }
+extern service Device {
+    fn attach(mut w:Window,fd:i32,width:u32,height:u32)->i32 = "rbd_accept"
+    fn back(mut w:Window)->u64 = "rbd_win_back_pixels"
+    fn tree(mut w:Window,node:Label,count:u32)->i32 = "rbd_win_publish_tree"
+    fn commit(mut w:Window)->i32 = "rbd_win_commit"
+    fn release(mut w:Window,ms:i32)->i32 fails { std.os.Errno } = "rbd_win_wait_release"
+    fn destroy(mut w:Window)->() = "rbd_win_destroy"
+    fn copy(to:u64,data:[u8])->u64 = "memcpy"
+    fn time(clock:i32,mut ts:std.os.Timespec)->i32 = "clock_gettime"
+    fn open(mut handle:Handle,@ptr name:[u8],playback:i32,flags:i32)->i32 = "snd_pcm_open"
+    fn setup(pcm:u64,format:i32,access:i32,channels:u32,rate:u32,soft:i32,us:u32)->i32 = "snd_pcm_set_params"
+    fn wait(pcm:u64,ms:i32)->i32 = "snd_pcm_wait"
+    fn write(pcm:u64,@ptr data:[u8],frames:u64)->i64 = "snd_pcm_writei"
+    fn delay(pcm:u64,mut d:Delay)->i32 = "snd_pcm_delay"
+    fn prepare(pcm:u64)->i32 = "snd_pcm_prepare"
+    fn start(pcm:u64)->i32 = "snd_pcm_start"
+    fn drop(pcm:u64)->i32 = "snd_pcm_drop"
+    fn close(pcm:u64)->i32 = "snd_pcm_close"
+}
+struct Sink { release_by:u64=0,win:Window=Window {},audio:Handle=Handle {},pixels:std.bytes.Bytes }
+fn now()->u64 needs { Device } {
+    let ts=std.os.Timespec { sec:0,nsec:0 }
+    if Device.time(std.os.CLOCK_MONOTONIC,mut ts)!=0 { return 0 }
+    ts.sec.to_u64()*1000000000+ts.nsec.to_u64()
+}
+fn picture(mut out:Sink,slot:u64,b:[u8])->u64 fails { std.os.Errno } {
+    if !valid_rgba(b,b.len) { fail bad() }
+    let w=std.bytes.load_u16_le(b,4).to_u64()
+    let h=std.bytes.load_u16_le(b,6).to_u64()
+    let dw=if w*HEIGHT>=h*WIDTH { WIDTH } else { w*HEIGHT/h }
+    let dh=if w*HEIGHT>=h*WIDTH { h*WIDTH/w } else { HEIGHT }
+    if dw==0 { dw=1 }
+    if dh==0 { dh=1 }
+    let end=(slot+1)*SURFACE
+    if out.pixels.len()<end { out.pixels.resize(end,0) }
+    let dy=(HEIGHT-dh)/2;let dx=(WIDTH-dw)/2
+    for y:u64 in 0..HEIGHT {
+        let row=out.pixels.slice_mut(slot*SURFACE+y*WIDTH*4,slot*SURFACE+(y+1)*WIDTH*4)
+        if y<dy || y>=dy+dh {
+            for x:u64 in 0..WIDTH { std.bytes.store_u32_le_slice(mut row,4*x,0xff000000) }
+            continue
+        }
+        let src=8+((y-dy)*h/dh)*w*4
+        for x:u64 in 0..WIDTH {
+            let pixel=if x<dx || x>=dx+dw { 0xff000000u32 }
+                else { std.bytes.load_u32_le(b,src+4*((x-dx)*w/dw))|0xff000000 }
+            std.bytes.store_u32_le_slice(mut row,4*x,pixel)
+        }
+    }
+    slot+1
+}
+fn draw(mut out:Sink,img:u64,skip:bool) needs { Device } fails { std.os.Errno } {
+    if skip { return }
+    let dest=Device.back(mut out.win)
+    if dest==0 { fail bad() }
+    let _=Device.copy(dest,out.pixels.view_of()[(img-1)*SURFACE..img*SURFACE])
+    let label=Label {}
+    let name=b"Remote view"
+    for i:u64 in 0..11 { label.name[i]=name[i] }
+    if Device.tree(mut out.win,label,1)!=0 || Device.commit(mut out.win)!=0 { fail bad() }
+    out.release_by=now()+2000000000
+}
+fn ready(mut out:Sink)->bool needs { Device } fails { std.os.Errno } {
+    if out.release_by==0 { return true }
+    try { let _=Device.release(mut out.win,0)? } catch {
+        std.os.Errno { code }=>{
+            if (code==std.os.ETIMEDOUT || code==std.os.EINTR) && now()<out.release_by { return false }
+            fail std.os.Errno { code }
+        },
+    }
+    out.release_by=0
+    true
+}
+
+fn open_audio(mut out:Sink) needs { Device } fails { std.os.Errno } {
+    let handle=Handle {}
+    if Device.open(mut handle,b"hdmi:CARD=vc4hdmi,DEV=0\0",0,1)<0 { fail bad() }
+    out.audio=handle
+    let s16le=2i32;let interleaved=3i32
+    if Device.setup(out.audio.ptr,s16le,interleaved,2,RATE.to_u32(),0,350000)<0 { fail bad() }
+}
+fn schedule(mut out:Sink,pcm:[u8]) needs { Device } fails { std.os.Errno } {
+    let at=0u64
+    let end=now()+250000000
+    while at<pcm.len {
+        let n=Device.write(out.audio.ptr,pcm[at..],(pcm.len-at)/4)
+        if n== -std.os.EINTR.to_i64() && now()<end { continue }
+        if n== -std.os.EAGAIN.to_i64() && now()<end {
+            let rc=Device.wait(out.audio.ptr,10)
+            if rc>=0 || rc== -std.os.EINTR { continue }
+        }
+        if n<=0 || n.to_u64()>(pcm.len-at)/4 { fail bad() }
+        at+=n.to_u64()*4
+    }
+}
+fn play(out:Sink) needs { Device } fails { std.os.Errno } {
+    if Device.start(out.audio.ptr)<0 { fail bad() }
+}
+fn stop(out:Sink) needs { Device } {
+    let _=Device.drop(out.audio.ptr)
+    let _=Device.prepare(out.audio.ptr)
+}
+fn elapsed(out:Sink,sent:u64)->u64 needs { Device } fails { std.os.Errno } {
+    let delay=Delay {}
+    let r=Device.delay(out.audio.ptr,mut delay)
+    // ALSA reports EPIPE once an unpadded stream runs out. This is
+    // the end of the device timeline, not proof of audible delivery.
+    if r== -std.os.EPIPE { return sent }
+    if r<0 { fail bad() }
+    if delay.value<=0 { return sent }
+    if delay.value.to_u64()>=sent { return 0 }
+    sent-delay.value.to_u64()
+}
+fn finish(mut p:Player) needs { Device } {
+    if p.out.audio.ptr!=0 { let _=Device.close(p.out.audio.ptr) }
+    Device.destroy(mut p.out.win)
+}
+fn wait_pair(input:bool,ms:i32)->i32 needs { std.os.Libc } fails { std.os.Errno } {
+    let poll=std.os.poll_batch(3,std.os.POLLIN)
+    poll.items[1]=std.os.PollFd { fd:if input { 0 } else { -1 },events:std.os.POLLIN,revents:0 }
+    let n=try { std.os.Libc.poll(mut poll,std.ffi.CNfds.from_u64(2),ms)? } catch {
+        std.os.Errno { code }=>{ if code==std.os.EINTR { return 0 };fail std.os.Errno { code } },
+    }
+    if n==0 { return 0 }
+    if poll.items[0].revents!=0 { return 3 }
+    1
+}
+fn present(av:bool,hold:bool,report:bool) needs { Device,std.os.Libc } fails { std.os.Errno } {
+    let p=Player { out:Sink { pixels:std.bytes.Bytes.new() } }
+    if wait_pair(false,15000)?!=3 || Device.attach(mut p.out.win,3,WIDTH.to_u32(),HEIGHT.to_u32())!=0 { fail bad() }
+    defer finish(mut p)
+    std.os.fcntl_nonblocking(3,true)?
+    let r=Reader { data:std.bytes.Bytes.new() }
+    loop {
+        if r.until!=0 && now()>r.until { fail bad() }
+        refresh(mut p,r.eof)?
+        if r.eof && p.next==p.heard && p.count==0 && ready(mut p.out)? {
+            if p.shown==0 { fail bad() }
+            if !hold { break }
+        }
+        let ms=if p.next!=p.heard || p.count!=0 || (r.eof && p.out.release_by!=0) { 4i32 } else if r.until!=0 { 500i32 } else { -1i32 }
+        let ready=wait_pair(!r.eof && can_read(p),ms)?
+        if ready==3 {
+            let cmd:[u8;116]=[0u8;116]
+            let n=std.os.Libc.read(3,mut cmd)?
+            if n==0 || (n==25 && std.bytes.eq(cmd[20..25],b"close")) { break }
+        } else if ready==1 && read_some(mut r,av)? && r.len!=0 && r.pos==r.len {
+            queue(mut p,r.data.view_of(),av)?
+            r.until=0;r.pos=0;r.len=0
+        }
+    }
+    if report { stats(p)? }
+}

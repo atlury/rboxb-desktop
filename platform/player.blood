@@ -1,0 +1,116 @@
+namespace rb
+
+fn bad()->std.os.Errno { std.os.Errno { code:std.os.EINVAL } }
+struct Player {
+    out:Sink,
+    start:u64=0,next:u64=0,playing:bool=false,deadline:u64=0,heard:u64=0,
+    count:u64=0,head:u64=0,images:[u64;4]=[0u64;4],pts:[u64;4]=[0u64;4],
+    shown:u64=0,skipped:u64=0,restarts:u64=0
+}
+// A limited amount of lookahead smooths arrival jitter. Video consumes
+// player time. Each platform reads its device clock.
+fn queue(mut p:Player,record:[u8],av:bool) needs { Device } fails { std.os.Errno } {
+    let size=if av { audio_size(record,p.next) } else { 0u64 }
+    if (av && size==0) || size>record.len || p.count>=4 { fail bad() }
+    if record.len!=size {
+        let i=(p.head+p.count)%4
+        p.images[i]=picture(mut p.out,if av { i } else { 0u64 },record[size..])?
+        p.pts[i]=p.next
+        p.count+=1
+    } else if p.next==0 { fail bad() }
+    if av {
+        if p.next==0 { open_audio(mut p.out)? }
+        if p.next==p.start { p.deadline=now()+40000000 }
+        schedule(mut p.out,record[AUDIO_HEADER..size])?
+        p.next+=interval(size)
+    }
+}
+fn can_read(p:Player)->bool { p.count<4 && (p.next!=0 || p.count==0) && p.next-p.heard<9600 }
+fn refresh(mut p:Player,flush:bool) needs { Device } fails { std.os.Errno } {
+    // Submit the opening image before starting playback. Its first release
+    // includes desktop startup, which can take longer than the audio queue.
+    if p.next>p.start && p.shown!=0 {
+        if !p.playing && (flush || p.count==4 || (p.count>=2 && p.next-p.start>=3840) || now()>=p.deadline) {
+            if !ready(mut p.out)? { return }
+            play(p.out)?
+            if p.start!=0 { p.restarts+=1 }
+            p.playing=true;p.deadline=now()+3000000000
+        }
+        if !p.playing { return }
+        let heard=p.start+elapsed(p.out,p.next-p.start)?
+        if heard>p.heard {
+            p.heard=if heard>p.next { p.next } else { heard }
+            p.deadline=now()+3000000000
+        }
+        if now()>p.deadline { fail bad() }
+        if p.heard==p.next {
+            stop(p.out)
+            p.start=p.next;p.playing=false
+        }
+    }
+    while p.count>0 && p.pts[p.head]<=p.heard {
+        let skip=p.count>1 && p.pts[(p.head+1)%4]<=p.heard
+        if !skip && !ready(mut p.out)? { return }
+        let img=p.images[p.head]
+        p.images[p.head]=0;p.count-=1;p.head=(p.head+1)%4
+        draw(mut p.out,img,skip)?
+        if skip { p.skipped+=1 } else { p.shown+=1 }
+    }
+}
+
+struct Reader {
+    data:std.bytes.Bytes,len:u64=0,pos:u64=0,until:u64=0,eof:bool=false,waiting:bool=false,
+    header:[u8;4]=[0u8;4]
+}
+// Incremental input keeps a close or resize responsive even mid-record.
+fn read_some(mut r:Reader,av:bool) -> bool needs { Device,std.os.Libc } fails { std.os.Errno } {
+    let fd=std.os.poll_batch(0,std.os.POLLIN)
+    let ready=try { std.os.Libc.poll(mut fd,std.ffi.CNfds.from_u64(1),0)? } catch {
+        std.os.Errno { code }=>{ if code==std.os.EINTR { return false };fail std.os.Errno { code } },
+    }
+    if ready==0 { return false }
+    let n=try {
+        if r.len==0 { std.os.Libc.read(0,mut r.header[r.pos..])? }
+        else { std.os.Libc.read(0,mut r.data.slice_mut(r.pos,r.len))? }
+    } catch {
+        std.os.Errno { code }=>{
+            if code==std.os.EINTR || code==std.os.EAGAIN { return false }
+            fail std.os.Errno { code }
+        },
+    }
+    if n==0 {
+        if r.len!=0 || r.pos!=0 { fail bad() }
+        r.eof=true
+    } else {
+        if r.until==0 { r.until=now()+15000000000 }
+        r.pos+=n.to_u64()
+        if r.len==0 && r.pos==4 {
+            r.len=std.bytes.load_u32_le(r.header,0).to_u64()
+            if r.len<12 || r.len>MAX_PIXELS+8+if av { AUDIO_LIMIT } else { 0u64 } { fail bad() }
+            r.data.resize(r.len,0);r.pos=0
+        }
+    }
+    true
+}
+
+fn stats(p:Player) needs { std.os.Libc } fails { std.os.Errno } {
+    let b=std.bytes.Bytes.new()
+    b.push_str("presented=");b.push_u64(p.shown);b.push_str(" skipped=");b.push_u64(p.skipped)
+    b.push_str(" clock_frames=");b.push_u64(p.heard);b.push_str(" restarts=");b.push_u64(p.restarts);b.push_byte(10)
+    let _=std.os.Libc.write(2,b.view_of())?
+}
+pub fn main()->u8 needs { std.sys.Env,std.os.Libc } {
+    let _=MEDIA_OK
+    let av=false;let hold=false;let report=false
+    for a in std.os.args_bytes() {
+        if std.bytes.eq(a.view_of(),b"--av") { av=true }
+        else if std.bytes.eq(a.view_of(),b"--hold") { hold=true }
+        else if std.bytes.eq(a.view_of(),b"--stats") { report=true }
+        else { return 2 }
+    }
+    provide { Device } {
+        try { present(av,hold,report)?;0u8 } catch {
+            _=>{ try { let _=std.os.Libc.write(2,b"rbd-present: invalid or interrupted presentation\n")? } catch { _=>{} };1u8 },
+        }
+    }
+}

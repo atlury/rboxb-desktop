@@ -2,14 +2,17 @@ namespace rb
 
 // A zero deadline selects the original adapter's blocking descriptors.
 // Native connections use nonblocking sockets and absolute monotonic deadlines.
+const PIPE_FAILURES:i16=8|16 // POLLERR | POLLHUP
 @repr(C)
-struct WaitPair {
+struct WaitSet {
     net:i32, read_net:i16=1, from_net:i16=0,
     local:i32=0, read_local:i16=1, from_local:i16=0,
+    // Darwin ignores a descriptor with no requested events. POLLERR | POLLHUP.
+    sink:i32= -1, errors:i16=PIPE_FAILURES, closed:i16=0,
 }
 extern service Stream {
     fn time(clock:i32,mut value:std.os.Timespec) -> i32 fails { std.os.Errno } = "clock_gettime"
-    fn poll(mut f:WaitPair,n:std.ffi.CNfds,ms:i32) -> i32 fails { std.os.Errno } = "poll"
+    fn poll(mut f:WaitSet,n:std.ffi.CNfds,ms:i32) -> i32 fails { std.os.Errno } = "poll"
 }
 extern service KeyOS {
     fn random(mut buf:[u8]) -> i32 fails { std.os.Errno } = "getentropy"

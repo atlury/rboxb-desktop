@@ -1,10 +1,5 @@
 namespace rb
 
-const MAX_W:u64=3840
-const MAX_H:u64=2160
-const MAX_PIXELS:u64=33177600
-fn dimensions(w:u64,h:u64) -> bool { w>0 && w<=MAX_W && h>0 && h<=MAX_H }
-
 // Each row is an independently bounded packet. Tokens hold a pixel count
 // and select literals, a repeated RGBA word or a run from the last commit.
 const REPEAT:u16=16384
@@ -107,7 +102,7 @@ fn decompress(wire:[u8],prev:[u8],stride:u64,h:u64) -> std.bytes.Bytes fails { s
 // Checked when compiling either the host or the endpoint.
 type StreamProof = u64 where self == 0
 fn stream_counterexample() -> u64 {
-    if MAX_W*MAX_H*4!=MAX_PIXELS || 4*MAX_W>=16384 || HEADER+MAX_PIXELS>WINDOW.to_u64() { return 1 }
+    if MAX_W*MAX_H*4!=MAX_PIXELS || 4*MAX_W>=16384 || HEADER+AUDIO_LIMIT+MAX_PIXELS>WINDOW.to_u64() { return 1 }
     for request:u8 in 0..4 {
         for share in [true,false] {
             for drawing in [true,false] {

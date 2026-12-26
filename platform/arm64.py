@@ -16,11 +16,11 @@ def builder(*args):
             "--user=65534:65534","--security-opt=no-new-privileges","--pids-limit=128",
             "--tmpfs=/tmp:rw,exec,nosuid,nodev,size=384m",image,*args]
 
-def check_elf(report, session):
+def check_elf(report, session, audio=False):
     needed=set(re.findall(r"\(NEEDED\).*?\[([^]]+)\]",report))
     allowed={"libc.so.6","libm.so.6","ld-linux-aarch64.so.1","libgcc_s.so.1"}
-    if session:
-        allowed.update({"libasound.so.2","libdrm.so.2"})
+    if session or audio: allowed.add("libasound.so.2")
+    if session: allowed.add("libdrm.so.2")
     if (not re.search(r"Machine:\s+AArch64",report) or not re.search(r"Type:\s+DYN",report)
         or not re.search(r"GNU_STACK\s+.*\sRW\s+0x",report) or "GNU_RELRO" not in report
         or not re.search(r"\(FLAGS_1\)(?=.*\bNOW\b).*\bPIE\b",report)
@@ -28,13 +28,13 @@ def check_elf(report, session):
         or "libc.so.6" not in needed or not needed<=allowed):
         raise ValueError("Unexpected ARM64 ELF layout, dependencies or hardening")
 
-def link_app(buf, script, session=False):
+def link_app(buf, script, session=False, audio=False):
     buf.seek(0)
     data=sp.check_output(builder("sh","-ec",script),stdin=buf,timeout=120)
     if data[:6]!=b"\x7fELF\x02\x01" or data[18:20]!=b"\xb7\x00":
         raise ValueError("expected little-endian ARM64 ELF")
     report=sp.check_output(builder("sh","-ec","cat >/tmp/app; aarch64-linux-gnu-readelf -Whld /tmp/app"),input=data,timeout=30)
-    check_elf(report.decode(),session)
+    check_elf(report.decode(),session,audio)
     return data
 
 LINK = """set -eu
@@ -45,7 +45,7 @@ tar xf -
 if test -f bridge.c; then
     aarch64-linux-gnu-gcc -Os -Wall -Wextra -Werror -fPIE -ffunction-sections -fdata-sections -fstack-protector-strong -D_FORTIFY_SOURCE=2 -c bridge.c
 fi
-aarch64-linux-gnu-gcc -pie -s -Wl,--gc-sections,-z,max-page-size=4096,-z,separate-code,--build-id=none,-z,relro,-z,now,-z,noexecstack *.o -lm -ldl -lpthread -o app
+aarch64-linux-gnu-gcc -pie -s -Wl,--gc-sections,-z,max-page-size=4096,-z,separate-code,--build-id=none,-z,relro,-z,now,-z,noexecstack *.o $libs -lm -ldl -lpthread -o app
 # A viewer must reject EOF before the first drawing.
 rc=0
 qemu-aarch64 -L /usr/aarch64-linux-gnu -cpu cortex-a53 ./app </dev/null >/dev/null || rc=$?
@@ -96,7 +96,12 @@ def program(name, output, prepare=build.package, shim=None):
                 tar.add(obj,obj.name)
             if shim:
                 tar.add(shim,"bridge.c")
-        data=link_app(buf,("expected=1\n" if name=="rbd-view" else "expected=0\n")+LINK)
+                if name=="rbd-present":
+                    tar.add(shim.with_suffix(".h"),"rbd_client.h")
+        presenter=name=="rbd-present"
+        flags="libs=-lasound\n" if presenter else "libs=\n"
+        flags+="expected=1\n" if presenter or name=="rbd-view" else "expected=0\n"
+        data=link_app(buf,flags+LINK,audio=presenter)
         with tempfile.NamedTemporaryFile(dir=output, delete=False) as f:
             f.write(data)
         Path(f.name).chmod(0o755)

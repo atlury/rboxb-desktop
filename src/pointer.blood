@@ -35,7 +35,7 @@ fn tab_zone(win: WmWindow,px: i32,py: i32) -> u8 {
     let x=px-win.x
     let y=py-win.y
     if !wm_is_visible(win) || x<0 || x>=win.w || y<0 || y>=win.h { return HIT_NONE }
-    let tw=tab_width(panel_name(win.id))
+    let tw=tab_width(window_title(win))
     if y<TAB_H {
         if x>=tw { return HIT_NONE }
         if x>=4 && x<19 && y>=3 && y<18 { return HIT_CLOSE }
@@ -68,8 +68,8 @@ fn mouse_tree(s:Seat,m:WmManager,work:Rect) needs { SessionIO } {
     let id=panel_focus(m)
     if id!=0 {
         let win=drag_position(m.wins[id.to_u64()-1],s,work)
-        let tw=tab_width(panel_name(id))
-        t.push_str("window "); t.push_u64(id.to_u64()); t.push_byte(32); t.push_bytes(panel_name(id)); t.push_byte(10)
+        let tw=tab_width(window_title(m.wins[id.to_u64()-1]))
+        t.push_str("window "); t.push_u64(id.to_u64()); t.push_byte(32); t.push_bytes(window_title(m.wins[id.to_u64()-1])); t.push_byte(10)
         mouse_box(mut t,win.x+19,win.y,tw-38,TAB_H,b"Titlebar")
         mouse_box(mut t,win.x+4,win.y+3,15,15,b"Close")
         mouse_box(mut t,win.x+tw-19,win.y+3,15,15,b"Zoom")
@@ -143,7 +143,7 @@ fn keyboard_tree(m:WmManager,shelf:Shelf,tray:Tray,captured:bool) needs { Sessio
         else if id==0 { t.push_str("desktop") }
         else {
             t.push_str(if m.wins[id.to_u64()-1].rolled { "rolled " } else { "window " })
-            t.push_u64(id.to_u64()); t.push_byte(32); t.push_bytes(panel_name(id))
+            t.push_u64(id.to_u64()); t.push_byte(32); t.push_bytes(window_title(m.wins[id.to_u64()-1]))
         }
         t.push_str("\nF1 palette\nF2 deskbar")
         if !shelf.search { t.push_str("\nAlt+Tab alttab") }

@@ -1,0 +1,39 @@
+namespace rb
+
+const MAX_W:u64=3840
+const MAX_H:u64=2160
+const MAX_PIXELS:u64=33177600
+fn dimensions(w:u64,h:u64) -> bool { w>0 && w<=MAX_W && h>0 && h<=MAX_H }
+
+// RBM1 bundles one interval of interleaved S16LE stereo with its picture.
+// The first sample of each interval is the display timestamp, in 48 kHz ticks.
+const RATE:u64=48000
+const AUDIO_HEADER:u64=12
+const AUDIO_LIMIT:u64=AUDIO_HEADER+4*(RATE/10)
+fn audio_size(b:[u8],next:u64) -> u64 {
+    if b.len<AUDIO_HEADER || !std.bytes.eq(b[..4],b"RBM1") ||
+        std.bytes.load_u32_le(b,4).to_u64()!=next { return 0 }
+    let n=std.bytes.load_u32_le(b,8).to_u64()
+    if n<RATE/200 || n>RATE/10 || next+n>4294967295 { return 0 }
+    AUDIO_HEADER+4*n
+}
+fn interval(size:u64) -> u64 { (size-AUDIO_HEADER)/4 }
+fn valid_rgba(head:[u8],len:u64) -> bool {
+    if head.len<8 || !std.bytes.eq(head[..4],b"RBA1") { return false }
+    let w=std.bytes.load_u16_le(head,4).to_u64()
+    let h=std.bytes.load_u16_le(head,6).to_u64()
+    dimensions(w,h) && len==8+w*h*4
+}
+
+type MediaProof = u64 where self == 0
+fn media_counterexample() -> u64 {
+    if MAX_W*MAX_H*4!=MAX_PIXELS || AUDIO_LIMIT+20>32768 { return 1 }
+    for n:u64 in [0u64,239,240,480,800,1920,4800,4801] {
+        let b:[u8;12]=[82,66,77,49,1,0,0,0,(n%256).to_u8(),(n/256).to_u8(),0,0]
+        let size=audio_size(b,1)
+        if audio_size(b,0)!=0 || (size!=0)!=(n>=240 && n<=4800) { return 2 }
+        if size!=0 && (size>AUDIO_LIMIT || interval(size)!=n) { return 3 }
+    }
+    0
+}
+const MEDIA_OK:MediaProof=MediaProof(media_counterexample())

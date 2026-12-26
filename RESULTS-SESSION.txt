@@ -1,3 +1,48 @@
+Pi Zero 2 W and Apple silicon | Native windows and multiplexed PCM, 2026-12-26
+  Mac rbd-present       158088 bytes
+  SHA-256               39e8facc4a9b07b4ed76ba0812aa469942ca8c61dead946b161ce91a1b790bfb
+  Mac rbd-stream        535735 bytes
+  SHA-256               d809476ef36f69582124dd0e9490ba4341803a72f5c7e857c8f9da093ffb89c2
+  ARM64 rbd-present     129048 bytes
+  SHA-256               cec95766e437852a5ed029c437fa2c996250249be0b4871df8484a86ebd718e5
+  ARM64 rbd-stream      706664 bytes
+  SHA-256               9241fd6b44a5833cdb56abc3e934481461bfb423d7c5dcb4221fe4abdf3e17e1
+  ARM64 rbd-session     543096 bytes
+  SHA-256               d09fb35872761806db32685ec0608d957664b797313d4b66ce01fbb1ebaefaa6
+  Configuration         Disposable unprivileged test processes, separate Pi
+                        --view-headless session. Live HDMI desktop and boot unchanged.
+                        Native Mac AppKit window, real Pi ALSA HDMI device. Silence
+                        only for playback. Test sample extrema went to byte checks.
+  Mac to Pi             20 pictures, 320x180, 10 fps, private host, exact endpoint,
+                        96000 stereo sample frames at 48 kHz. Authenticated USB link
+                        into the RBD2 window. 20 submitted, no skips or restarts.
+                        Compared the entire 640x480 window in the composited desktop
+                        to expected pixels including letterbox bars. Checked the read-only
+                        label, local focus, capture refusal and independent close.
+  Pi to Mac             Six 320x180 chart drawings with silent PCM, share + draw.
+                        Five patches after the initial drawing. All six presented,
+                        28800 clock frames, no skips or restarts. Complete byte match
+                        against local replay. Framed output SHA-256
+                        b9a0e9d18005342d1f7177c2596d476034a9050a673a3399823ae378227206a3
+  Desktop               Virtual 1280x800 Pi desktop into the Mac window. DeskCalc
+                        returned 12 after 7 + 5. Six pictures, clean detach. Also
+                        submitted six local 3840x2160 drawings to the Mac window.
+  Clock                 First Pi release delayed about 215 ms in an early run.
+                        First-picture preroll and subsequent nonblocking release
+                        checks removed that restart in the runs above. On the Mac
+                        one 1.4 s interruption produced one restart. Two seconds at
+                        30 and 60 intervals/s with held images each produced ten
+                        picture submissions and 96000 clock frames, zero restarts.
+  Tests                 51 Blood stream tests, media_test.py --present,
+                        presentation_test.py --av, session_test.py, game_test.py
+                        and remote_test.py with the separate SSH adapter passed.
+                        Included malformed and partial input, clock gaps, wrong
+                        subsystem, unexpected audio and closed idle output.
+  Limits                Counters measure presentation calls and device timeline.
+                        No external measurement of display timing or audible sync.
+                        Audio requires host/view --av. No interactive desktop mixer.
+                        See platform/STREAM.md for the two local presentation paths.
+
 Pi Zero 2 W and Apple silicon | Native workload placement, 2026-12-26
   Mac rbd-stream        535703 bytes
   SHA-256               fe980daca1382013058240f33025f79fa702c28ca72411128aecfca2b2180825

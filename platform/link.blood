@@ -8,7 +8,7 @@ fn bridge(mut t:Transport,server:bool) needs { KeyOS,Stream,std.os.Libc } fails 
     let buf:[u8;32768]=[0u8;32768]
     defer std.mem.volatile_zero(mut buf)
     while tx>0 && rx>0 {
-        let ready=WaitPair { net:t.fd }
+        let ready=WaitSet { net:t.fd }
         let n=try { Stream.poll(mut ready,std.ffi.CNfds.from_u64(2),-1)? } catch {
             std.os.Errno { code }=>{ if code==std.os.EINTR { continue };fail std.os.Errno { code } },
         }

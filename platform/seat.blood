@@ -6,12 +6,14 @@ struct Seat {
     dirty:bool=true,closing:bool=false,tree:std.bytes.Bytes,
     buf:[u8;4096]=[0u8;4096],at:u64=0,end:u64=0
 }
-fn wait_event(net:i32,local:bool) -> bool needs { Stream } fails { std.os.Errno } {
+fn wait_event(net:i32,local:bool,viewer:bool) -> bool needs { Stream } fails { std.os.Errno } {
     loop {
-        let f=WaitPair { net,local:if local { 0 } else { -1 } }
-        let n=try { Stream.poll(mut f,std.ffi.CNfds.from_u64(2),-1)? } catch {
+        let f=WaitSet { net,sink:if viewer { 1 } else { -1 },local:if local { 0 } else { -1 } }
+        let n=try { Stream.poll(mut f,std.ffi.CNfds.from_u64(3),-1)? } catch {
             std.os.Errno { code }=>{ if code==std.os.EINTR { continue };fail std.os.Errno { code } },
         }
+        // A closed presenter must wake even an idle connection.
+        if f.closed!=0 { fail std.os.Errno { code:std.os.EPIPE } }
         if n>0 { return f.from_net!=0 }
     }
 }
@@ -55,7 +57,7 @@ fn capture(mut t:Transport,mut s:Seat,mut f:Frame) -> bool needs { Stream,KeyOS,
     loop {
         if s.closing { stream_write(1,b"return\n",monotonic()?+FRAME_LIMIT)?;return false }
         if !s.dirty {
-            if s.at==s.end && wait_event(t.fd,true)? {
+            if s.at==s.end && wait_event(t.fd,true,false)? {
                 t.end=monotonic()?+FRAME_LIMIT
                 let cmd=receive(mut t)?
                 forward(mut t,cmd.view_of(),mut s)?
