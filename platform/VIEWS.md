@@ -1,0 +1,104 @@
+# A session belongs to its user
+
+The server owns application processes, input routing, focus, layout and committed
+window state. A viewer can redraw an authorized window from a bounded display
+list with the same fonts and icons. The control tree identifies interactive elements. Custom graphics travel as
+drawing commands. Pointer targets and
+keyboard routing are projections of the same live session.
+
+Use a private pipe per session. Keep the physical desktop separate by default.
+Recording, replay history, plans, routines, scheduling and application knowledge
+belong to the optional user program. None belong to the display server.
+Separate Linux accounts provide separate file permissions. Two sessions under
+the same account still share that account's authority.
+
+## Implementation order
+
+1. Add an opt-in virtual session with explicit, versioned window snapshots.
+   Keep pixels off this channel. Fail closed on unsupported drawings.
+2. Redraw using only the endpoint's Blood rasterizer and pinned assets. Compare
+   against independent native frames and exercise malformed input.
+3. Attach bounded semantic state to the same commit as the drawing. Keep input
+   addressed to the server's current window generation and frame.
+4. Measure real windows before adding deltas, transport or additional adapters.
+
+## Private endpoint protocol
+
+Launch one Linux ARM64 `rbd-session --virtual` per user session with a private
+working directory, a mode 0700 `notes` directory and the normal five tools.
+Use dedicated stdin and stdout pipes. No listener or display device is needed.
+The application processes belong to the server. An independent `rbd-view`
+built by `./verify.sh` uses only Blood's standard I/O capability. Feed it
+one binary payload, close input, and use its complete RGBA8 output only if it
+exits successfully. Both ends need matching font and icon atlases.
+
+Send one line at a time. Read through asynchronous launch, frame and close
+events to the requested response. Consume each announced binary length exactly
+before returning to line parsing. A controller must keep draining the pipe.
+The operator can still use the original plain `tree` and `tray tree` commands.
+
+| Request | Response |
+|---|---|
+| `open DeskCalc` | Raise or start the application. Wait for its commit before inspecting it. |
+| `ui tree` | One JSON object for the focused client with window number, generation, frame and controls. Each control has an ID, name, role, screen bounds in x, y, width, height order, enabled and click flags. Selected, checked and value appear when applicable. |
+| `mouse tree` | Pointer position, capture target, window chrome and an optional one-use drag ticket. Read through `end`. |
+| `keyboard tree` | Current route and shell shortcuts through `end`. No key history. |
+| `click 4.2 7` | Activate the named control on the matching focused frame. The version here is an example. |
+| `type 4.3 text 123` | Queue text against a virtual window version. The same prefix accepts `key enter`. Refresh the tree to confirm the result. |
+| `scene` | `scene rbv1 window generation.epoch x y width height bytes` then one client drawing. |
+| `scene 4.3` | Same header, zero payload if the requested drawing is still current. Move the cached client area to the new coordinates. |
+| `screen` | `screen rbs1 bytes` followed by the active workspace at 1280 × 800, including wallpaper, decorations and Deskbar. Draw the pointer locally. |
+
+Treat `refused` as an unavailable observation or action. Refresh before retrying.
+A frame token is local to one connection. Flush caches on disconnect. Control
+ID 0 identifies the native content area. Named controls use their current unique
+name, including positional row names. Reinspect sorted or filtered lists before
+selection. Coordinates can change independently of the application epoch.
+The command channel itself has full user authority. Versions prevent stale
+interaction and confer no permissions.
+
+## Drawing and limits
+
+[The recorder](../src/drawing.blood) stores clipped fills, gradients, rounded
+rectangles, text runs, atlas icons, Q8 lines and discs, ring sectors, skies and
+shadows. Each RBV1 record has a 35-byte fixed part and bounded variable data.
+RBS1 wraps a shell drawing with one length-prefixed RBV1 per client slot in
+stack order. Only the shell can insert slots. The [decoder](../src/view_main.blood)
+bounds dimensions, coordinates, payloads, slot count and raster work. Limits
+are 128 KiB per drawing and 1 MiB per workspace. Validation failure produces
+no output. Virtual composition allocates neither a desktop-sized wallpaper
+raster nor a desktop-sized composition raster on the server. The existing
+sealed transfer buffers and server window allocations still exist.
+
+Use trusted endpoints for the **whole private session**. Drawing lists include
+text and may include occluded or clipped content. Inspection exposes the
+calculator value, while document and terminal values stay out of its JSON.
+A workspace snapshot is unsuitable for selective support sharing. Raw photo
+and video surfaces are unsupported. Virtual sessions disable speaker playback
+and screen capture. No agent history, remote authentication, network transport,
+revocation UI or bandwidth guarantee is supplied. The current viewer is a
+one-shot renderer. It sends nothing on a timer. A changed window requires a
+new window drawing and a full workspace request rebuilds the full snapshot.
+
+Qt and GTK fixtures publish toggle state over the client ABI. Their graphics
+still use local toolkit raster buffers. A browser must opt in to publish its
+own accessible text and form fields with stable IDs, screen transforms and
+secret-field redaction. The desktop has no DOM reader.
+
+## Reproduce the comparisons
+
+On a disposable Linux session directory with the ARM64 executable and tools,
+run the capture as an unprivileged user. Copy only the test stream to the
+endpoint over an existing authorized private channel. The capture harness opts
+the reference headless process into test pixel export and forwards only hashes
+of those pixels. Its second process sends actual drawing lists.
+
+```sh
+python3 tests/view_test.py --capture ./rbd-session platform/apps.h > views.test
+python3 tests/view_test.py --check ./bin/rbd-view < views.test
+python3 tests/view_test.py --gate ./bin/rbd-view
+```
+
+The test stream can contain real window contents. Keep it private. Live metrics,
+calendar time and storage availability can change between independent runs.
+[Session results](../RESULTS-SESSION.txt) distinguish live and fixed-input checks.

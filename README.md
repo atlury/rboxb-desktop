@@ -4,6 +4,10 @@ A BeOS-inspired desktop and private agent screens built in Blood. The interactiv
 
 The core uses integer rendering and standalone executables with limited Blood effects. Optional platform code connects to AppKit, Linux input, shared memory and DRM/KMS. Local operation has no dependency on an enterprise directory, Samba or AD.
 
+## Client-side drawing
+
+[Private virtual sessions](platform/VIEWS.md) can send a complete workspace or a focused window as Blood drawing commands. The endpoint redraws locally with the same fonts and icons. A matching window version lets the controller reuse a drawing after a move. The [Pi and Mac comparison](RESULTS-SESSION.txt) measures the payload and checks output pixels.
+
 ## Live Pi session
 
 The [USB trial](platform/PI.md#usb-desktop-trial) runs one display owner with 27 launchable clients, Deskbar and the switch palette. Tracker, StyledEdit, Terminal and DeskCalc open initially. The other 23 start on demand. [PORT.md](PORT.md) lists exactly what each app can do and the work left. Boot stays unchanged.

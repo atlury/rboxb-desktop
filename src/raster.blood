@@ -113,7 +113,7 @@ fn night_warmth_px(c: Rgba, warmth_pct: u8) -> Rgba {
     }
 }
 
-struct Framebuffer { width: u32, height: u32, pixels: std.bytes.Bytes, surface: std.SharedRwHandle, failed: bool=false }
+struct Framebuffer { width: u32, height: u32, pixels: std.bytes.Bytes, surface: std.SharedRwHandle, failed: bool=false, recording: bool=false }
 
 fn fb_new(width: u32, height: u32, bg: Rgba) -> Framebuffer {
     let px = std.bytes.Bytes.new()
@@ -142,6 +142,7 @@ fn opaque_word(c:Rgba) -> u32 {
 // A shared target has no private raster. Pin only for the span being drawn.
 // Losing a pin or a bounds check invalidates the frame before publication.
 fn fb_span(mut fb: Framebuffer, off: u64, bytes: u64, color: Rgba) {
+    if fb.recording { fb.failed=true; return }
     if fb.pixels.len()!=0 {
         let row=fb.pixels.slice_mut(off,off+bytes)
         let p=0u64
@@ -193,6 +194,7 @@ fn fb_put_px(mut fb: Framebuffer, x: i32, y: i32, src: Rgba) {
 fn fb_fill_rect(mut fb: Framebuffer, r: Rect, clip: Rect, color: Rgba) {
     let vis = rect_intersect(rect_intersect(r, clip), fb_bounds(fb))
     if rect_empty(vis) || color.a == 0 { return }
+    if fb.recording { view_op(mut fb,V_FILL,vis,vis,color,0,b""); return }
     for y: i32 in vis.y1..vis.y2 {
         let off=(y.to_u64()*fb.width.to_u64()+vis.x1.to_u64())*4
         fb_span(mut fb,off,(vis.x2-vis.x1).to_u64()*4,color)

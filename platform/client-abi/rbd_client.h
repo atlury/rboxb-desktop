@@ -16,6 +16,7 @@ extern "C" {
 #define RBD_OP_CLICK    4U
 #define RBD_OP_ACK      5U
 #define RBD_OP_SCAN     9U  // trusted VC4 peer, len is pitch or zero to retire
+#define RBD_OP_TYPED   11U  // keyboard input bound to the observed frame
 #define RBD_OP_SEAT    10U  // directed input, never accepted from a renderer
 typedef struct { uint16_t type,code; int32_t value; } RbdGameEvent;
 enum { RBD_FOCUS=0, RBD_FREE=0, RBD_GRAB=1, RBD_DIRECT=2 };
@@ -27,12 +28,18 @@ enum { RBD_FOCUS=0, RBD_FREE=0, RBD_GRAB=1, RBD_DIRECT=2 };
 #define RBD_ROLE_WINDOW 0U
 #define RBD_ROLE_BUTTON 1U
 #define RBD_ROLE_LABEL  2U
+#define RBD_ROLE_TAB    3U
+#define RBD_ROLE_ROW    4U
+#define RBD_ROLE_CHECK  5U
+#define RBD_ROLE_FIELD  6U
 
 #define RBD_FLAG_VISIBLE 1U
 #define RBD_FLAG_ENABLED 2U
 #define RBD_FLAG_OPTION 4U
 #define RBD_FLAG_NOTICE 8U
 #define RBD_FLAG_SWITCH 16U
+#define RBD_FLAG_SELECTED 32U
+#define RBD_FLAG_CHECKED 64U
 enum { PANEL_NODES=48 };
 
 typedef struct {

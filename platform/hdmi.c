@@ -30,7 +30,7 @@ static unsigned W,H;
 static int card;
 static uint32_t connector, crtc, plane, fb_prop, format;
 static drmModeModeInfo mode;
-static int linkfd=-1, headless;
+static int linkfd=-1, headless, virtual_view;
 struct page { uint32_t fb, pitch; uint8_t *data; };
 static struct page pages[2];
 static uint64_t flips;
@@ -375,6 +375,8 @@ int rbd_capture(const unsigned char *rgb,size_t n) {
 int rbd_start(int action) {
     if (prctl(PR_SET_DUMPABLE,0) || prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)) return -1;
     setvbuf(stdout,NULL,_IONBF,0);
+    virtual_view=action==6;
+    if (virtual_view) action=2;
     direct=action==5;
     const char *trace=getenv("RBD_FLIP_TRACE");
     trace_flips=trace && !strcmp(trace,"1");
@@ -444,6 +446,7 @@ int rbd_under(uint8_t *pixels,size_t len,int x,int y,int w,int h,int moving) {
 static int queued;
 static struct area pending;
 int rbd_show(const uint8_t *rgba,size_t len,int x,int y,int width,int height) {
+    if (virtual_view) return 0;
     if (len!=4*W*H || x<0 || y<0 || width<1 || height<1 ||
         width>(int)W-x || height>(int)H-y) return -1;
     if (headless) { printf("damage %d %d %d %d\n",x,y,width,height); return 0; }
@@ -600,7 +603,8 @@ int rbd_launch(unsigned id,unsigned w,unsigned h) {
     if (pid<0) { close(f[0]); return -1; }
     struct client *c=clients+id;
     c->pidfd=syscall(SYS_pidfd_open,pid,0);
-    uint32_t size[2]={w+h*65536,night};
+    c->panel.recording=virtual_view && id<=NATIVE_CLIENTS;
+    uint32_t size[2]={w+h*65536,night|2*c->panel.recording};
     if (c->pidfd<0 || !(c->front=calloc(w*h,4)) ||
         (id<=NATIVE_CLIENTS && TEMP_FAILURE_RETRY(send(f[0],&size,sizeof size,MSG_DONTWAIT|MSG_NOSIGNAL))!=sizeof size) ||
         rbd_offer(&c->panel.win,f[0],id,w,h)) {
@@ -621,13 +625,14 @@ int rbd_launch(unsigned id,unsigned w,unsigned h) {
 }
 
 int rbd_copy(unsigned id,uint8_t *dst,size_t len,int x,int y) {
-    if (id<APP_TRACKER || id>CLIENTS || !clients[id].front || len!=4*W*H) return -1;
+    if (id<APP_TRACKER || id>CLIENTS || !clients[id].front || len!=(virtual_view?0:4*W*H)) return -1;
     struct client *c=clients+id;
     RbdClientWin *w=&c->panel.win;
     if (c->next.size) return 0;
     if (x<0 || y<0 || (int)w->width>(int)W-x || (int)w->height>(int)H-y) return -1;
     c->x=x; c->y=y;
     if (w->epoch==1) return 0;
+    if (virtual_view) return 1;
     for (unsigned j=0;j<w->height;j++)
         memcpy(dst+4*((j+y)*W+x),c->front+4*j*w->width,4*w->width);
     return 1;
@@ -655,15 +660,99 @@ int rbd_ticket(unsigned id,const uint8_t *token,size_t n) {
 }
 
 // Only the local controller can request this listing. Never log field values.
-int rbd_tree(unsigned id) {
+static void emit_bytes(const void *data,size_t n) {
+    if (n && fwrite(data,1,n,stdout)!=n) _exit(1);
+}
+
+// One private virtual workspace in back-to-front order. The shell chooses
+// all slots. A renderer can neither add slots nor request another window.
+int rbd_screen(const uint8_t *shell,size_t len,const uint8_t *ids,size_t count) {
+    if (!headless) return -1;
+    if (!virtual_view) {
+        if (!getenv("RBD_TEST_PIXELS") || len!=4*W*H) return -1;
+        printf("screen rgba %zu\n",len);
+        emit_bytes(shell,len);
+        return 0;
+    }
+    if (len>RBD_DRAW_LIMIT || count>NATIVE_CLIENTS) return -1;
+    size_t total=len+8;
+    for (size_t i=0;i<count;i++) {
+        if (!ids[i] || ids[i]>NATIVE_CLIENTS) return -1;
+        const struct client *c=clients+ids[i];
+        const RbdPanel *p=&c->panel;
+        if (!c->front || c->next.size || p->staged || p->awaiting || !p->count || !p->drawing) return -1;
+        total+=4+p->drawing;
+    }
+    if (total>1048576) return -1;
+    uint32_t n=len;
+    printf("screen rbs1 %zu\n",total);
+    emit_bytes("RBS1",4);
+    emit_bytes(&n,4);
+    emit_bytes(shell,len);
+    for (size_t i=0;i<count;i++) {
+        const struct client *c=clients+ids[i];
+        n=c->panel.drawing;
+        emit_bytes(&n,4);
+        emit_bytes(c->front,n);
+    }
+    return 0;
+}
+
+static void quoted(const char *s) {
+    putchar('"');
+    for (;*s;s++) {
+        if (*s=='"' || *s=='\\') putchar('\\');
+        putchar(*s);
+    }
+    putchar('"');
+}
+
+static void inspect_tree(const struct client *c,const char *version) {
+    const RbdPanel *p=&c->panel;
+    static const char *const roles[]={"window","button","label","tab","row","checkbox","field"};
+    printf("{\"window\":%u,\"generation\":%llu,\"frame\":\"%s\",\"controls\":[",
+        p->win.win_id,(unsigned long long)p->grant,version);
+    for (unsigned i=0;i<p->count;i++) {
+        const RbdNode *n=p->nodes+i;
+        printf("%s{\"id\":",i?",":"");
+        if (!i && p->win.win_id<=NATIVE_CLIENTS) printf("0"); else quoted(n->name);
+        printf(",\"name\":"); quoted(n->name);
+        printf(",\"role\":\"%s\",\"bounds\":[%d,%d,%d,%d],\"enabled\":%s,\"click\":%s",
+            roles[n->role],c->x+n->x1,c->y+n->y1,n->x2-n->x1,n->y2-n->y1,
+            n->flags&RBD_FLAG_ENABLED?"true":"false",rbd_actionable(n)?"true":"false");
+        if (n->role==RBD_ROLE_TAB || n->role==RBD_ROLE_ROW || n->role==RBD_ROLE_CHECK)
+            printf(",\"selected\":%s",n->flags&RBD_FLAG_SELECTED?"true":"false");
+        if (n->role==RBD_ROLE_CHECK) printf(",\"checked\":%s",n->flags&RBD_FLAG_CHECKED?"true":"false");
+        if (!i && n->role==RBD_ROLE_FIELD && p->recording && p->value[0]) { printf(",\"value\":"); quoted(p->value); }
+        putchar('}');
+    }
+    puts("]}");
+}
+
+int rbd_tree(unsigned id,int kind,const uint8_t *known,size_t len) {
     if (id<APP_TRACKER || id>CLIENTS || !clients[id].front) return -1;
     struct client *c=clients+id;
     RbdPanel *p=&c->panel;
     if (c->next.size || !p->count) { puts("refused"); return -1; }
+    if (kind) {
+        if (p->awaiting || p->staged) { puts("refused"); return -1; }
+        char version[48];
+        size_t k=snprintf(version,sizeof version,"%llu.%u",(unsigned long long)p->grant,p->win.epoch);
+        if (kind==1) { inspect_tree(c,version); return 0; }
+        // Drawing data goes only to the requesting private virtual session.
+        // Native RGBA is available solely to the independent headless test harness.
+        int ref=headless && !virtual_view && getenv("RBD_TEST_PIXELS");
+        if (!ref && (!p->recording || !p->drawing)) { puts("refused"); return -1; }
+        unsigned bytes=ref?p->win.size:p->drawing;
+        if (len==k && !memcmp(known,version,k)) bytes=0;
+        printf("scene %s %u %s %d %d %u %u %u\n",ref?"rgba":"rbv1",id,version,c->x,c->y,p->win.width,p->win.height,bytes);
+        emit_bytes(c->front,bytes);
+        return 0;
+    }
     printf("window %u %llu.%u\n",id,(unsigned long long)p->grant,p->win.epoch);
     for (unsigned i=0;i<p->count;i++) {
         const RbdNode *n=&p->nodes[i];
-        printf("%s %d %d %d %d ",n->role==RBD_ROLE_BUTTON?"button":"label",
+        printf("%s %d %d %d %d ",rbd_actionable(n)?"button":"label",
             c->x+n->x1,c->y+n->y1,n->x2-n->x1,n->y2-n->y1);
         for (const unsigned char *s=(const unsigned char *)n->name;*s;s++)
             putchar(*s>=32 && *s<=126?*s:'?');
@@ -692,7 +781,7 @@ int rbd_hit(unsigned id,int x,int y) {
     const char *name=NULL;
     for (unsigned i=0;i<p->count;i++) {
         RbdNode *n=p->nodes+i;
-        if (n->role!=RBD_ROLE_BUTTON || x<c->x+n->x1 || x>=c->x+n->x2 ||
+        if (!rbd_actionable(n) || x<c->x+n->x1 || x>=c->x+n->x2 ||
             y<c->y+n->y1 || y>=c->y+n->y2) continue;
         if (name) return 0;
         name=n->name;
@@ -716,13 +805,28 @@ int rbd_input(unsigned id,const uint8_t *data,size_t n) {
         return -1;
     }
     if (id>NATIVE_CLIENTS && clients[id].pidfd>=0) return -1;
-    RbdWireHdr h={RBD_PROTO_MAGIC,RBD_OP_INPUT,id,w->epoch,n};
+    int typed=n>=5 && !memcmp(data,"type ",5);
+    if (typed) {
+        const RbdPanel *p=&clients[id].panel;
+        char tag[48];
+        size_t k=snprintf(tag,sizeof tag,"type %llu.%u ",(unsigned long long)p->grant,w->epoch);
+        if (!p->recording || clients[id].next.size || p->awaiting || p->staged || k>=n ||
+            memcmp(data,tag,k) || memchr(data,0,n) ||
+            !((n-k>4 && !memcmp(data+k,"key ",4)) || (n-k>5 && !memcmp(data+k,"text ",5)))) {
+            puts("refused");
+            return -1;
+        }
+        data+=k;
+        n-=k;
+    }
+    RbdWireHdr h={RBD_PROTO_MAGIC,typed?RBD_OP_TYPED:RBD_OP_INPUT,id,w->epoch,n};
     struct iovec v[]={{&h,sizeof h},{(void *)data,n}};
     struct msghdr msg={.msg_iov=v,.msg_iovlen=2};
     if (sendmsg(w->sock,&msg,MSG_NOSIGNAL|MSG_DONTWAIT)!=(ssize_t)(sizeof h+n)) {
         puts("input refused");
         return -1;
     }
+    if (typed) puts("queued");
     return 0;
 }
 

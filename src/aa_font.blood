@@ -150,6 +150,7 @@ fn fb_blend_cov(mut fb: Framebuffer, x: i32, y: i32, col: Rgba, cov: u8, clip: R
 
 // Smooth anti-aliased vertical linear gradient fill (exact rounded interpolation).
 fn aa_fill_grad_v(mut fb: Framebuffer, r: Rect, clip: Rect, top: Rgba, bot: Rgba) {
+    if fb.recording { view_op(mut fb,V_GRAD,r,clip,top,opaque_word(bot),b""); return }
     let fw = fb.width.to_i32()
     let fh = fb.height.to_i32()
     let x1 = if r.x1 > clip.x1 { r.x1 } else { clip.x1 }
@@ -205,6 +206,7 @@ fn cov_from_sdf_q8(d_q8: i64) -> u8 {
 // Smooth anti-aliased rounded rectangle fill (solid color).
 // Splits opaque interior into <=3 row-span fb_fill_rect calls; only 4 rad*rad corners run SDF!
 fn aa_fill_rrect(mut fb: Framebuffer, r: Rect, rad_px: i32, col: Rgba, clip: Rect) {
+    if fb.recording { view_op(mut fb,V_ROUND,r,clip,col,rad_px.to_u32(),b""); return }
     let x1 = if r.x1 > clip.x1 { r.x1 } else { clip.x1 }
     let y1 = if r.y1 > clip.y1 { r.y1 } else { clip.y1 }
     let x2 = if r.x2 < clip.x2 { r.x2 } else { clip.x2 }
@@ -260,6 +262,7 @@ fn aa_fill_rrect(mut fb: Framebuffer, r: Rect, rad_px: i32, col: Rgba, clip: Rec
 // Smooth anti-aliased 1px rounded rectangle border stroke.
 // Skips strictly interior pixels outside the 2px border/corner bands (100% bit-identical).
 fn aa_stroke_rrect(mut fb: Framebuffer, r: Rect, rad_px: i32, col: Rgba, clip: Rect) {
+    if fb.recording { view_op(mut fb,V_EDGE,r,clip,col,rad_px.to_u32(),b""); return }
     if r.x2 <= r.x1 || r.y2 <= r.y1 || col.a == 0 { return }
     let x1 = if r.x1 - 1 > clip.x1 { r.x1 - 1 } else { clip.x1 }
     let y1 = if r.y1 - 1 > clip.y1 { r.y1 - 1 } else { clip.y1 }
@@ -319,6 +322,7 @@ fn aa_stroke_rrect(mut fb: Framebuffer, r: Rect, rad_px: i32, col: Rgba, clip: R
 
 // Smooth anti-aliased filled circle (Q8 center & radius).
 fn aa_fill_circle_q8(mut fb: Framebuffer, cx_q8: i64, cy_q8: i64, rad_q8: i64, col: Rgba, clip: Rect) {
+    if fb.recording { view_op(mut fb,V_DISC,Rect { x1:cx_q8.to_i32(),y1:cy_q8.to_i32() },clip,col,rad_q8.to_u32(),b""); return }
     let min_x = ((cx_q8 - rad_q8 - 256) >> 8).to_i32()
     let max_x = ((cx_q8 + rad_q8 + 512) >> 8).to_i32()
     let min_y = ((cy_q8 - rad_q8 - 256) >> 8).to_i32()
@@ -339,6 +343,7 @@ fn aa_fill_circle_q8(mut fb: Framebuffer, cx_q8: i64, cy_q8: i64, rad_q8: i64, c
 
 // Smooth soft multi-ring drop shadow beneath a rounded window rect.
 fn aa_draw_shadow(mut fb: Framebuffer, r: Rect, rad: i32, spread: i32, max_a: u8, oy: i32, clip: Rect) {
+    if fb.recording { view_op(mut fb,V_SHADOW,r,clip,Rgba { r:rad.to_u8(),g:spread.to_u8(),b:oy.to_u8(),a:max_a },0,b""); return }
     if spread <= 0 || max_a == 0 { return }
     let sr = rect_new(r.x1 - spread, r.y1 - spread + oy, r.x2 + spread, r.y2 + spread + oy)
     let x1 = if sr.x1 > clip.x1 { sr.x1 } else { clip.x1 }
@@ -435,6 +440,7 @@ fn aa_line_q8_cov(mut buf: [u8; 480], bw: i32, bh: i32, ax: i64, ay: i64, bx: i6
 
 // Direct framebuffer capsule line (for icons, UI carets, charts, vector arrows).
 fn aa_fb_line_q8(mut fb: Framebuffer, ax: i64, ay: i64, bx: i64, by: i64, rad_q8: i64, col: Rgba, clip: Rect) {
+    if fb.recording { view_op(mut fb,V_LINE,Rect { x1:ax.to_i32(),y1:ay.to_i32(),x2:bx.to_i32(),y2:by.to_i32() },clip,col,rad_q8.to_u32(),b""); return }
     let abx = bx - ax; let aby = by - ay
     let len2 = abx * abx + aby * aby
     let min_x = (((if ax < bx { ax } else { bx }) - rad_q8 - 256) >> 8).to_i32()
@@ -613,6 +619,7 @@ fn aa_draw_glyph(mut fb: Framebuffer, ox: i32, oy: i32, ch: u8, size_px: i32, bo
 }
 
 fn aa_draw_text(mut fb: Framebuffer, x: i32, y: i32, s: [u8], size_px: i32, bold: bool, col: Rgba, clip: Rect) {
+    if fb.recording { view_op(mut fb,V_TEXT,Rect { x1:x,y1:y,x2:size_px,y2:if bold { 1 } else { 0 } },clip,col,0,s); return }
     let cx = x
     let prev = 0u8
     for i: u64 in 0..s.len {

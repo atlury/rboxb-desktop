@@ -23,6 +23,7 @@ class Store final : public QPlatformBackingStore {
     RbdClientWin panel{};
     QImage pixels, last;
     QByteArray lastAction;
+    int lastChecked=-1;
     QSocketNotifier input{3,QSocketNotifier::Read};
     QAbstractButton *button() const {
         for (auto *w: QApplication::topLevelWidgets())
@@ -52,10 +53,12 @@ public:
         auto *b=button();
         if (!b || size_t(pixels.sizeInBytes())!=panel.size) qFatal("Invalid RBD panel");
         QByteArray name=b->isVisible() && b->isEnabled()?b->accessibleName().toUtf8():QByteArray();
-        if (pixels==last && name==lastAction) return;
+        int checked=b->isCheckable()?int(b->isChecked()):-1;
+        if (pixels==last && name==lastAction && checked==lastChecked) return;
+        lastChecked=checked;
         lastAction=name;
         memcpy(rbd_win_back_pixels(&panel),pixels.constBits(),panel.size);
-        if ((!name.isEmpty() && rbd_button(&panel,name.constData(),0,0,PANEL_W,PANEL_H)) ||
+        if ((!name.isEmpty() && rbd_toggle(&panel,name.constData(),0,0,PANEL_W,PANEL_H,checked)) ||
             rbd_win_commit(&panel) || rbd_win_wait_release(&panel,2000))
             return QCoreApplication::exit(1);
         last=pixels;

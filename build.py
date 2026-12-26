@@ -3,9 +3,10 @@ from pathlib import Path
 import fcntl, hashlib, os, platform, shutil, subprocess as sp, sys, tempfile
 
 ROOT = Path(__file__).resolve().parent
-CORE_MODULES = ["check", "theme", "region", "layout", "scene", "font", "raster", "vector", "wire", "display", "deskcalc", "vt500", "query", "desk", "auth", "share", "pqc", "linux_abi", "pma", "kit", "tile", "atlas", "hvif", "extras", "live", "audio", "compositor", "apps2", "bfs_wal", "codec_ext", "live24", "deep", "kit_ext", "query_ext", "gfx_ext", "font_gpos", "deflate_dyn", "daemon_core", "aa_font", "ui_theme_icons", "ui_desktop", "beos_rt", "sandbox_rt", "olo_live", "enterprise_rt", "perf_rt"]
+CORE_MODULES = ["check", "theme", "region", "layout", "scene", "font", "raster", "drawing", "vector", "wire", "display", "deskcalc", "vt500", "query", "desk", "auth", "share", "pqc", "linux_abi", "pma", "kit", "tile", "atlas", "hvif", "extras", "live", "audio", "compositor", "apps2", "bfs_wal", "codec_ext", "live24", "deep", "kit_ext", "query_ext", "gfx_ext", "font_gpos", "deflate_dyn", "daemon_core", "aa_font", "ui_theme_icons", "ui_desktop", "beos_rt", "sandbox_rt", "olo_live", "enterprise_rt", "perf_rt"]
 TARGETS = {
     "rbd-core": (CORE_MODULES + ["main"], [".Stdio"]),
+    "rbd-view": (CORE_MODULES + ["view_main"], [".Stdio"]),
     "rbd-render": (CORE_MODULES + ["render_main"], [".Stdio", ".Env"]),
     "olo-screen": (CORE_MODULES + ["olo_main"], [".Stdio", ".Env"]),
     "rbd-desk": (CORE_MODULES + ["desk_main"], [".Stdio", ".Env"]),
@@ -27,9 +28,9 @@ def package(folder: Path, target: str = "rbd-core", extra_ffi: str = ""):
     for mod in mods:
         shutil.copyfile(ROOT / "src" / f"{mod}.blood", folder / f"{mod}.blood")
     if "aa_font" in mods:
-        # Only the live session ships the fixed-size text atlas. Portable targets use strokes.
+        # The live session and its independent viewer ship the fixed-size text atlas. Portable targets use strokes.
         atlas = bytes(1)
-        if target == "rbd-session":
+        if target in ("rbd-session","rbd-view"):
             atlas = (ROOT / "platform/fonts/ui.rba").read_bytes()
             if hashlib.sha256(atlas).hexdigest() != "4a3877ad218949af62234110096834d85a9e5b368b5ec35996b97ae2f31d132f":
                 raise ValueError("unexpected UI atlas")
@@ -155,6 +156,7 @@ def verify():
             print("Run:", out_line, flush=True)
             report.append("Binary run: " + out_line)
         for label, script, args in [
+            ("endpoint replay", "view_test.py", ["--gate",str(stage / "rbd-view")]),
             ("golden PNG checks", "golden.py", [str(stage / "rbd-render")]),
             ("olo-screen agent checks", "olo_test.py", [str(stage / "olo-screen")]),
             ("rbd-desk suite checks", "desk_test.py", [str(stage / "rbd-desk")]),

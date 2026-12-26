@@ -5,10 +5,11 @@ extern service PanelIO {
     fn look() -> i32 = "rbd_look"
     fn size() -> i32 = "rbd_size"
     fn wait(mut data: [u8]) -> i32 = "rbd_wait"
-    fn button(name: [u8],command: [u8],x: i32,y: i32,r: i32,b: i32) -> i32 = "rbd_button_action"
+    fn button(name: [u8],command: [u8],role:u32,state:u32,x: i32,y: i32,r: i32,b: i32) -> i32 = "rbd_button_action"
     fn take() -> i32 = "rbd_take"
     fn trim() -> i32 = "rbd_trim"
-    fn post(dirty: i32) -> i32 = "rbd_post"
+    fn display(value:[u8],x:i32,y:i32,r:i32,b:i32) -> i32 = "rbd_display"
+    fn post(dirty: i32,plan:[u8]) -> i32 = "rbd_post"
     fn frame(mut rgb: [u8]) -> i32 = "rbd_frame"
     fn extract(data: [u8]) -> i32 = "rbd_extract"
     fn fetch(cmd: [u8], mut data: [u8]) -> i32 = "rbd_fetch"
@@ -137,7 +138,17 @@ fn panel_action(mut app: PanelState,line: [u8],height: i32) -> bool needs { Pane
 }
 
 fn bind_action(name: [u8],command: [u8],box: Rect) needs { PanelIO } {
-    let _=PanelIO.button(name,command,box.x1,box.y1,box.x2,box.y2)
+    bind_control(name,command,box,1,0)
+}
+
+const CTRL_TAB:u32=3
+const CTRL_ROW:u32=4
+const CTRL_CHECK:u32=5
+const CTRL_SELECTED:u32=32
+const CTRL_CHECKED:u32=64
+
+fn bind_control(name:[u8],cmd:[u8],box:Rect,role:u32,state:u32) needs { PanelIO } {
+    let _=PanelIO.button(name,cmd,role,state,box.x1,box.y1,box.x2,box.y2)
 }
 
 fn bind_menu(mut x: i32,label: [u8],cmd: [u8]) needs { PanelIO } {
@@ -201,6 +212,7 @@ fn paint_calc(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs { Pa
         else if error==CALC_ERR_OVERFLOW { b"Number too large"[..] }
         else if error!=CALC_OK { b"Check expression"[..] }
         else if expr.len==0 { b"0"[..] } else { expr }
+    let _=PanelIO.display(value,display.x1,display.y1,display.x2,display.y2)
     let size=if aa_text_width(value,21)>c.x2-56 { 14 } else { 21 }
     let left=display.x2-12-aa_text_width(value,size)
     let past=app.last.buf[..app.last.gap_start]
@@ -241,7 +253,7 @@ fn run_panel() -> u8 needs { PanelIO, std.sys.Fs, std.os.Libc } {
     else if id>=PANEL_EXPANDER { accessory_start(mut app) }
     else if id>PANEL_CALC && !is_document(app.id) { utility_refresh(mut app,b"refresh") }
     if id==PANEL_TERM { run_tool(mut app,b"uname") }
-    let t=desk_theme(PanelIO.look()==1)
+    let t=desk_theme((PanelIO.look()&1)==1)
     let image=std.bytes.Bytes.new()
     if id==PANEL_VIEWER || id==PANEL_MEDIA {
         let row: [u8;960]=[0u8;960]
@@ -270,12 +282,13 @@ fn panel_surface(mut app:PanelState,mut t:UiTheme,mut image:std.bytes.Bytes) -> 
     let width=(size%65536).to_u32()
     let height=(size/65536).to_u32()
     if map.len()!=width.to_u64()*height.to_u64()*4 { return 1 }
-    let fb=Framebuffer { width,height,pixels:std.bytes.Bytes.new(),surface:map.handle() }
+    let fb=Framebuffer { width,height,pixels:std.bytes.Bytes.new(),surface:map.handle(),recording:PanelIO.look()>=2 }
     let c=fb_bounds(fb)
     let data: [u8;96]=[0u8;96]
     loop {
         if id==PANEL_PREFS && app.status>=0 { t=desk_theme(app.data[0]==1) }
         bind_action(b"",b"",Rect {})
+        if fb.recording { view_start(mut fb) }
         fb_fill_rect(mut fb,c,c,t.panel)
         if id>=PANEL_TODO { paint_extra(mut fb,app,t,c) }
         else if id==PANEL_TRACKER { paint_tracker(mut fb,app,t,c) }
@@ -283,7 +296,10 @@ fn panel_surface(mut app:PanelState,mut t:UiTheme,mut image:std.bytes.Bytes) -> 
         else if id==PANEL_TERM || is_document(app.id) { paint_document(mut fb,app,t,c) }
         else if id>=PANEL_EXPANDER { paint_accessory(mut fb,mut app,t,c,mut image) }
         else { paint_utility(mut fb,app,t,c) }
-        if fb.failed || PanelIO.post(if app.status<0 || (id==PANEL_PREFS && app.status==2) || app.locked { -1 } else if app.dirty { 1 } else { 0 })!=0 { return 1 }
+        if fb.recording {
+            if fb.failed { fb.pixels.clear() } else { fb.pixels.push_byte(0) }
+        } else if fb.failed { return 1 }
+        if PanelIO.post(if app.status<0 || (id==PANEL_PREFS && app.status==2) || app.locked { -1 } else if app.dirty { 1 } else { 0 },fb.pixels.view_of())!=0 { return 1 }
         loop {
             let n=PanelIO.wait(mut data)
             if n==0 { continue }

@@ -1,0 +1,121 @@
+namespace rbd
+
+// RBV1 uses the same coordinates, Q8 coverage, fonts and icons on both ends.
+// One independent client area. No executable expressions or external resources.
+const VIEW_LIMIT:u64=131072
+const V_FILL:u8=1
+const V_ROUND:u8=2
+const V_EDGE:u8=3
+const V_GRAD:u8=4
+const V_TEXT:u8=5
+const V_ICON:u8=6
+const V_DISC:u8=7
+const V_LINE:u8=8
+const V_RING:u8=9
+
+fn view_start(mut fb:Framebuffer) {
+    fb.pixels.clear()
+    fb.failed=false
+    fb.pixels.push_str("RBV1")
+    push_le16(mut fb.pixels,fb.width.to_u16())
+    push_le16(mut fb.pixels,fb.height.to_u16())
+}
+
+fn view_op(mut fb:Framebuffer,op:u8,r:Rect,clip:Rect,col:Rgba,arg:u32,data:[u8]) {
+    let c=rect_intersect(fb_bounds(fb),clip)
+    if fb.failed || rect_empty(c) { return }
+    if data.len>4096 || fb.pixels.len()+36+data.len>VIEW_LIMIT { fb.failed=true; return }
+    fb.pixels.push_byte(op)
+    let q=[r.x1,r.y1,r.x2,r.y2]
+    for i:u64 in 0..4 {
+        if q[i]< -1048576 || q[i]>1048576 { fb.failed=true; return }
+        push_u32_le_w(mut fb.pixels,(q[i]+1048576).to_u32())
+    }
+    push_le16(mut fb.pixels,c.x1.to_u16())
+    push_le16(mut fb.pixels,c.y1.to_u16())
+    push_le16(mut fb.pixels,c.x2.to_u16())
+    push_le16(mut fb.pixels,c.y2.to_u16())
+    fb.pixels.push_byte(col.r); fb.pixels.push_byte(col.g)
+    fb.pixels.push_byte(col.b); fb.pixels.push_byte(col.a)
+    push_u32_le_w(mut fb.pixels,arg)
+    push_le16(mut fb.pixels,data.len.to_u16())
+    fb.pixels.push_bytes(data)
+}
+
+// Clockwise from twelve o'clock. A boundary of one full turn includes every pixel.
+fn before_cut(dx:i64,dy:i64,turn:u64,s:i64,co:i64) -> bool {
+    if turn==0 || turn>=4294967296 { return turn!=0 }
+    if (dx<0)!=(turn>=2147483648) { return dx>0 }
+    dx*co+dy*s<0
+}
+
+fn view_ring(mut fb:Framebuffer,x:i32,y:i32,rad:i32,blue:u64,gold:u64,accent:Rgba,c:Rect) {
+    if fb.recording {
+        let stops=std.bytes.Bytes.new()
+        push_u32_le_w(mut stops,(blue&4294967295).to_u32())
+        push_u32_le_w(mut stops,(gold&4294967295).to_u32())
+        view_op(mut fb,V_RING,Rect { x1:x,y1:y,x2:rad },c,accent,(blue>>32).to_u32()+2*(gold>>32).to_u32(),stops.view_of())
+        return
+    }
+    let bs=sin_q15_u32(blue)
+    let bc=sin_q15_u32(blue+1073741824)
+    let gs=sin_q15_u32(gold)
+    let gc=sin_q15_u32(gold+1073741824)
+    let inner=rad*2/3
+    for py:i32 in y-rad..y+rad {
+        let dy=(py-y).to_i64()*256+128
+        for px:i32 in x-rad..x+rad {
+            let dx=(px-x).to_i64()*256+128
+            let d=isqrt_u64((dx*dx+dy*dy).to_u64()).to_i64()
+            let outer=d-rad.to_i64()*256
+            let hole=inner.to_i64()*256-d
+            if hole>=128 || outer>=128 { continue }
+            let j=if before_cut(dx,dy,blue,bs,bc) { 0u64 } else if before_cut(dx,dy,gold,gs,gc) { 1u64 } else { 2u64 }
+            fb_blend_cov(mut fb,px,py,if j==0 { accent } else if j==1 { c_hex(0xe3a438) } else { c_hex(0x36a178) },cov_from_sdf_q8(if outer>hole { outer } else { hole }),c)
+        }
+    }
+}
+
+const V_SKY:u8=10
+const V_SHADOW:u8=11
+const V_SLOT:u8=12
+
+fn paint_sky(mut fb: Framebuffer,night: bool,c: Rect) {
+    if fb.recording { view_op(mut fb,V_SKY,c,c,rgba_black(),if night { 1u32 } else { 0u32 },b""); return }
+    let w=c.x2-c.x1
+    let h=c.y2-c.y1
+    let profile: [i32;27]=[435,472,490,472,466,425,345,300,320,
+        520,575,600,581,580,537,510,488,436,
+        610,664,690,706,680,643,610,632,680]
+    for x: i32 in 0..w {
+        let u=x*100/w
+        let top=c_mix(c_hex(0xf9f9ff),c_hex(0x80b9fb),u.to_u32())
+        let edge=c_mix(c_hex(0xffdc91),c_hex(0xb1dcff),if u<52 { (u*100/52).to_u32() } else { 100u32 })
+        let a=(x*8%w)*256/w
+        let smooth=a*a*(768-2*a)/65536
+        let rim: [i32;3]=[0i32;3]
+        for j: i32 in 0..3 {
+            let k=(9*j+8*x/w).to_u64()
+            rim[j.to_u64()]=c.y1*256+(profile[k]*(256-smooth)+profile[k+1]*smooth)*h/1000
+        }
+        let y=rim[0]/256
+        aa_fill_grad_v(mut fb,rect_new(c.x1+x,c.y1,c.x1+x+1,y),c,if night { c_hex(0x0c1635) } else { top },if night { c_hex(0x706192) } else { edge })
+        let gold=(w-2*x)*h/(27*w)
+        let prev=if night { c_hex(0x706192) } else { edge }
+        if gold>0 {
+            let glow=c_mix(prev,c_hex(0xffe8ae),54)
+            prev=c_mix(prev,c_hex(0xffac10),if gold<12 { (gold*8).to_u32() } else { 96u32 })
+            aa_fill_grad_v(mut fb,rect_new(c.x1+x,y-gold,c.x1+x+1,y),c,if gold<12 { prev } else { glow },prev)
+        }
+        let colors: [u32;6]=[0xb8dbffu32,0x478aef,0x82c8ff,0x1357d5,0x317ff7,0x041b6c]
+        for j: u64 in 0..3 {
+            let l=rim[j]/256
+            let b=if j<2 { rim[j+1]/256 } else { c.y2 }
+            let shade=if night { 58u32 } else { 0u32 }
+            let bottom=c_mix(c_hex(colors[2*j+1]),c_hex(0x0b1031),shade)
+            aa_fill_grad_v(mut fb,rect_new(c.x1+x,l,c.x1+x+1,b),c,c_mix(c_hex(colors[2*j]),c_hex(0x221744),shade),bottom)
+            fb_blend_cov(mut fb,c.x1+x,l,prev,(rim[j]%256).to_u8(),c)
+            prev=bottom
+        }
+    }
+}

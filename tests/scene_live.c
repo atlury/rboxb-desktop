@@ -90,6 +90,10 @@ int main(int argc,char **argv) {
     pid_t a=launch(0,argc==3?argv[1]:argv[0]);
     pid_t b=launch(1,argc==3?argv[2]:argv[0]);
     pump(2,2);
+    if (argc==3) for (int i=0;i<2;i++) {
+        assert(panels[i].count==1 && panels[i].nodes[0].role==RBD_ROLE_CHECK);
+        assert(!(panels[i].nodes[0].flags&RBD_FLAG_CHECKED));
+    }
     int status;
     assert(!kill(a,SIGSTOP) && waitpid(a,&status,WUNTRACED)==a && WIFSTOPPED(status));
     memcpy(before,frame,sizeof frame);
@@ -106,6 +110,7 @@ int main(int argc,char **argv) {
     assert(!rbd_dispatch(&panels[0],10,2,"Toggle"));
     assert(rbd_dispatch(&panels[0],12,2,"Toggle")==1);
     pump(3,3);
+    if (argc==3) for (int i=0;i<2;i++) assert(panels[i].nodes[0].flags&RBD_FLAG_CHECKED);
     for (int y=0;y<PANEL_H;y++) memcpy(before+(2*y+1)*ROW,frame+(2*y+1)*ROW,ROW);
     assert(memcmp(before,frame,sizeof frame));
     for (int i=0;i<2;i++) {

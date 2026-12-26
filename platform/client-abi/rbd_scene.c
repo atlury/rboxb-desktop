@@ -5,6 +5,23 @@
 #include <string.h>
 #include <sys/socket.h>
 
+int rbd_actionable(const RbdNode *n) {
+    unsigned extra;
+    switch (n->role) {
+        case RBD_ROLE_BUTTON: extra=RBD_FLAG_SWITCH; break;
+        case RBD_ROLE_ROW: case RBD_ROLE_TAB: extra=RBD_FLAG_SELECTED; break;
+        case RBD_ROLE_CHECK: extra=RBD_FLAG_SELECTED|RBD_FLAG_CHECKED; break;
+        default: return 0;
+    }
+    return (n->flags&~extra)==(RBD_FLAG_VISIBLE|RBD_FLAG_ENABLED);
+}
+
+static int valid_node(const RbdNode *n) {
+    if (n->role==RBD_ROLE_LABEL || n->role==RBD_ROLE_FIELD)
+        return (n->flags&~(RBD_FLAG_OPTION|RBD_FLAG_NOTICE|RBD_FLAG_ENABLED))==RBD_FLAG_VISIBLE;
+    return rbd_actionable(n);
+}
+
 // Consume at most one packet per ready panel. Disconnect the panel on a negative result.
 int rbd_receive(RbdPanel *p, uint8_t *scene, size_t stride, size_t bytes) {
     RbdClientWin *w=&p->win;
@@ -19,8 +36,7 @@ int rbd_receive(RbdPanel *p, uint8_t *scene, size_t stride, size_t bytes) {
         for (unsigned i=0;i<count;i++) {
             const RbdNode *n=&p->staging[i];
             if (n->depth || n->subtree_len!=1 || !n->name[0] || !memchr(n->name,0,sizeof n->name) ||
-                (n->role!=RBD_ROLE_BUTTON && n->role!=RBD_ROLE_LABEL) ||
-                (n->role==RBD_ROLE_BUTTON && (n->flags&~RBD_FLAG_SWITCH)!=(RBD_FLAG_VISIBLE|RBD_FLAG_ENABLED)) ||
+                !valid_node(n) ||
                 n->x1<0 || n->y1<0 ||
                 n->x2<=n->x1 || n->y2<=n->y1 || (unsigned)n->x2>w->width || (unsigned)n->y2>w->height) return -1;
             for (const unsigned char *s=(const unsigned char *)n->name;*s;s++)
@@ -41,7 +57,21 @@ int rbd_receive(RbdPanel *p, uint8_t *scene, size_t stride, size_t bytes) {
     }
     if (h.op!=RBD_OP_COMMIT || w->epoch==UINT32_MAX || h.epoch!=w->epoch+1 ||
         h.len!=w->back) return -1;
-    for (unsigned y=0;y<w->height;y++)
+    if (p->recording) {
+        // Snapshot the length once. Never trust the renderer's shared bytes after release.
+        const uint8_t *src=w->pixels[w->back];
+        uint32_t n;
+        if (w->size<RBD_DRAW_HEADER) return -1;
+        memcpy(&n,src,sizeof n);
+        if (n>RBD_DRAW_LIMIT || n>w->size-RBD_DRAW_HEADER) return -1;
+        memcpy(p->value,src+4,128);
+        p->value[128]=0;
+        for (unsigned i=0;p->value[i];i++) if (p->value[i]<32 || p->value[i]>126) return -1;
+        memcpy(scene,src+RBD_DRAW_HEADER,n);
+        if (n && (n<44 || memcmp(scene,"RBV1",4) || scene[4]+256u*scene[5]!=w->width ||
+            scene[6]+256u*scene[7]!=w->height || scene[n-1])) return -1;
+        p->drawing=n;
+    } else for (unsigned y=0;y<w->height;y++)
         memcpy(scene+y*stride,w->pixels[w->back]+y*row,row);
     // A tree is authoritative only with its corresponding commit.
     p->count=p->staged;
@@ -69,8 +99,7 @@ int rbd_dispatch(RbdPanel *p, uint64_t grant, uint32_t epoch, const char *name) 
         if (target) return 0;
         target=&p->nodes[i];
     }
-    if (!target || target->role!=RBD_ROLE_BUTTON ||
-        (target->flags&~RBD_FLAG_SWITCH)!=(RBD_FLAG_VISIBLE|RBD_FLAG_ENABLED)) return 0;
+    if (!target || !rbd_actionable(target)) return 0;
     Action a={{RBD_PROTO_MAGIC,RBD_OP_CLICK,p->win.win_id,epoch,sizeof a.name},{0}};
     memcpy(a.name,name,strlen(name));
     return TEMP_FAILURE_RETRY(send(p->win.sock,&a,sizeof a,MSG_DONTWAIT|MSG_NOSIGNAL))==sizeof a?1:-1;
@@ -87,11 +116,16 @@ int rbd_action(RbdClientWin *w, const char *name) {
     return strcmp(a.name,name)?-1:1;
 }
 
-int rbd_button(RbdClientWin *w, const char *name, int x, int y, int width, int height) {
+int rbd_toggle(RbdClientWin *w, const char *name, int x, int y, int width, int height, int checked) {
     RbdNode n={.role=RBD_ROLE_BUTTON,.flags=RBD_FLAG_VISIBLE|RBD_FLAG_ENABLED,.subtree_len=1};
     if (!*name || strlen(name)>=sizeof n.name || x<0 || y<0 || width<1 || height<1 ||
         x>PANEL_W-width || y>PANEL_H-height) return -1;
+    if (checked>=0) { n.role=RBD_ROLE_CHECK; if (checked) n.flags|=RBD_FLAG_CHECKED; }
     n.x1=x; n.y1=y; n.x2=x+width; n.y2=y+height;
     memcpy(n.name,name,strlen(name));
     return rbd_win_publish_tree(w,&n,1);
+}
+
+int rbd_button(RbdClientWin *w, const char *name, int x, int y, int width, int height) {
+    return rbd_toggle(w,name,x,y,width,height,-1);
 }

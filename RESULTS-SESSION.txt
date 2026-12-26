@@ -1,3 +1,43 @@
+Pi Zero 2 W to Apple silicon | Private virtual drawing, 2026-12-26
+  ARM64 rbd-session     539000 bytes
+  SHA-256               d24291b5150b36a20ce9b815944350b88b5ea1f7f52ef06bc152cc195d6b3323
+  Mac rbd-view          234389 bytes, standard I/O only
+  SHA-256               a5c6980b626748df5dc55e1fb7453fe6e424585e4991a00703bb6d180fc2b618
+  Isolation             Unprivileged temporary directories, live HDMI and boot unchanged.
+                        Two --virtual processes under the same test UID kept separate
+                        focus, pointers, input, DeskCalc state and lifetimes. This does
+                        not establish isolation of files owned by the same UID.
+  tests/view_test.py    All 27 default client views decoded. A real PPM input to Viewer
+                        was refused by the drawing channel. Invalid and truncated input
+                        checks rejected 55 cases with no partial output.
+  Pixel comparison      The reference --headless instance sent hashes of native RGBA.
+                        The Mac redrew the second instance's drawing lists. Ten of eleven
+                        live comparisons matched exactly. Activity sampled at different
+                        times. A separate test build supplying the same deterministic
+                        series of ten metric samples to each side matched all eleven.
+  Payload sizes         Drawing bytes     Raw RGBA bytes
+    1280x800 workspace          29397            4096000     four windows, Deskbar folded
+    DeskCalc                     4014             463240
+    DeskCalc after 0.1+0.2       4094             463240
+    DeskCalc resized             4094             490488
+    StyledEdit                    1040             705120
+    Terminal                    13562             705120
+    Calendar                    11078             705120
+    To-Do                        2719             705120
+    Updates                      4339             705120
+    Activity fixed samples       5749             705120
+    Disk Usage                   2799             705120
+  USB control run       Expanded initial desktop 32090 bytes. After caching DeskCalc,
+                        60 mouse tree, drag and conditional scene sequences changed x/y
+                        without retransmitting its drawing. 3860 request and 13099 reply
+                        bytes in total. No transport overhead or frame-rate claim.
+                        The controller checked coordinates and did not present 60 frames.
+                        A versioned text request and Enter returned a field value of 0.3.
+  Additional checks     tests/session_test.py passed on the Pi. Debian Linux, Qt 6.4.2,
+                        GTK 4.8.3, all seven CTest cases passed including both toggle states.
+  Scope                 Private same-user pipes. One-shot endpoint, no WAN transport,
+                        public listener, selective redaction or arbitrary browser capture.
+
 Pi Zero 2 W | Drive Setup header, 2026-12-25
   ARM64 rbd-session     547192 bytes
   SHA-256               02fdf5049c3bb481e28a798664170bfa7aa5802ad8066b7b2fe36e0cd2aed3ee

@@ -82,7 +82,7 @@ fn native_tab(mut fb:Framebuffer,r:Rect,s:[u8],cmd:[u8],active:bool,t:UiTheme,c:
         if i>0 { fb_fill_rect(mut fb,rect_new(r.x1+pad+1,y,r.x2-pad-1,y+1),c,if i==1 { t.border_hi } else { fill }) }
     }
     center_text(mut fb,r,s,active,t,c)
-    bind_action(s,cmd,r)
+    bind_control(s,cmd,r,CTRL_TAB,if active { CTRL_SELECTED } else { 0u32 })
 }
 
 fn table_head(mut fb:Framebuffer,r:Rect,t:UiTheme,c:Rect) {

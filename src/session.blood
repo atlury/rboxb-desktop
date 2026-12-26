@@ -19,7 +19,8 @@ extern service SessionIO {
     fn stop(id: u32) -> i32 = "rbd_stop"
     fn input(id: u32, data: [u8]) -> i32 = "rbd_input"
     fn copy(id: u32, mut data: [u8], x: i32, y: i32) -> i32 = "rbd_copy"
-    fn tree(id: u32) -> i32 = "rbd_tree"
+    fn screen(plan:[u8],ids:[u8]) -> i32 = "rbd_screen"
+    fn tree(id: u32,kind: i32,known:[u8]) -> i32 = "rbd_tree"
     fn show(data: [u8], x: i32, y: i32, w: i32, h: i32) -> i32 = "rbd_show"
 }
 
@@ -67,10 +68,10 @@ fn panel_layout(width: i32,height: i32) -> WmManager {
 
 fn panel_copy(mut fb: Framebuffer,win: WmWindow,t: UiTheme) -> bool needs { SessionIO } {
     let c=client_rect(win)
-    let len=fb.pixels.len()
+    let len=if fb.recording { 0u64 } else { fb.pixels.len() }
     let bytes=fb.pixels.slice_mut(0,len)
     let rc=SessionIO.copy(win.id.to_u32(),mut bytes,c.x1,c.y1)
-    if rc==0 { aa_draw_text(mut fb,c.x1+16,c.y1+12,b"Starting...",14,false,t.muted,c) }
+    if !fb.recording && rc==0 { aa_draw_text(mut fb,c.x1+16,c.y1+12,b"Starting...",14,false,t.muted,c) }
     rc>=0
 }
 
@@ -85,10 +86,51 @@ fn uncovered(m: WmManager,id: u8) -> bool {
     false
 }
 
+// The virtual server updates hit geometry on moves, without a wallpaper or
+// composition raster. Only an explicit screen request paints the window frames.
+fn compose_windows(mut fb:Framebuffer,m:WmManager,shelf:Shelf,tray:Tray,mouse:Seat,work:Rect,snapshot:bool) -> bool needs { SessionIO } {
+    let clip=fb_bounds(fb)
+    let t=desk_theme(shelf.night)
+    let focused=panel_focus(m)
+    let ids=std.bytes.Bytes.new()
+    if snapshot {
+        view_start(mut fb)
+        landscape(mut fb,shelf.night)
+    }
+    for i: u64 in 0..m.count {
+        let win=m.wins[m.order[i].to_u64()]
+        if !on_desk(m,win) { continue }
+        if win.id==focused && tracks(win,mouse) {
+            win=drag_position(win,mouse,work)
+            if !fb.recording { let _=under(mut fb,footprint(win),0) }
+        }
+        if fb.recording {
+            if !win.rolled && !panel_copy(mut fb,win,t) { return false }
+            if !snapshot { continue }
+        }
+        let r=panel_rect(win)
+        let bounds=if win.rolled { rect_new(win.x,win.y,win.x+win.w,win.y+TAB_H) } else { clip }
+        desk_window(mut fb,r,panel_name(win.id),t,win.id==focused,bounds)
+        if !win.rolled {
+            if fb.recording {
+                ids.push_byte(win.id)
+                view_op(mut fb,V_SLOT,client_rect(win),clip,rgba_black(),0,b"")
+            } else if !panel_copy(mut fb,win,t) { return false }
+        }
+    }
+    if fb.recording && !snapshot { return true }
+    panel_bar(mut fb,m,t,shelf,tray)
+    if snapshot {
+        fb.pixels.push_byte(0)
+        return !fb.failed && SessionIO.screen(fb.pixels.view_of(),ids.view_of())==0
+    }
+    SessionIO.show(fb.pixels.view_of(),0,0,clip.x2,clip.y2)==0
+}
+
 fn session_paint(mut fb: Framebuffer,bg: [u8],m: WmManager,shelf: Shelf,tray: Tray,changed: u8,mouse: Seat,work: Rect) -> bool needs { SessionIO } {
     let t=desk_theme(shelf.night)
     let clip=fb_bounds(fb)
-    let focused=panel_focus(m)
+    if fb.recording { return compose_windows(mut fb,m,shelf,tray,mouse,work,false) }
     let area=clip
     if changed!=0 && mouse.target==0 && uncovered(m,changed) {
         let win=m.wins[changed.to_u64()-1]
@@ -98,19 +140,7 @@ fn session_paint(mut fb: Framebuffer,bg: [u8],m: WmManager,shelf: Shelf,tray: Tr
         let _=under(mut fb,Rect {},0)
         fb.pixels.clear()
         fb.pixels.push_bytes(bg)
-        for i: u64 in 0..m.count {
-            let win=m.wins[m.order[i].to_u64()]
-            if !on_desk(m,win) { continue }
-            if win.id==focused && tracks(win,mouse) {
-                win=drag_position(win,mouse,work)
-                let _=under(mut fb,footprint(win),0)
-            }
-            let r=panel_rect(win)
-            let bounds=if win.rolled { rect_new(win.x,win.y,win.x+win.w,win.y+TAB_H) } else { clip }
-            desk_window(mut fb,r,panel_name(win.id),t,win.id==focused,bounds)
-            if !win.rolled && !panel_copy(mut fb,win,t) { return false }
-        }
-        panel_bar(mut fb,m,t,shelf,tray)
+        return compose_windows(mut fb,m,shelf,tray,mouse,work,false)
     }
     SessionIO.show(fb.pixels.view_of(),area.x1,area.y1,area.x2-area.x1,area.y2-area.y1)==0
 }
@@ -138,13 +168,15 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
     if w<800 || h<600 || w>2560 || h>1600 { return 1 }
     let work=rect_new(12,12,w-196,h-12)
     let m=panel_layout(w,h)
-    let bg=fb_new(w.to_u32(),h.to_u32(),rgba_black())
+    let bg=if mode==6 { Framebuffer { width:0,height:0,pixels:std.bytes.Bytes.new(),surface:std.SharedRwHandle.empty() } }
+        else { fb_new(w.to_u32(),h.to_u32(),rgba_black()) }
     let wallpaper=SessionIO.setting(PANEL_PREFS.to_u32())
     let _=SessionIO.setting(PANEL_KEYMAP.to_u32())
-    landscape(mut bg,wallpaper==1)
-    let fb=fb_new(w.to_u32(),h.to_u32(),rgba_black())
+    if mode!=6 { landscape(mut bg,wallpaper==1) }
+    let fb=if mode==6 { Framebuffer { width:w.to_u32(),height:h.to_u32(),pixels:std.bytes.Bytes.new(),surface:std.SharedRwHandle.empty(),recording:true } }
+        else { fb_new(w.to_u32(),h.to_u32(),rgba_black()) }
     for i: u64 in 0..4 { spawn_panel(mut m.wins[i]) }
-    if mode>=3 {
+    if mode>=3 && mode<=5 {
         let i=m.count
         if w<856 { return 1 }
         m.wins[i]=WmWindow { id:PANEL_GAME,x:(w-184-648)/2,y:(h-488-TAB_H)/2,w:648,h:488+TAB_H,min_w:648,min_h:488+TAB_H }
@@ -203,7 +235,7 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
             if changed==PANEL_KEYMAP { let _=SessionIO.setting(PANEL_KEYMAP.to_u32()) }
             if changed==PANEL_PREFS && wallpaper!=SessionIO.setting(PANEL_PREFS.to_u32()) {
                 wallpaper=SessionIO.setting(PANEL_PREFS.to_u32())
-                landscape(mut bg,wallpaper==1)
+                if mode!=6 { landscape(mut bg,wallpaper==1) }
                 for i: u64 in 0..m.count {
                     if m.wins[i].state!=WIN_CLOSED && m.wins[i].id!=PANEL_PREFS {
                         let _=SessionIO.input(m.wins[i].id.to_u32(),if wallpaper==1 { b"night"[..] } else { b"day"[..] })
@@ -227,6 +259,31 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
         } else if n>0 && n<=96 {
             let line=packet[..n.to_u64()]
             if std.bytes.eq(line,b"return") { return 0 }
+            if std.bytes.eq(line,b"screen") {
+                let ok=if fb.recording { compose_windows(mut fb,m,shelf,tray,mouse,work,true) }
+                    else { mode==2 && SessionIO.screen(fb.pixels.view_of(),b"")==0 }
+                if !ok { let _=SessionIO.describe(b"refused") }
+                continue
+            }
+            if std.bytes.eq(line,b"keyboard tree") {
+                keyboard_tree(m,shelf,tray,captured)
+                continue
+            }
+            let cached=line.len>6 && std.bytes.eq(line[..6],b"scene ")
+            if cached || std.bytes.eq(line,b"scene") || std.bytes.eq(line,b"ui tree") {
+                let focus=panel_focus(m)
+                if focus==0 || captured || shelf.search || m.wins[focus.to_u64()-1].rolled {
+                    let _=SessionIO.describe(b"refused")
+                } else { let _=SessionIO.tree(focus.to_u32(),if line[0]==115 { 2 } else { 1 },if cached { line[6..] } else { line[..0] }) }
+                continue
+            }
+            if line.len>=5 && std.bytes.eq(line[..5],b"type ") {
+                let id=panel_focus(m)
+                if !fb.recording || captured || shelf.search || tray.focus!=0 || mouse.held || id==0 || m.wins[id.to_u64()-1].rolled {
+                    let _=SessionIO.describe(b"refused")
+                } else { let _=SessionIO.input(id.to_u32(),line) }
+                continue
+            }
             let toggle=std.bytes.eq(line,b"game")
             if captured {
                 let _=SessionIO.game(0)
@@ -309,7 +366,7 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 let hover=if shelf.folded || shelf.search { 0u8 } else { tray_at(w,x,y) }
                 if hover!=tray.hover {
                     tray.hover=hover
-                    tray_paint(mut fb,tray,desk_theme(shelf.night),shelf.minute)
+                    if !fb.recording { tray_paint(mut fb,tray,desk_theme(shelf.night),shelf.minute) }
                     if l>w-183 { l=w-183 }
                     if top>41 { top=41 }
                     r=w
@@ -428,13 +485,14 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 let cur=panel_focus(m)
                 if cur==0 { continue }
                 let i=cur.to_u64()-1
+                if mode==6 && cur==PANEL_SCREENSHOT && (std.bytes.eq(line,b"capture") || std.bytes.eq(line,b"key enter")) { let _=SessionIO.describe(b"refused"); continue }
                 if cur==PANEL_SCREENSHOT && !m.wins[i].rolled && (std.bytes.eq(line,b"capture") || std.bytes.eq(line,b"key enter")) {
                     let picture=redacted(fb.pixels.view_of(),w,h,m)
                     if SessionIO.capture(picture.view_of())!=0 { let _=SessionIO.input(PANEL_SCREENSHOT.to_u32(),b"failed") }
                     continue
                 }
                 if std.bytes.eq(line,b"tree") {
-                    if !m.wins[i].rolled { let _=SessionIO.tree(cur.to_u32()) }
+                    if !m.wins[i].rolled { let _=SessionIO.tree(cur.to_u32(),0,b"") }
                     continue
                 }
                 let old=m.wins[i]
@@ -601,6 +659,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.os.Libc, std.sys.Fs } {
     if std.bytes.eq(mode,b"--panel") { return provide { PanelIO } { run_panel() } }
     let action: i32=if std.bytes.eq(mode,b"--probe") { 0 } else if std.bytes.eq(mode,b"--trial") { 1 }
         else if std.bytes.eq(mode,b"--headless") { 2 }
+        else if std.bytes.eq(mode,b"--virtual") { 6 }
         else if std.bytes.eq(mode,b"--game-trial") { 3 } else if std.bytes.eq(mode,b"--game-headless") { 4 }
         else if std.bytes.eq(mode,b"--game-direct") { 5 } else { -1 }
     if action<0 { return 2 }

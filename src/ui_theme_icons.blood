@@ -280,6 +280,7 @@ const IC_ACTIVITY: u8 = 16
 
 // Paired RG and BA nibbles at the final output size. No runtime SVG parser.
 fn kit_icon(mut fb:Framebuffer,x:i32,y:i32,kind:u8,sz:i32,c:Rect) {
+    if fb.recording { view_op(mut fb,V_ICON,Rect { x1:x,y1:y,x2:sz },c,rgba_black(),kind.to_u32(),b""); return }
     if FACE_DATA.len<92638 || kind>=24 || (sz!=16 && (sz!=44 || kind>=12)) { return }
     let off=33886u64+(if sz==16 { 0u64 } else { 12288u64 })+kind.to_u64()*sz.to_u64()*sz.to_u64()*2
     for j:i32 in 0..sz {

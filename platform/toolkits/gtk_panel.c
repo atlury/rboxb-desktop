@@ -26,7 +26,7 @@ static int draw(RbdClientWin *w,int on) {
     cairo_surface_destroy(surface);
     // Cairo ARGB32 on little-endian hosts uses BGRA bytes.
     for (size_t i=0;i<w->size;i+=4) { uint8_t t=b[i]; b[i]=b[i+2]; b[i+2]=t; }
-    return failed || rbd_button(w,"Toggle",48,168,224,64) || rbd_win_commit(w) || rbd_win_wait_release(w,2000);
+    return failed || rbd_toggle(w,"Toggle",48,168,224,64,on) || rbd_win_commit(w) || rbd_win_wait_release(w,2000);
 }
 
 int main(void) {

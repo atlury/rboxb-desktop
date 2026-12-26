@@ -125,7 +125,29 @@ fn enclosing(a:Rect,b:Rect) -> Rect {
              if a.x2>b.x2 { a.x2 } else { b.x2 },if a.y2>b.y2 { a.y2 } else { b.y2 })
 }
 fn under(mut fb:Framebuffer,box:Rect,moving:i32) -> bool needs { SessionIO } {
+    if fb.recording { return false }
     let len=fb.pixels.len()
     let pixels=fb.pixels.slice_mut(0,len)
     SessionIO.under(mut pixels,box.x1,box.y1,box.x2-box.x1,box.y2-box.y1,moving)==1
+}
+
+// Expose the current route, never typed keys or a log of previous focus.
+fn keyboard_tree(m:WmManager,shelf:Shelf,tray:Tray,captured:bool) needs { SessionIO } {
+    let id=panel_focus(m)
+    let t=std.bytes.Bytes.new()
+    t.push_str("keyboard ")
+    if captured { t.push_str("game\nF12 release") }
+    else {
+        if tray.focus!=0 { t.push_str("tray "); t.push_bytes(tray_name(tray.focus)) }
+        else if shelf.search { t.push_str("palette") }
+        else if id==0 { t.push_str("desktop") }
+        else {
+            t.push_str(if m.wins[id.to_u64()-1].rolled { "rolled " } else { "window " })
+            t.push_u64(id.to_u64()); t.push_byte(32); t.push_bytes(panel_name(id))
+        }
+        t.push_str("\nF1 palette\nF2 deskbar")
+        if !shelf.search { t.push_str("\nAlt+Tab alttab") }
+    }
+    t.push_str("\nend")
+    let _=SessionIO.describe(t.view_of())
 }

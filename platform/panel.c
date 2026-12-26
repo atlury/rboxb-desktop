@@ -44,13 +44,13 @@ static unsigned preference,paused;
 
 static int attach_service(void);
 #include "policy.h"
-static int night;
-int rbd_look(void) { return night; }
+static int appearance;
+int rbd_look(void) { return appearance; }
 int rbd_connect(void) {
     uint32_t size[2];
-    if (TEMP_FAILURE_RETRY(recv(3,&size,sizeof size,MSG_TRUNC))!=sizeof size || size[1]>1 || fcntl(3,F_SETFD,FD_CLOEXEC) ||
+    if (TEMP_FAILURE_RETRY(recv(3,&size,sizeof size,MSG_TRUNC))!=sizeof size || size[1]>3 || fcntl(3,F_SETFD,FD_CLOEXEC) ||
         rbd_accept(&win,3,size[0]&65535,size[0]>>16) || win.win_id>APP_DISK) return -1;
-    night=size[1];
+    appearance=size[1];
 #define RBD_NAME(key,title) title,
     static const char *const names[]={"",RBD_APPS(RBD_NAME)};
 #undef RBD_NAME
@@ -67,13 +67,23 @@ int rbd_size(void) { return win.width+win.height*65536; }
 static RbdNode nodes[PANEL_NODES];
 static char commands[PANEL_NODES][96];
 static unsigned count;
+static char display[128];
 
-int rbd_button_action(const char *name,size_t n,const char *cmd,size_t len,int x,int y,int r,int b) {
-    if (!n && !len) { count=0; return 0; }
+int rbd_display(const char *value,size_t len,int x,int y,int r,int b) {
+    if (len>sizeof display || x<0 || y<0 || x>=r || y>=b ||
+        r>(int)win.width || b>(int)win.height) return -1;
+    nodes[0]=(RbdNode){.role=RBD_ROLE_FIELD,.flags=RBD_FLAG_VISIBLE|RBD_FLAG_ENABLED,
+                       .subtree_len=1,.x1=x,.y1=y,.x2=r,.y2=b};
+    if (len && (appearance&2)) memcpy(display,value,len);
+    return 0;
+}
+
+int rbd_button_action(const char *name,size_t n,const char *cmd,size_t len,unsigned role,unsigned state,int x,int y,int r,int b) {
+    if (!n && !len) { count=0; nodes[0]=(RbdNode){0}; memset(display,0,sizeof display); return 0; }
     if (count>=PANEL_NODES-1 || !n || n>=32 || !len || len>=96 || x<0 || y<0 ||
         x>=r || y>=b || r>(int)win.width || b>(int)win.height) return -1;
     RbdNode *a=&nodes[++count];
-    *a=(RbdNode){.role=RBD_ROLE_BUTTON,.flags=RBD_FLAG_VISIBLE|RBD_FLAG_ENABLED,
+    *a=(RbdNode){.role=role,.flags=RBD_FLAG_VISIBLE|RBD_FLAG_ENABLED|state,
                  .subtree_len=1,.x1=x,.y1=y,.x2=r,.y2=b};
     if (len==6 && !memcmp(cmd,"switch",6)) a->flags|=RBD_FLAG_SWITCH;
     memcpy(a->name,name,n);
@@ -97,13 +107,21 @@ int rbd_trim(void) {
     return 0;
 }
 
-int rbd_post(int dirty) {
+int rbd_post(int dirty,const uint8_t *plan,size_t n) {
     if (win.memfd[0]>=0 || !win.size || win.pending) return -1;
     // Native panels wait for the matching release before reuse. Leave slot 1 untouched.
     win.back=0;
     const char *names[]={"","Location","Note","Command","Expression"};
     RbdNode node={.role=RBD_ROLE_LABEL,.flags=RBD_FLAG_VISIBLE,.subtree_len=1,
                   .x2=win.width,.y2=win.height};
+    if (appearance&2) {
+        if (win.size<RBD_DRAW_HEADER) return -1;
+        uint32_t len=n<=RBD_DRAW_LIMIT && n<=win.size-RBD_DRAW_HEADER?n:0;
+        memcpy(win.pixels[0],&len,4);
+        memcpy(win.pixels[0]+4,display,sizeof display);
+        if (len) memcpy(win.pixels[0]+RBD_DRAW_HEADER,plan,len);
+    } else if (n) return -1;
+    if (nodes[0].role) node=nodes[0];
     strcpy(node.name,win.win_id<=APP_CALC?names[win.win_id]:"Content");
     if (preference) node.flags|=RBD_FLAG_OPTION;
     if (dirty) node.flags|=RBD_FLAG_NOTICE;
@@ -157,10 +175,12 @@ int rbd_wait(uint8_t *data,size_t cap) {
         }
         return 0; // a queued action refers to an older visible generation
     }
+    int typed=n>(ssize_t)sizeof msg.h && msg.h.op==RBD_OP_TYPED;
     if (n<=(ssize_t)sizeof msg.h || n>(ssize_t)sizeof msg ||
-        msg.h.magic!=RBD_PROTO_MAGIC || msg.h.op!=RBD_OP_INPUT || msg.h.win_id!=win.win_id ||
+        msg.h.magic!=RBD_PROTO_MAGIC || (!typed && msg.h.op!=RBD_OP_INPUT) || msg.h.win_id!=win.win_id ||
         !msg.h.epoch || msg.h.epoch>win.epoch || msg.h.len>cap ||
         msg.h.len!=(size_t)n-sizeof msg.h) return -1;
+    if (typed && msg.h.epoch!=win.epoch) return 0;
     if (msg.h.len==4 && (!memcmp(msg.data,"hide",4) || !memcmp(msg.data,"show",4))) {
         hidden=msg.data[0]=='h';
         if (hidden || paused) return 0;
@@ -594,6 +614,7 @@ static void *audio_loop(void *unused) {
 }
 
 static int attach_service(void) {
+    if ((appearance&2) && win.win_id==APP_MEDIA) return 0;
     if (win.win_id==APP_CALC || win.win_id==APP_FONTBOOK || win.win_id==APP_SCREENSHOT || (win.win_id>=APP_AGENTS && win.win_id<=APP_LOGS)) return 0;
     if (win.win_id==APP_MEDIA && (tick=eventfd(0,EFD_CLOEXEC|EFD_NONBLOCK))<0) return -1;
     int s[2];

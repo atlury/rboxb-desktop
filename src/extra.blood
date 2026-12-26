@@ -45,7 +45,10 @@ fn table_row(mut fb:Framebuffer,r:Rect,i:u64,app:PanelState,t:UiTheme,c:Rect) ne
     if app.scroll==i { fb_fill_rect(mut fb,r,c,c_mix(t.surface,t.accent,22)) }
     let cmd=std.bytes.Bytes.new()
     cmd.push_str("row "); cmd.push_u64(i)
-    bind_action(cmd.view_of(),cmd.view_of(),r)
+    let check=app.id==PANEL_UPDATES
+    let state=if app.scroll==i { CTRL_SELECTED } else { 0u32 }
+    if check && app.data[i]==0 { state+=CTRL_CHECKED }
+    bind_control(cmd.view_of(),cmd.view_of(),r,if check { CTRL_CHECK } else { CTRL_ROW },state)
 }
 
 fn query_box(mut fb:Framebuffer,r:Rect,app:PanelState,hint:[u8],t:UiTheme,c:Rect) {
@@ -109,13 +112,6 @@ fn volume_color(j:u64,t:UiTheme) -> Rgba {
     if j==0 { t.accent } else if j==1 { c_hex(0xe3a438) } else { c_hex(0x36a178) }
 }
 
-// Clockwise from twelve o'clock. A boundary of one full turn includes every pixel.
-fn before_cut(dx:i64,dy:i64,turn:u64,s:i64,co:i64) -> bool {
-    if turn==0 || turn>=4294967296 { return turn!=0 }
-    if (dx<0)!=(turn>=2147483648) { return dx>0 }
-    dx*co+dy*s<0
-}
-
 fn volume_ring(mut fb:Framebuffer,app:PanelState,r:Rect,t:UiTheme,c:Rect) {
     let x=(r.x1+r.x2)/2
     let y=(r.y1+r.y2)/2
@@ -125,23 +121,8 @@ fn volume_ring(mut fb:Framebuffer,app:PanelState,r:Rect,t:UiTheme,c:Rect) {
     let used=total-sample(app,k+1)
     let blue=mul_div_u64_safe(4294967296,used,total)
     let gold=mul_div_u64_safe(4294967296,total-sample(app,k+2),total)
-    let bs=sin_q15_u32(blue)
-    let bc=sin_q15_u32(blue+1073741824)
-    let gs=sin_q15_u32(gold)
-    let gc=sin_q15_u32(gold+1073741824)
     let inner=rad*2/3
-    for py:i32 in y-rad..y+rad {
-        let dy=(py-y).to_i64()*256+128
-        for px:i32 in x-rad..x+rad {
-            let dx=(px-x).to_i64()*256+128
-            let d=isqrt_u64((dx*dx+dy*dy).to_u64()).to_i64()
-            let outer=d-rad.to_i64()*256
-            let hole=inner.to_i64()*256-d
-            if hole>=128 || outer>=128 { continue }
-            let j=if before_cut(dx,dy,blue,bs,bc) { 0u64 } else if before_cut(dx,dy,gold,gs,gc) { 1u64 } else { 2u64 }
-            fb_blend_cov(mut fb,px,py,volume_color(j,t),cov_from_sdf_q8(if outer>hole { outer } else { hole }),c)
-        }
-    }
+    view_ring(mut fb,x,y,rad,blue,gold,t.accent,c)
     let pct=std.bytes.Bytes.new()
     pct.push_u64(used*100/total); pct.push_str("%")
     let size=if rad>76 { 21 } else { 16 }

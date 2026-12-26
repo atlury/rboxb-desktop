@@ -101,6 +101,7 @@ fn accessory_action(mut app: PanelState,line: [u8]) -> bool needs { PanelIO } {
 }
 
 fn blit_preview(mut fb: Framebuffer,src: [u8],app: PanelState,c: Rect) {
+    if fb.recording { fb.failed=true; return }
     let scale=1+app.scroll.to_i32()
     let left=if c.x2>320*scale { (c.x2-320*scale)/2 } else { 0 }
     let top=if c.y2>52+180*scale { 28+(c.y2-52-180*scale)/2 } else { 28 }
@@ -119,13 +120,13 @@ fn blit_preview(mut fb: Framebuffer,src: [u8],app: PanelState,c: Rect) {
 fn paint_accessory(mut fb: Framebuffer,mut app: PanelState,t: UiTheme,c: Rect,mut image: std.bytes.Bytes) needs { PanelIO } {
     let x=14i32
     let action: [u8]=if app.id==PANEL_EXPANDER { b"Extract"[..] } else if app.id==PANEL_VIEWER { b"Zoom"[..] }
-        else if app.id==PANEL_MEDIA { b"Play"[..] } else if app.id==PANEL_AGENTS { b"Switch"[..] } else { b"x"[..0] }
+        else if app.id==PANEL_MEDIA && !fb.recording { b"Play"[..] } else if app.id==PANEL_AGENTS { b"Switch"[..] } else { b"x"[..0] }
     ui_menubar_items(mut fb,rect_new(0,0,c.x2,28),b"Reset",b"Close",action,b"",b"",t,c)
     bind_menu(mut x,b"Reset",b"refresh")
     bind_menu(mut x,b"Close",b"close")
     if app.id==PANEL_EXPANDER { bind_menu(mut x,action,b"expand") }
     if app.id==PANEL_VIEWER { bind_menu(mut x,action,b"zoom") }
-    if app.id==PANEL_MEDIA { bind_menu(mut x,action,b"play") }
+    if app.id==PANEL_MEDIA && !fb.recording { bind_menu(mut x,action,b"play") }
     if app.id==PANEL_AGENTS { bind_menu(mut x,action,b"next") }
     if app.id==PANEL_EXPANDER || app.id==PANEL_SCREENSHOT {
         let msg: [u8]=if app.status==-2 { b"File published. Directory sync failed."[..] }
@@ -135,6 +136,7 @@ fn paint_accessory(mut fb: Framebuffer,mut app: PanelState,t: UiTheme,c: Rect,mu
                 else { b"Inbox.tar    One verified regular file"[..] }
             } else if app.status==1 { b"Saved Capture.ppm. Open Viewer to inspect."[..] }
             else if app.status<0 { b"Save failed. Existing captures are kept."[..] }
+            else if fb.recording { b"Screen capture unavailable in virtual sessions"[..] }
             else { b"Press Enter to save a redacted desktop preview"[..] }
         aa_draw_text(mut fb,20,56,msg,16,true,t.ink,c)
         aa_draw_text(mut fb,20,96,b"Private storage    /    No overwrite",14,false,t.muted,c)
@@ -150,7 +152,7 @@ fn paint_accessory(mut fb: Framebuffer,mut app: PanelState,t: UiTheme,c: Rect,mu
             }
         }
         if app.status<=0 {
-            aa_draw_text(mut fb,20,56,if app.status<0 { b"Playback unavailable"[..] } else { b"Clip.wav   +   Clip.rgb"[..] },16,true,t.ink,c)
+            aa_draw_text(mut fb,20,56,if fb.recording { b"Playback unavailable in virtual sessions"[..] } else if app.status<0 { b"Playback unavailable"[..] } else { b"Clip.wav   +   Clip.rgb"[..] },16,true,t.ink,c)
             aa_draw_text(mut fb,20,94,b"48 kHz stereo   /   320 x 180   /   10 fps",14,false,t.muted,c)
         }
     } else if app.id==PANEL_VIEWER {

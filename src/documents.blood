@@ -141,7 +141,7 @@ fn paint_tracker(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs {
         let selected=i==app.scroll
         let item=std.bytes.Bytes.new()
         item.push_str("select "); item.push_u64(i+1)
-        bind_action(item.view_of(),item.view_of(),box)
+        bind_control(item.view_of(),item.view_of(),box,CTRL_ROW,if selected { CTRL_SELECTED } else { 0u32 })
         if selected { fb_fill_rect(mut fb,box,list,t.sel_bg) }
         else if i%2==1 { fb_fill_rect(mut fb,box,list,c_mix(t.surface,t.panel_alt,26)) }
         draw_icon16(mut fb,178,y+4,if kind==1 { IC_FOLDER } else { IC_DOC },list)
@@ -204,6 +204,7 @@ fn paint_document(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs 
         }
     }
     let area=if term { rect_new(0,61,c.x2,c.y2-24) } else { rect_new(8,36,c.x2-8,c.y2-32) }
+    if !app.locked { let _=PanelIO.display(b"",area.x1,area.y1,area.x2,area.y2) }
     if term { fb_fill_rect(mut fb,area,c,bg) } else { inset(mut fb,area,bg,t,c) }
     let buf: [u8;4096]=[0u8;4096]
     let n=gb_snapshot(app.input,mut buf)
