@@ -2,7 +2,7 @@ blood 0.0.20 (#f331e353, store vintage #84dcf744)
 Blood dev 3118b9b4f3b4dc653c4e80c7a56d32129265ff2d
 Compiler SHA-256 8838577bb906c322438da3482ff7be10cd060878b2b793c27ecee187d346bda4
 Darwin 25.5.0 arm64
-Source SHA-256 f3c760ebea20b69c8df323c664773dcca540686cb5357bccc99010895d22aa32
+Source SHA-256 7acb19db8c6d95c85d62770a5ea021dc04243f18d47a4cf00e82190960129ecf
 B5 targets: rbd-core rbd-view rbd-render olo-screen rbd-desk rbd-auth rbd-share rbd-pqc rbd-pqc-wire rbd-mldsa
 Lean proofs: 9/9 passed (-DwarningAsError=true) [Lean (version 4.37.1, arm64-apple-darwin24.6.0, commit 6be762c4573d467cf3159beda61a8e74cc269a36, Release)]
 Binary run: rboxb-desktop passed 45 finite gates for theme region layout scene font raster vector wire display deskcalc vt500 query desk auth share pqc linux pma kit tile atlas hvif extras live audio comp apps2 bfs codec live24 deep kitx qryx gfxx gpos ddyn dmn aafn uiic uids brtk sbox olol entp perf
@@ -168,4 +168,4 @@ rbd-pqc        101812  e24b58fde8aaaf619310dc98b10c85e4fa1ff334f95f65ca2c1080ff1
 rbd-pqc-wire   135353  6d16529a8d859edb34b92d6e89f289fe6d45078d34b638c73af452760d346fb2
 rbd-render     151879  0d6bb619ad4c2bf59d7f212abf239bd724645d14285db90434f72192cd0b88ec
 rbd-share      118710  93c214fa5f0a432baf36b341ea0d169d28ff1ee28209d69a1c6798ba1c2b7954
-rbd-view       234405  81679719eb3cf1172de21c6e1539775c9cf42a7c1c79d3d7fb640411deb1a289
+rbd-view       250917  485b4853a159759a38768cc60e5878ef38c85021d3563e01d92dde98ba101745

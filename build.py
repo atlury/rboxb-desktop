@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parent
 CORE_MODULES = ["check", "theme", "region", "layout", "scene", "font", "raster", "drawing", "vector", "wire", "display", "deskcalc", "vt500", "query", "desk", "auth", "share", "pqc", "linux_abi", "pma", "kit", "tile", "atlas", "hvif", "extras", "live", "audio", "compositor", "apps2", "bfs_wal", "codec_ext", "live24", "deep", "kit_ext", "query_ext", "gfx_ext", "font_gpos", "deflate_dyn", "daemon_core", "aa_font", "ui_theme_icons", "ui_desktop", "beos_rt", "sandbox_rt", "olo_live", "enterprise_rt", "perf_rt"]
 TARGETS = {
     "rbd-core": (CORE_MODULES + ["main"], [".Stdio"]),
-    "rbd-view": (CORE_MODULES + ["view_main"], [".Stdio"]),
+    "rbd-view": (CORE_MODULES + ["replay","view_main"], [".Stdio"]),
     "rbd-render": (CORE_MODULES + ["render_main"], [".Stdio", ".Env"]),
     "olo-screen": (CORE_MODULES + ["olo_main"], [".Stdio", ".Env"]),
     "rbd-desk": (CORE_MODULES + ["desk_main"], [".Stdio", ".Env"]),

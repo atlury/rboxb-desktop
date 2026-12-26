@@ -1,0 +1,46 @@
+namespace fit
+
+// Offline training for the tied, two-axis subpixel head. Fit Q7 weights
+// against area-averaged steps (all subpixel phases) and linear ramps.
+// Repeated samples represent the prior on smooth compared to hard edges.
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let count:[i64;128]=[0i64;128]
+    let target:[i64;128]=[0i64;128]
+    for contrast:i64 in 1..256 {
+        for phase:i64 in 0..33 {
+            let l=if phase<16 { contrast*(16-phase)/16 } else { 0i64 }
+            let r=if phase>16 { contrast*(32-phase)/16 } else { contrast }
+            let mean=(l+r)/2
+            let d=if mean<contrast-mean { mean } else { contrast-mean }
+            count[d.to_u64()]+=1
+            target[d.to_u64()]+=(r-l)*64
+        }
+    }
+    for d:i64 in 1..103 {
+        let k=d.to_u64()
+        let samples=if d<=24 { 384i64 } else if d<=48 { 96i64 } else { 8i64 }
+        count[k]+=samples
+        target[k]+=samples*d*32
+    }
+    let best=0i64
+    let out=std.bytes.Bytes.new()
+    for q:i64 in 1..64 {
+        let aa=0i64;let ab=0i64;let bb=0i64;let ay=0i64;let by=0i64
+        for i:u64 in 1..128 {
+            let d=i.to_i64()
+            let tail=if d>q { d-q } else { 0i64 }
+            aa+=count[i]*d*d;ab+=count[i]*d*tail;bb+=count[i]*tail*tail
+            ay+=target[i]*d;by+=target[i]*tail
+        }
+        for a:i64 in 0..128 {
+            for b:i64 in 0..128 {
+                let loss=a*a*aa+2*a*b*ab+b*b*bb-2*(a*ay+b*by)
+                if loss<best {
+                    best=loss;out.clear()
+                    out.push_i64(q);out.push_byte(32);out.push_i64(a);out.push_byte(32);out.push_i64(b);out.push_byte(10)
+                }
+            }
+        }
+    }
+    try { std.sys.Stdio.write_out(out.view_of())?;0u8 } catch { _=>1u8 }
+}

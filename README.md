@@ -8,7 +8,9 @@ The core uses integer rendering and standalone executables with limited Blood ef
 
 [Private virtual sessions](platform/VIEWS.md) can send a complete workspace or a focused window as Blood drawing commands. The endpoint redraws locally with the same fonts and icons. A matching window version lets the controller reuse a drawing after a move. The [Pi and Mac comparison](RESULTS-SESSION.txt) measures the payload and checks output pixels.
 
-[Private remote desktop](platform/REMOTE.md) adds an optional, mutually pinned SSH connection between two trusted machines. The endpoint runs a persistent Blood viewer and shows the desktop in a local browser. It can play local files, receive an audio and video clip, or display a viewport from a remote renderer. This is an experimental private-link path. Local desktops and boot settings are unchanged.
+[Native Blood streaming](platform/STREAM.md) lets a server retain drawings or authorize endpoint rendering up to 3840 × 2160. Exact transfer, adaptive pixel compression and optional client-side 2× reconstruction share one frame protocol. A separate opt-in mode connects a private virtual session to named input. The endpoint produces RGBA frames for a presenter.
+
+The earlier [browser prototype](platform/REMOTE.md) adds an optional, mutually pinned SSH connection between two trusted machines. The endpoint runs a persistent Blood viewer and shows the desktop in a local browser. It can play local files, receive an audio and video clip, or display a viewport from a remote renderer. This is an experimental private-link path. Local desktops and boot settings are unchanged.
 
 ## Live Pi session
 

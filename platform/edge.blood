@@ -1,0 +1,64 @@
+namespace rb
+
+// Tied integer subpixel network. The fixed cross filters take differences
+// from the center. min(ReLU(a),ReLU(b)) = ReLU(a)-ReLU(a-ReLU(b)).
+// Fuse these activations and the trained Q7 head directly into pixel shuffle.
+@inline
+fn detail(a:i32,b:i32) -> i32 {
+    if a*b<=0 { return 0 }
+    let x=if a<0 { -a } else { a }
+    let y=if b<0 { -b } else { b }
+    let d=if x<y { x } else { y }
+    let z=(56*d+74*(if d>24 { d-24 } else { 0 })+64)/128
+    if a<0 { -z } else { z }
+}
+
+// One pair of output rows, no intermediate feature maps or upscaled frame.
+// Opposite residuals sum to zero and the clamp keeps all four bytes in range.
+fn enlarge_row(src:[u8],w:u64,y:u64,mut dst:[u8]) {
+    let stride=4*w
+    let origin=y*stride
+    let up=if origin>0 { origin-stride } else { origin }
+    let down=if origin+stride<src.len { origin+stride } else { origin }
+    for x:u64 in 0..w {
+        let left=if x==0 { x } else { x-1 }
+        let right=if x+1==w { x } else { x+1 }
+        let color=std.bytes.load_u32_le(src,origin+x*4)
+        if (color==std.bytes.load_u32_le(src,origin+left*4) || color==std.bytes.load_u32_le(src,origin+right*4)) &&
+            (color==std.bytes.load_u32_le(src,up+x*4) || color==std.bytes.load_u32_le(src,down+x*4)) {
+            let pair=color.to_u64() | (color.to_u64()<<32)
+            std.bytes.store_u64_le_slice(mut dst,x*8,pair)
+            std.bytes.store_u64_le_slice(mut dst,2*stride+x*8,pair)
+            continue
+        }
+        for k:u64 in 0..4 {
+            let p=x*4+k
+            let c=src[origin+p].to_i32()
+            let dx=detail(c-src[origin+left*4+k].to_i32(),src[origin+right*4+k].to_i32()-c)
+            let dy=detail(c-src[up+p].to_i32(),src[down+p].to_i32()-c)
+            let limit=if c<128 { c } else { 255-c }
+            let a=dx+dy
+            let b=dx-dy
+            if a>limit { a=limit } else if a< -limit { a= -limit }
+            if b>limit { b=limit } else if b< -limit { b= -limit }
+            let j=x*8+k
+            dst[j]=(c-a).to_u8();dst[j+4]=(c+b).to_u8()
+            dst[2*stride+j]=(c-b).to_u8();dst[2*stride+j+4]=(c+a).to_u8()
+        }
+    }
+}
+fn half_frame(src:[u8],w:u64,h:u64) -> std.bytes.Bytes {
+    let out=std.bytes.Bytes.new()
+    out.resize(w*h,0)
+    let dst=out.slice_mut(0,w*h)
+    for y:u64 in 0..(h/2) {
+        for x:u64 in 0..(w/2) {
+            for k:u64 in 0..4 {
+                let p=y*8*w+x*8+k
+                dst[(y*w/2+x)*4+k]=((src[p].to_u32()+src[p+4].to_u32()+
+                    src[p+4*w].to_u32()+src[p+4*w+4].to_u32()+2)/4).to_u8()
+            }
+        }
+    }
+    out
+}

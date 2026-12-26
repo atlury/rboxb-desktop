@@ -1,3 +1,56 @@
+Pi Zero 2 W and Apple silicon | Native workload placement, 2026-12-26
+  Mac rbd-stream        535703 bytes
+  SHA-256               fe980daca1382013058240f33025f79fa702c28ca72411128aecfca2b2180825
+  ARM64 rbd-stream      702568 bytes
+  SHA-256               8ff943eb3b7c85a86c358225fa625cb7e5144909e32a2daa7ac751437bc57cd9
+  Configuration         Private USB TCP link, authenticated Blood binaries. Pi ran
+                        temporary unprivileged processes, live display and boot unchanged.
+                        The rendered output went to files, a pipe or a discard sink.
+  Desktop               A separate Pi --virtual session sent the 1280x800 desktop
+                        to a Mac drive client. Open DeskCalc, click 7, submit a stale
+                        click on 8, then click +, 5 and = using current frame tokens.
+                        Values returned 0, 7, 7+, 7+5 and 12. Clean detach.
+  Rendering             Six synthetic chart frames, each a background, vertical bars
+                        and one moving rectangle. Pi served each test and Mac checked
+                        all output bytes against local replay. The private 4K test
+                        requested draw to verify the host policy overrode it.
+  Size / placement      First bytes    Later bytes      Sender through ACK, ms
+    3840x2160 client           2879             31                16.2 - 20.5
+    3840x2160 host            41928      4338-4356               369.9 - 448.9
+    1920x1080 host            11952      2196-2250                67.2 - 95.9
+                        Payload excludes headers, control trees and transport. Times
+                        include replay and sink writes, exclude acquisition and scanout.
+                        No extrapolation to photographic video or GPU applications.
+  Adaptation            Mac loopback. Four 1920x1080 noise frames fell back to raw
+                        (8294400 bytes each), exact decoded bytes matched. Edge sent
+                        960x540 (2073600 each), matching local half + upscale.
+                        Delaying the first two ACKs via the sink switched 320x180
+                        to 160x90 on frame 3 and back on frame 15 after 12 fast ACKs.
+                        A stalled output pipe hit the 15-second deadline.
+  Reverse link          Mac sent a 640x400 reduced desktop to the Pi. Client-side
+                        reconstruction matched the 1280x800 Mac result byte for byte.
+                        SHA-256 of the framed output
+                        6c0353f4c07daf671eab91e14a579a089a3a4adb7a1eeec7f70b1334f84374ec
+  CPU upscale           Approx ms per output frame, timed batches including pipe I/O.
+                        Repeated gradient fixture, median of four Mac batches and three
+                        Pi batches. No network, NPU or physical display in this timing.
+    Output                  Apple silicon         Zero 2 W
+    320x180                          0.29              7.1
+    1920x1080                        7.65            194.5
+    3840x2160                       31.94            unmeasured
+  Quality               RGB PSNR after 2x2 averaging and 2x reconstruction, dB
+    Sample                      Nearest      Bilinear     Trained edge
+    1280x800 desktop              26.27         25.81            26.67
+    Synthetic diagonal edges     32.41         32.82            40.96
+                        Only two fixtures. Precision work should use exact or draw.
+  Verification          Blood stream package 49/49 tests including 5460 binary row
+                        pairs, invalid lengths, backreferences, patches and mean
+                        preservation. Native connections rejected wrong pins on both
+                        sides and mismatched desk/viewport requests without output.
+                        The shared renderer replayed the prior 27-client capture.
+  Scope                 Private evaluation. See platform/STREAM.md for launch and
+                        limits. No public cloud, WAN or real GPU tenant benchmark.
+
 Pi Zero 2 W to Apple silicon | Private interactive viewer, 2026-12-26
   ARM64 rbd-session     539000 bytes
   SHA-256               3d3f414409ba64efb7e4ee14ebdc8d327ae7369398cb130c39df9e30c02463ec

@@ -1,4 +1,6 @@
-# A private remote desktop
+# Browser prototype for a private remote desktop
+
+For the Blood-only native streaming path, see [Native rendering and placement](STREAM.md). The limits on this page apply to the browser adapter.
 
 This is an opt-in lab experiment for a trusted account on a private link.
 The normal desktop has no listener. One unprivileged server accepts one peer

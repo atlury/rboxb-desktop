@@ -1,0 +1,94 @@
+namespace rb
+
+// Only the separately negotiated desk/drive pair can exchange input.
+// The server connects stdin and stdout to a private --virtual session.
+struct Seat {
+    dirty:bool=true,closing:bool=false,tree:std.bytes.Bytes,
+    buf:[u8;4096]=[0u8;4096],at:u64=0,end:u64=0
+}
+fn wait_event(net:i32,local:bool) -> bool needs { Stream } fails { std.os.Errno } {
+    loop {
+        let f=WaitPair { net,local:if local { 0 } else { -1 } }
+        let n=try { Stream.poll(mut f,std.ffi.CNfds.from_u64(2),-1)? } catch {
+            std.os.Errno { code }=>{ if code==std.os.EINTR { continue };fail std.os.Errno { code } },
+        }
+        if n>0 { return f.from_net!=0 }
+    }
+}
+fn line(mut s:Seat,mut dst:std.bytes.Bytes,limit:u64,end:u64) -> bool needs { Stream,std.os.Libc } fails { std.os.Errno } {
+    dst.clear()
+    loop {
+        if s.at==s.end {
+            s.end=stream_read(0,mut s.buf,end)?
+            s.at=0
+            if s.end==0 {
+                if dst.len()!=0 { fail invalid() }
+                return false
+            }
+        }
+        let start=s.at
+        while s.at<s.end && s.buf[s.at]!=10 { s.at+=1 }
+        if dst.len()+s.at-start>limit { fail invalid() }
+        dst.push_bytes(s.buf[start..s.at])
+        if s.at<s.end { s.at+=1;return true }
+    }
+}
+fn allowed_input(raw:[u8]) -> bool {
+    if raw.len==0 || raw.len>96 { return false }
+    for c in raw { if c<32 || c>126 { return false } }
+    starts(raw,b"open ") || starts(raw,b"key ") || starts(raw,b"type ") || starts(raw,b"click ") ||
+        starts(raw,b"pointer ") || starts(raw,b"workspace ") || equal(raw,b"up") || equal(raw,b"down") ||
+        equal(raw,b"cancel") || equal(raw,b"close") || equal(raw,b"palette") || equal(raw,b"deskbar") ||
+        equal(raw,b"tray") || equal(raw,b"alttab") || equal(raw,b"save") || equal(raw,b"undo")
+}
+fn forward(mut t:Transport,packet:[u8],mut s:Seat) needs { Stream,KeyOS,std.os.Libc } fails { std.os.Errno } {
+    let cmd=payload(packet)?
+    if equal(cmd,b"detach") { s.closing=true;return }
+    if !allowed_input(cmd) { fail invalid() }
+    let b=std.bytes.Bytes.new()
+    b.push_bytes(cmd);b.push_byte(10)
+    stream_write(1,b.view_of(),t.end)?
+    send_packet(mut t,credit(cmd.len).view_of())?
+}
+fn capture(mut t:Transport,mut s:Seat,mut f:Frame) -> bool needs { Stream,KeyOS,std.os.Libc } fails { std.os.Errno } {
+    let record=std.bytes.Bytes.new()
+    loop {
+        if s.closing { stream_write(1,b"return\n",monotonic()?+FRAME_LIMIT)?;return false }
+        if !s.dirty {
+            if s.at==s.end && wait_event(t.fd,true)? {
+                t.end=monotonic()?+FRAME_LIMIT
+                let cmd=receive(mut t)?
+                forward(mut t,cmd.view_of(),mut s)?
+            } else {
+                if !line(mut s,mut record,32768,monotonic()?+FRAME_LIMIT)? { fail invalid() }
+                s.dirty=equal(record.view_of(),b"changed")
+            }
+            continue
+        }
+        let end=monotonic()?+FRAME_LIMIT
+        s.dirty=false;s.tree.clear()
+        stream_write(1,b"snapshot\n",end)?
+        loop {
+            if !line(mut s,mut record,32768,end)? { fail invalid() }
+            let v=record.view_of()
+            if equal(v,b"end") { break }
+            if equal(v,b"changed") { s.dirty=true }
+            else if starts(v,b"{\"window\"") { s.tree.push_bytes(v) }
+            else if starts(v,b"screen rbs1 ") {
+                let i=12u64
+                let n=try { std.bytes.parse_u64(v,10,mut i)? } catch { _=>fail invalid() }
+                if i!=v.len || f.bytes.len()!=0 || n<52 || n>LIST_LIMIT { fail invalid() }
+                f.bytes.resize(n,0)
+                let left=s.end-s.at
+                let copied=if left<n { left } else { n }
+                f.bytes.copy_from_slice(0,s.buf,s.at,copied)
+                s.at+=copied
+                exact(Transport { fd:0,end },mut f.bytes.slice_mut(copied,n))?
+            }
+        }
+        if f.bytes.len()!=0 {
+            f.drawing=true;f.w=1280;f.h=800
+            return true
+        }
+    }
+}

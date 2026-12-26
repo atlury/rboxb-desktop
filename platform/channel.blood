@@ -1,0 +1,140 @@
+namespace rb
+
+// A zero deadline selects the original adapter's blocking descriptors.
+// Native connections use nonblocking sockets and absolute monotonic deadlines.
+@repr(C)
+struct WaitPair {
+    net:i32, read_net:i16=1, from_net:i16=0,
+    local:i32=0, read_local:i16=1, from_local:i16=0,
+}
+extern service Stream {
+    fn time(clock:i32,mut value:std.os.Timespec) -> i32 fails { std.os.Errno } = "clock_gettime"
+    fn poll(mut f:WaitPair,n:std.ffi.CNfds,ms:i32) -> i32 fails { std.os.Errno } = "poll"
+}
+extern service KeyOS {
+    fn random(mut buf:[u8]) -> i32 fails { std.os.Errno } = "getentropy"
+}
+fn invalid() -> std.os.Errno { std.os.Errno { code:std.os.EINVAL } }
+fn equal(a:[u8],b:[u8]) -> bool { std.bytes.eq(a,b) }
+fn starts(a:[u8],b:[u8]) -> bool { a.len>=b.len && equal(a[..b.len],b) }
+fn key_header() -> [u8;20] { b"\x00\x00\x00\x0cssh-mldsa-65\x00\x00\x07\xa0" }
+fn monotonic() -> u64 needs { Stream } fails { std.os.Errno } {
+    let ts=std.os.Timespec { sec:0,nsec:0 }
+    let _=Stream.time(std.os.CLOCK_MONOTONIC,mut ts)?
+    if ts.sec<0 || ts.sec>8589934591 || ts.nsec<0 || ts.nsec>=1000000000 { fail invalid() }
+    ts.sec.to_u64()*1000000000+ts.nsec.to_u64()
+}
+fn ready_until(fd:i32,events:i16,end:u64) needs { Stream,std.os.Libc } fails { std.os.Errno } {
+    while end!=0 {
+        let now=monotonic()?
+        if now>=end { fail std.os.Errno { code:std.os.ETIMEDOUT } }
+        let f=std.os.poll_batch(fd,events)
+        let n=try { std.os.Libc.poll(mut f,std.ffi.CNfds.from_u64(1),std.os.remaining_ms(end,now))? } catch {
+            std.os.Errno { code }=>{ if code==std.os.EINTR || (end!=0 && code==std.os.EAGAIN) { continue }; fail std.os.Errno { code } },
+        }
+        if n>0 { return }
+    }
+}
+fn stream_read(fd:i32,mut data:[u8],end:u64) -> u64 needs { Stream,std.os.Libc } fails { std.os.Errno } {
+    loop {
+        ready_until(fd,std.os.POLLIN,end)?
+        let n=try { std.os.Libc.read(fd,mut data)? } catch {
+            std.os.Errno { code }=>{ if code==std.os.EINTR || (end!=0 && code==std.os.EAGAIN) { continue }; fail std.os.Errno { code } },
+        }
+        return n.to_u64()
+    }
+}
+fn stream_write(fd:i32,data:[u8],end:u64) needs { Stream,std.os.Libc } fails { std.os.Errno } {
+    let i=0u64
+    while i<data.len {
+        ready_until(fd,std.os.POLLOUT,end)?
+        let n=try { std.os.Libc.write(fd,data[i..])? } catch {
+            std.os.Errno { code }=>{ if code==std.os.EINTR || (end!=0 && code==std.os.EAGAIN) { continue }; fail std.os.Errno { code } },
+        }
+        if n<=0 { fail invalid() }
+        i+=n.to_u64()
+    }
+}
+
+// Mirror the pinned rboxb client. Both identities are provisioned offline.
+fn serve(mut t:Transport,pin:[u8;1952],seed:[u8;32]) needs { KeyOS,Stream,std.os.Libc } fails { std.os.Errno } {
+    let client=banner(t)?
+    if !equal(client.view_of(),IDENT) { fail invalid() }
+    let proposal=msg(20)
+    let cookie:[u8;16]=[0u8;16]
+    let _=KeyOS.random(mut cookie)?
+    proposal.push_bytes(cookie);proposal.push_bytes(suite(true).view_of())
+    send_packet(mut t,proposal.view_of())?
+    let offer=receive(mut t)?
+    let v=offer.view_of()
+    if v.len<17 || v[0]!=20 || !equal(v[17..],suite(false).view_of()) { fail invalid() }
+    let request=receive(mut t)?
+    let i=1u64
+    let raw=field(request.view_of(),mut i)?
+    if request.view_of()[0]!=30 || raw.len!=1184 || i!=request.len() { fail invalid() }
+    let ek:[u8;1184]=[0u8;1184]
+    for k:u64 in 0..1184 { ek[k]=raw[k] }
+    let m:[u8;32]=[0u8;32]
+    defer std.mem.volatile_zero(mut m)
+    let _=KeyOS.random(mut m)?
+    let kr=kem_g_mh(m,std.crypto.sha3_256(ek))
+    defer std.mem.volatile_zero(mut kr)
+    let coins:[u8;32]=[0u8;32]
+    defer std.mem.volatile_zero(mut coins)
+    for k:u64 in 0..32 { coins[k]=kr[k+32] }
+    let ct=kem_encrypt_pke(ek,m,coins)?
+    let host=DsaKeyPair {}
+    defer std.mem.volatile_zero(mut host.sk)
+    mldsa65_keygen(seed,mut host)
+    if equal(host.pk,pin) { fail invalid() }
+    let public=ssh_public(host.pk)
+    let h=ssh_transcript(IDENT,IDENT,v,proposal.view_of(),public.view_of(),ek,ct,kr[..32])
+    let sig=ssh_sign(host,h)?
+    let proof=std.bytes.Bytes.new()
+    put(mut proof,SIGNER);put(mut proof,sig)
+    let reply=msg(31)
+    put(mut reply,public.view_of());put(mut reply,ct);put(mut reply,proof.view_of())
+    send_packet(mut t,reply.view_of())?
+    expect(mut t,b"\x15")?
+    send_packet(mut t,b"\x15")?
+    activate(mut t.rx,kr[..32],h,65)
+    activate(mut t.tx,kr[..32],h,66)
+    expect(mut t,b"\x05\x00\x00\x00\x0cssh-userauth")?
+    send_packet(mut t,b"\x06\x00\x00\x00\x0cssh-userauth")?
+    let auth=receive(mut t)?
+    let user=ssh_user_request(b"desktop",pin)
+    if !starts(auth.view_of(),user.view_of()) { fail invalid() }
+    i=user.len()
+    let blob=field(auth.view_of(),mut i)?
+    if i!=auth.len() { fail invalid() }
+    i=0
+    if !equal(field(blob,mut i)?,SIGNER) { fail invalid() }
+    let bytes=field(blob,mut i)?
+    if bytes.len!=3309 || i!=blob.len { fail invalid() }
+    let signature:[u8;3309]=[0u8;3309]
+    for k:u64 in 0..3309 { signature[k]=bytes[k] }
+    let signed=std.bytes.Bytes.new()
+    put(mut signed,h);signed.push_bytes(user.view_of())
+    if !mldsa65_verify(pin,signed.view_of(),signature) { fail invalid() }
+    send_packet(mut t,b"\x34")?
+}
+
+// RFC 4254, one named channel per authenticated connection.
+const WINDOW:u32=268435456
+const CHUNK:u32=32768
+fn negotiate(mut t:Transport,server:bool,subsystem:[u8]) needs { KeyOS,Stream,std.os.Libc } fails { std.os.Errno } {
+    let open=msg(90)
+    put(mut open,"session");open.push_u32_be(0);open.push_u32_be(WINDOW);open.push_u32_be(CHUNK)
+    let ok=msg(91)
+    ok.push_u32_be(0);ok.push_u32_be(0);ok.push_u32_be(WINDOW);ok.push_u32_be(CHUNK)
+    let sub=msg(98)
+    sub.push_u32_be(0);put(mut sub,"subsystem");sub.push_byte(1);put(mut sub,subsystem)
+    let yes=b"\x63\x00\x00\x00\x00"
+    if server {
+        expect(mut t,open.view_of())?;send_packet(mut t,ok.view_of())?
+        expect(mut t,sub.view_of())?;send_packet(mut t,yes)?
+    } else {
+        send_packet(mut t,open.view_of())?;expect(mut t,ok.view_of())?
+        send_packet(mut t,sub.view_of())?;expect(mut t,yes)?
+    }
+}

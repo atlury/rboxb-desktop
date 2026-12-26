@@ -1,0 +1,120 @@
+namespace rbd
+
+// Untrusted input. Bound coordinates before fixed-point arithmetic and charge
+// work before entering any drawing loop. Output only a complete window.
+fn view_read(data:[u8],mut pixels:std.bytes.Bytes,desktop:bool,slots:[u8],mut budget:i64) -> bool {
+    if data.len<44 || data.len>VIEW_LIMIT || !std.bytes.eq(data[..4],b"RBV1") { return false }
+    let w=wav_rd_u16_le(data,4).to_i32()
+    let h=wav_rd_u16_le(data,6).to_i32()
+    if w<1 || h<1 || w>3840 || h>2160 { return false }
+    let fb=fb_new(w.to_u32(),h.to_u32(),rgba_black())
+    let next=0u64
+    let count=0u32
+    let i=8u64
+    while i<data.len-1 {
+        if data.len-i<36 { return false }
+        let op=data[i]
+        let q:[i32;4]=[0i32;4]
+        let box:[i32;4]=[0i32;4]
+        let limit=if op==V_LINE || op==V_DISC { 393216u32 } else { 8192u32 }
+        for k:u64 in 0..4 {
+            let v=wal_rd_u32_le(data,i+1+k*4)
+            if v<1048576-limit || v>1048576+limit { return false }
+            q[k]=v.to_i32()-1048576
+            box[k]=wav_rd_u16_le(data,i+17+k*2).to_i32()
+        }
+        let c=rect_new(box[0],box[1],box[2],box[3])
+        if rect_empty(c) || c.x2>w || c.y2>h { return false }
+        let r=rect_new(q[0],q[1],q[2],q[3])
+        let color=Rgba { r:data[i+25],g:data[i+26],b:data[i+27],a:data[i+28] }
+        let arg=wal_rd_u32_le(data,i+29)
+        let n=wav_rd_u16_le(data,i+33).to_u64()
+        if n>4096 || i+35+n>=data.len || (op!=V_TEXT && op!=V_RING && n!=0) { return false }
+        if i==8 && (op!=(if desktop { V_SKY } else { V_FILL }) || color.a!=255 || r.x1!=0 || r.y1!=0 || r.x2!=w || r.y2!=h ||
+            c.x1!=0 || c.y1!=0 || c.x2!=w || c.y2!=h) { return false }
+        i+=35
+        let bytes=data[i..i+n]
+        i+=n
+        let x=q[0]
+        let y=q[1]
+        let sz=q[2]
+        let cost=0i64
+        if op>=V_FILL && op<=V_GRAD {
+            if rect_empty(r) || (op==V_FILL && arg!=0) || ((op==V_ROUND || op==V_EDGE) && arg>1024) { return false }
+            cost=(r.x2-x+2).to_i64()*(r.y2-y+2).to_i64()
+        } else if op==V_TEXT {
+            if arg!=0 || sz<0 || sz>64 || q[3]<0 || q[3]>1 { return false }
+            cost=1024*n.to_i64()
+        } else if op==V_ICON {
+            if arg>=24 || (sz!=16 && (sz!=44 || arg>=12)) || q[3]!=0 { return false }
+            cost=sz.to_i64()*sz.to_i64()
+        } else if op==V_DISC || op==V_LINE {
+            if arg>131072 || (op==V_DISC && (q[2]!=0 || q[3]!=0)) { return false }
+            let pad=arg.to_i64()/128+6
+            let dx=if op==V_DISC { 0 } else if x>sz { x-sz } else { sz-x }
+            let dy=if op==V_DISC { 0 } else if y>q[3] { y-q[3] } else { q[3]-y }
+            cost=(dx.to_i64()/256+pad)*(dy.to_i64()/256+pad)
+        } else if op==V_RING {
+            if sz<1 || sz>512 || q[3]!=0 || arg>3 || n!=8 { return false }
+            cost=4*sz.to_i64()*sz.to_i64()
+        } else if op==V_SKY || op==V_SHADOW || op==V_SLOT {
+            if rect_empty(r) { return false }
+            if op==V_SKY && (arg>1 || x<0 || y<0 || r.x2>w || r.y2>h || x!=c.x1 || y!=c.y1 || r.x2!=c.x2 || r.y2!=c.y2) { return false }
+            if op==V_SHADOW && (arg!=0 || color.r>16 || color.g<1 || color.g>16 || color.b>16) { return false }
+            if op==V_SLOT && (!desktop || count>=27 || x<0 || y<0 || r.x2>w || r.y2>h || arg!=0 || next+4>slots.len) { return false }
+            cost=(r.x2-x+32).to_i64()*(r.y2-y+32).to_i64()
+        } else { return false }
+        budget-=cost
+        if budget<0 { return false }
+        if op==V_FILL { fb_fill_rect(mut fb,r,c,color) }
+        else if op==V_ROUND { aa_fill_rrect(mut fb,r,arg.to_i32(),color,c) }
+        else if op==V_EDGE { aa_stroke_rrect(mut fb,r,arg.to_i32(),color,c) }
+        else if op==V_GRAD {
+            aa_fill_grad_v(mut fb,r,c,color,Rgba { r:(arg&255).to_u8(),g:((arg>>8)&255).to_u8(),b:((arg>>16)&255).to_u8() })
+        } else if op==V_TEXT { aa_draw_text(mut fb,x,y,bytes,sz,q[3]==1,color,c) }
+        else if op==V_ICON { kit_icon(mut fb,x,y,arg.to_u8(),sz,c) }
+        else if op==V_DISC { aa_fill_circle_q8(mut fb,x.to_i64(),y.to_i64(),arg.to_i64(),color,c) }
+        else if op==V_LINE { aa_fb_line_q8(mut fb,x.to_i64(),y.to_i64(),sz.to_i64(),q[3].to_i64(),arg.to_i64(),color,c) }
+        else if op==V_SKY { paint_sky(mut fb,arg==1,r) }
+        else if op==V_SHADOW { aa_draw_shadow(mut fb,r,color.r.to_i32(),color.g.to_i32(),color.a,color.b.to_i32(),c) }
+        else if op==V_SLOT {
+            let len=wal_rd_u32_le(slots,next).to_u64()
+            next+=4
+            if len<44 || len>slots.len-next { return false }
+            let part=slots[next..next+len]
+            let width=r.x2-x
+            let height=r.y2-y
+            if wav_rd_u16_le(part,4).to_i32()!=width || wav_rd_u16_le(part,6).to_i32()!=height { return false }
+            let child=std.bytes.Bytes.new()
+            if !view_read(part,mut child,false,b"",mut budget) { return false }
+            let stride=width.to_u64()*4
+            for row:i32 in 0..height {
+                let start=((y+row)*w+x).to_u64()*4
+                fb.pixels.copy_from_slice(start,child.view_of(),row.to_u64()*stride,stride)
+            }
+            count+=1
+            next+=len
+        } else {
+            let blue=wal_rd_u32_le(bytes,0).to_u64()+((arg&1).to_u64()<<32)
+            let gold=wal_rd_u32_le(bytes,4).to_u64()+((arg>>1).to_u64()<<32)
+            if blue>gold || gold>4294967296 { return false }
+            view_ring(mut fb,x,y,sz,blue,gold,color,c)
+        }
+    }
+    if next!=slots.len || i!=data.len-1 || data[i]!=0 || fb.failed { return false }
+    pixels=fb.pixels
+    true
+}
+
+// Standalone views retain their original limit. Only the negotiated
+// high-resolution stream accepts wider workspaces.
+pub fn replay(data:[u8],mut pixels:std.bytes.Bytes,hd:bool) -> bool {
+    if data.len<8 || data.len>1048576 { return false }
+    let screen=std.bytes.eq(data[..4],b"RBS1")
+    let start=if screen { 8u64 } else { 0u64 }
+    let end=if screen { start+wal_rd_u32_le(data,4).to_u64() } else { data.len }
+    if start+8>end || end>data.len { return false }
+    if !hd && (wav_rd_u16_le(data,start+4)>1280 || wav_rd_u16_le(data,start+6)>800) { return false }
+    let budget=if screen { 64000000i64 } else { 32000000i64 }
+    view_read(data[start..end],mut pixels,screen,data[end..],mut budget)
+}

@@ -1,0 +1,88 @@
+namespace rb
+
+fn rejected(b:[u8],old:[u8],w:u64,h:u64) -> bool {
+    try { let _=decompress(b,old,w*4,h)?;false } catch { _=>true }
+}
+
+test "all pairs of binary rows through width six, literal and repeated final row" {
+    for width:u64 in 1..7 {
+        for pattern:u64 in 0..(1u64<<(2*width)) {
+            let row=std.bytes.Bytes.new()
+            for i:u64 in 0..(2*width) {
+                row.push_u32_le(if (pattern>>i)&1==0 { 0x4842abcd } else { 0xf01211cc })
+            }
+            let packed=std.bytes.Bytes.new()
+            let a=row.view_of()
+            let w=width*4
+            compress(a[..w],a[w..],w,mut packed)
+            let decoded=decompress(packed.view_of(),a[w..],w,1)?
+            assert equal(decoded.view_of(),a[..w])
+            packed.clear()
+            compress(a,b"",w,mut packed)
+            let both=decompress(packed.view_of(),b"",w,2)?
+            assert equal(a,both.view_of())
+        }
+    }
+}
+
+test "no truncated commit, invalid backreferences, overrun, zero tokens, or ignored tail" {
+    let old=std.bytes.Bytes.new()
+    let src=std.bytes.Bytes.new()
+    for x:u32 in 0..192 {
+        old.push_u32_le(x)
+        src.push_u32_le(if x<17 || x>83 { x } else { 42 })
+    }
+    let wire=std.bytes.Bytes.new()
+    compress(src.view_of(),old.view_of(),256,mut wire)
+    for i:u64 in 0..wire.len() { assert rejected(wire.view_of()[..i],old.view_of(),64,3) }
+    let b=decompress(wire.view_of(),old.view_of(),256,3)?
+    assert equal(b.view_of(),src.view_of())
+    wire.push_byte(0)
+    assert rejected(wire.view_of(),old.view_of(),64,3)
+    assert rejected(b"\0\0",b"",1,1)
+    assert rejected(b"\x01\0",b"",1,1)
+    assert rejected(b"\x02\0\0\0",b"",3,1)
+    assert rejected(b"\x02\0\x01\xc0",b"",3,1)
+    assert rejected(b"\x02\0\x03\x80",b"",3,1)
+    assert rejected(b"\x02\0\x04\x80",old.view_of(),3,1)
+}
+
+test "incremental drawing edits, stale base bounds, control and placement constraints" {
+    assert stream_counterexample()==0
+    assert allowed_input(b"click 4.1 7") && !allowed_input(b"click 4.1 7\nsave") && !allowed_input(b"return")
+    for size:u64 in 0..64 {
+        let a=std.bytes.Bytes.new()
+        a.resize(64,3)
+        let b=std.bytes.Bytes.new()
+        b.resize(size,3)
+        if size>0 { b.set(size/2,9) }
+        let diff=std.bytes.Bytes.new()
+        patch_list(a.view_of(),b.view_of(),mut diff)
+        let copy=apply_patch(a.view_of(),diff.view_of())?
+        assert equal(copy.view_of(),b.view_of())
+        diff.put_u32_le(0,65)
+        assert try { let _=apply_patch(a.view_of(),diff.view_of())?;false } catch { _=>true }
+    }
+}
+
+test "subpixel filter preserves every uniform channel and exact 2x2 means" {
+    let src=std.bytes.Bytes.new()
+    for i:u64 in 0..256 {
+        let a=i.to_u8()
+        src.push_bytes([a,255-a,a,255])
+    }
+    let row:[u8;256]=[0u8;256]
+    let high=std.bytes.Bytes.new()
+    for y:u64 in 0..16 {
+        enlarge_row(src.view_of(),16,y,mut row)
+        high.push_bytes(row)
+    }
+    let low=half_frame(high.view_of(),32,32)
+    assert equal(low.view_of(),src.view_of())
+    for i:u64 in 0..256 {
+        let a=i.to_u8()
+        let v:[u8;4]=[a,a,a,a]
+        enlarge_row(v,1,0,mut row[..16])
+        for j:u64 in 0..16 { assert row[j]==a }
+    }
+}

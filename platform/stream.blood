@@ -1,0 +1,439 @@
+namespace rb
+
+// RBD native viewport. Identity seed and peer pin are preopened files.
+// The only network operations are a single typed SSH session and its ACKs.
+const CORE_LIMIT:i32=4 // RLIMIT_CORE on Linux and Darwin
+@repr(C)
+struct CoreLimit { soft:u64=0,hard:u64=0 }
+extern service Limits {
+    fn set(kind:i32,value:CoreLimit) -> i32 fails { std.os.Errno } = "setrlimit"
+}
+const EXACT:u8=0
+const DRAW:u8=1
+const AUTO:u8=2
+const EDGE:u8=3
+const RAW:u8=1
+const PACKED:u8=2
+const LIST:u8=3
+const PATCH:u8=4
+const FRAME_LIMIT:u64=15000000000
+const HEADER:u64=20
+const LIST_LIMIT:u64=1048576
+const SESSION_LIMIT:u64=1073741824
+const CLOSE:[u8;5]=b"\x61\x00\x00\x00\x00"
+
+struct Frame {
+    w:u64=0,h:u64=0,drawing:bool=false,bytes:std.bytes.Bytes
+}
+fn blank() -> Frame { Frame { bytes:std.bytes.Bytes.new() } }
+fn matches_size(a:Frame,b:Frame) -> bool { a.w==b.w && a.h==b.h && a.drawing==b.drawing }
+fn read_frame(mut frame:Frame,first:bool) -> bool needs { Stream,std.os.Libc } fails { std.os.Errno } {
+    let size:[u8;4]=[0u8;4]
+    let n=stream_read(0,mut size,0)?
+    if n==0 { return false }
+    let src=Transport { fd:0,end:monotonic()?+FRAME_LIMIT }
+    exact(src,mut size[n..])?
+    if first && equal(size,b"RBF1") { exact(src,mut size)? }
+    let len=std.bytes.load_u32_le(size,0).to_u64()
+    if len<8 || len>MAX_PIXELS+8 { fail invalid() }
+    let head:[u8;8]=[0u8;8]
+    exact(src,mut head)?
+    let screen=starts(head,b"RBS1")
+    frame.drawing=screen || starts(head,b"RBV1")
+    if frame.drawing {
+        if len>LIST_LIMIT || len<44 { fail invalid() }
+        frame.bytes.resize(len,0)
+        frame.bytes.copy_from_slice(0,head,0,8)
+        exact(src,mut frame.bytes.slice_mut(8,len))?
+        let at=if screen { 12u64 } else { 4u64 }
+        frame.w=std.bytes.load_u16_le(frame.bytes.view_of(),at).to_u64()
+        frame.h=std.bytes.load_u16_le(frame.bytes.view_of(),at+2).to_u64()
+    } else {
+        frame.w=std.bytes.load_u16_le(head,4).to_u64()
+        frame.h=std.bytes.load_u16_le(head,6).to_u64()
+        if !starts(head,b"RBA1") || !dimensions(frame.w,frame.h) || len!=8+frame.w*frame.h*4 { fail invalid() }
+        frame.bytes.resize(len-8,0)
+        exact(src,mut frame.bytes.slice_mut(0,len-8))?
+    }
+    if !dimensions(frame.w,frame.h) { fail invalid() }
+    true
+}
+fn raster(mut frame:Frame) fails { std.os.Errno } {
+    if frame.drawing {
+        let pixels=std.bytes.Bytes.new()
+        if !rbd.replay(frame.bytes.view_of(),mut pixels,true) || pixels.len()!=4*frame.w*frame.h { fail invalid() }
+        frame.bytes=pixels
+        frame.drawing=false
+    }
+}
+fn output(frame:Frame,up:bool) needs { Stream,std.os.Libc } fails { std.os.Errno } {
+    let scale=if up { 2u64 } else { 1u64 }
+    let w=frame.w*scale;let h=frame.h*scale
+    if !dimensions(w,h) || frame.bytes.len()!=frame.w*frame.h*4 { fail invalid() }
+    let head=std.bytes.Bytes.new()
+    head.push_u32_le((w*h*4+8).to_u32());head.push_bytes(b"RBA1")
+    head.push_u16_le(w.to_u16());head.push_u16_le(h.to_u16())
+    let end=monotonic()?+FRAME_LIMIT
+    stream_write(1,head.view_of(),end)?
+    if !up { stream_write(1,frame.bytes.view_of(),end)?;return }
+    let rows=std.bytes.Bytes.new()
+    rows.resize(8*w,0)
+    for y:u64 in 0..frame.h {
+        enlarge_row(frame.bytes.view_of(),frame.w,y,mut rows.slice_mut(0,8*w))
+        stream_write(1,rows.view_of(),end)?
+    }
+}
+
+// The endpoint's decode and sink time count toward the budget. Back off
+// for 120 frames if spending CPU on reconstruction doesn't help.
+struct Pace { slow:u8=0,fast:u8=0,cool:u8=0,reduced:bool=false,baseline:u64=0 }
+fn feedback(mut p:Pace,ns:u64) {
+    if p.cool>0 { p.cool-=1;return }
+    if p.reduced {
+        p.slow=if ns>50000000 && ns>=p.baseline-p.baseline/8 { p.slow+1 } else { 0 }
+        if p.slow==2 { p=Pace { cool:120 };return }
+        p.fast=if ns<22000000 { p.fast+1 } else { 0 }
+        if p.fast==12 { p=Pace {} }
+    } else {
+        p.slow=if ns>50000000 { p.slow+1 } else { 0 }
+        if p.slow==2 { p=Pace { reduced:true,baseline:ns } }
+    }
+}
+fn choose_list(grant:bool,drawing:bool,request:u8) -> bool { grant && drawing && request!=EXACT }
+fn half_allowed(request:u8,w:u64,h:u64,drawing:bool,slow:bool) -> bool {
+    !drawing && w%2==0 && h%2==0 && (request==EDGE || (request==AUTO && slow))
+}
+
+fn patch_list(a:[u8],b:[u8],mut out:std.bytes.Bytes) {
+    let n=if a.len<b.len { a.len } else { b.len }
+    let left=0u64;let right=0u64
+    while left<n && a[left]==b[left] { left+=1 }
+    while right<n-left && a[a.len-right-1]==b[b.len-right-1] { right+=1 }
+    out.push_u32_le(left.to_u32());out.push_u32_le(right.to_u32())
+    out.push_bytes(b[left..b.len-right])
+}
+fn apply_patch(a:[u8],b:[u8]) -> std.bytes.Bytes fails { std.os.Errno } {
+    if b.len<8 { fail invalid() }
+    let l=std.bytes.load_u32_le(b,0).to_u64()
+    let r=std.bytes.load_u32_le(b,4).to_u64()
+    if l+r>a.len || l+r+b.len-8>LIST_LIMIT { fail invalid() }
+    let out=std.bytes.Bytes.new()
+    out.push_bytes(a[..l]);out.push_bytes(b[8..]);out.push_bytes(a[a.len-r..])
+    out
+}
+
+// First SSH channel packet is a fixed descriptor. Return exactly its
+// credit plus the payload after complete decode and successful sink write.
+fn data_packet(mut t:Transport,bytes:[u8]) needs { Stream,KeyOS,std.os.Libc } fails { std.os.Errno } {
+    let b=msg(94)
+    b.push_u32_be(0);put(mut b,bytes)
+    send_packet(mut t,b.view_of())?
+}
+fn payload(w:[u8]) -> [u8] fails { std.os.Errno } {
+    let i=1u64
+    if w.len<10 || w[0]!=94 || uint(w,mut i)?!=0 { fail invalid() }
+    let data=field(w,mut i)?
+    if i!=w.len || data.len>32768 { fail invalid() }
+    data
+}
+fn credit(n:u64) -> std.bytes.Bytes {
+    let b=msg(93)
+    b.push_u32_be(0);b.push_u32_be(n.to_u32())
+    b
+}
+fn report(id:u32,mode:u8,w:u64,h:u64,n:u64,elapsed:u64) needs { Stream,std.os.Libc } fails { std.os.Errno } {
+    let b=std.bytes.Bytes.new()
+    b.push_str("frame=");b.push_u64(id.to_u64());b.push_str(" mode=")
+    if mode==RAW { b.push_str("raw") } else if mode==PACKED { b.push_str("rows") }
+    else if mode==LIST { b.push_str("draw") } else { b.push_str("patch") }
+    b.push_str(" size=");b.push_u64(w);b.push_byte(120);b.push_u64(h)
+    b.push_str(" payload=");b.push_u64(n);b.push_str(" us=");b.push_u64(elapsed/1000);b.push_byte(10)
+    stream_write(2,b.view_of(),monotonic()?+FRAME_LIMIT)?
+}
+fn broadcast(mut t:Transport,grant:bool,stats:bool,desk:bool) needs { Stream,KeyOS,std.os.Libc } fails { std.os.Errno } {
+    let seat=Seat { tree:std.bytes.Bytes.new() }
+    let hello=receive(mut t)?
+    let options=payload(hello.view_of())?
+    if options.len!=1 || options[0]>EDGE { fail invalid() }
+    let policy=options[0]
+    let prev=blank()
+    let pace=Pace {}
+    let prior_tree=std.bytes.Bytes.new()
+    let id=0u32;let total=0u64
+    loop {
+        let f=blank()
+        if desk {
+            if !capture(mut t,mut seat,mut f)? { break }
+        } else {
+            if wait_event(t.fd,true)? { fail invalid() }
+            if !read_frame(mut f,id==0)? {
+                if id==0 { fail invalid() }
+                break
+            }
+        }
+        let start=monotonic()?
+        let up=half_allowed(policy,f.w,f.h,f.drawing,pace.reduced)
+        if !choose_list(grant,f.drawing,policy) { raster(mut f)? }
+        if up {
+            f.bytes=half_frame(f.bytes.view_of(),f.w,f.h)
+            f.w/=2;f.h/=2
+        }
+        if desk && matches_size(prev,f) && equal(prev.bytes.view_of(),f.bytes.view_of()) &&
+            (!f.drawing || equal(prior_tree.view_of(),seat.tree.view_of())) { continue }
+        if desk && f.drawing {
+            prior_tree.clear()
+            prior_tree.push_bytes(seat.tree.view_of())
+        }
+        let diff=std.bytes.Bytes.new()
+        let base:[u8]=if matches_size(prev,f) { prev.bytes.view_of() } else { prev.bytes.view_of()[..0] }
+        if f.drawing { patch_list(base,f.bytes.view_of(),mut diff) }
+        else { compress(f.bytes.view_of(),base,f.w*4,mut diff) }
+        let smaller=diff.len()<f.bytes.len()
+        let kind=if f.drawing { if smaller { PATCH } else { LIST } } else if smaller { PACKED } else { RAW }
+        let body=if smaller { diff.view_of() } else { f.bytes.view_of() }
+        let tree=if desk && grant && policy!=EXACT { seat.tree.len() } else { 0u64 }
+        if tree>32768 { fail invalid() }
+        total+=HEADER+body.len+tree
+        if total>SESSION_LIMIT { fail invalid() }
+        id+=1
+        let desc=std.bytes.Bytes.new()
+        desc.push_bytes(b"RBH1");desc.push_u32_le(id);desc.push_u16_le(f.w.to_u16());desc.push_u16_le(f.h.to_u16())
+        desc.push_byte(kind);desc.push_byte(if up { 1 } else { 0 });desc.push_u16_le(tree.to_u16())
+        desc.push_u32_le(body.len.to_u32())
+        t.end=start+FRAME_LIMIT
+        data_packet(mut t,desc.view_of())?
+        if tree!=0 { data_packet(mut t,seat.tree.view_of())? }
+        let i=0u64
+        while i<body.len {
+            let j=if body.len-i>32768 { i+32768 } else { body.len }
+            data_packet(mut t,body[i..j])?;i=j
+        }
+        let ack=credit(HEADER+body.len+tree)
+        loop {
+            let response=receive(mut t)?
+            if equal(response.view_of(),ack.view_of()) { break }
+            if !desk || seat.closing { fail invalid() }
+            forward(mut t,response.view_of(),mut seat)?
+        }
+        let elapsed=monotonic()?-start
+        if stats { report(id,kind,f.w,f.h,body.len,elapsed)? }
+        if policy==AUTO && !f.drawing && !desk { feedback(mut pace,elapsed) }
+        prev=f
+    }
+    t.end=monotonic()?+FRAME_LIMIT
+    send_packet(mut t,CLOSE)?
+    expect(mut t,CLOSE)?
+}
+fn subscribe(mut t:Transport,policy:u8,desk:bool) needs { Stream,KeyOS,std.os.Libc } fails { std.os.Errno } {
+    let choice:[u8;1]=[policy]
+    data_packet(mut t,choice)?
+    let id=0u32;let total=0u64
+    let prev=blank()
+    let seat=Seat { tree:std.bytes.Bytes.new() }
+    let pending=0u64
+    loop {
+        if desk && pending==0 && !seat.closing && (seat.at<seat.end || !wait_event(t.fd,true)?) {
+            let cmd=std.bytes.Bytes.new()
+            t.end=monotonic()?+FRAME_LIMIT
+            if !line(mut seat,mut cmd,96,t.end)? || equal(cmd.view_of(),b"detach") {
+                data_packet(mut t,b"detach")?;seat.closing=true
+            } else {
+                if !allowed_input(cmd.view_of()) { fail invalid() }
+                data_packet(mut t,cmd.view_of())?
+                pending=cmd.len()
+            }
+            continue
+        }
+        if !desk { let _=wait_event(t.fd,false)? }
+        t.end=monotonic()?+FRAME_LIMIT
+        let head=receive(mut t)?
+        if equal(head.view_of(),CLOSE) {
+            if !desk && id==0 { fail invalid() }
+            send_packet(mut t,CLOSE)?;return
+        }
+        if pending!=0 && equal(head.view_of(),credit(pending).view_of()) { pending=0;continue }
+        let desc=payload(head.view_of())?
+        id+=1
+        if desc.len!=HEADER || !starts(desc,b"RBH1") || std.bytes.load_u32_le(desc,4)!=id ||
+            desc[13]>1 { fail invalid() }
+        let tree=std.bytes.load_u16_le(desc,14).to_u64()
+        if tree>32768 || (tree!=0 && (!desk || policy==EXACT)) { fail invalid() }
+        let f=blank()
+        f.w=std.bytes.load_u16_le(desc,8).to_u64();f.h=std.bytes.load_u16_le(desc,10).to_u64()
+        let kind=desc[12];let up=desc[13]==1
+        let n=std.bytes.load_u32_le(desc,16).to_u64()
+        f.drawing=kind==LIST || kind==PATCH
+        let pixels=f.w*f.h*4
+        total+=HEADER+n+tree
+        if !dimensions(f.w,f.h) || total>SESSION_LIMIT || n==0 || kind<RAW || kind>PATCH ||
+            (kind==PACKED && n<2*f.h) || (desk && (f.w!=1280 || f.h!=800 || up)) ||
+            (f.drawing && (up || policy==EXACT || n>LIST_LIMIT)) ||
+            (up && (policy<AUTO || !dimensions(f.w*2,f.h*2))) ||
+            (!f.drawing && (n>pixels || (kind==RAW && n!=pixels))) { fail invalid() }
+        let meta=std.bytes.Bytes.new()
+        if tree>0 {
+            let raw=receive(mut t)?
+            let json=payload(raw.view_of())?
+            if json.len!=tree || !starts(json,b"{\"window\"") { fail invalid() }
+            for c in json { if c<32 || c>126 { fail invalid() } }
+            meta.push_bytes(json);meta.push_byte(10)
+        }
+        let buf=std.bytes.Bytes.new()
+        buf.reserve(n)
+        while buf.len()<n {
+            let chunk=receive(mut t)?
+            let part=payload(chunk.view_of())?
+            if part.len>n-buf.len() || (part.len<32768 && part.len!=n-buf.len()) { fail invalid() }
+            buf.push_bytes(part)
+        }
+        let base:[u8]=if matches_size(prev,f) { prev.bytes.view_of() } else { prev.bytes.view_of()[..0] }
+        if kind==PACKED { f.bytes=decompress(buf.view_of(),base,f.w*4,f.h)? }
+        else if kind==PATCH { f.bytes=apply_patch(base,buf.view_of())? }
+        else { f.bytes=buf }
+        if f.drawing {
+            let code=f.bytes.view_of()
+            let at=if starts(code,b"RBS1") { 12u64 } else { 4u64 }
+            if code.len<at+4 || std.bytes.load_u16_le(code,at).to_u64()!=f.w ||
+                std.bytes.load_u16_le(code,at+2).to_u64()!=f.h { fail invalid() }
+            let frame=Frame { w:f.w,h:f.h,bytes:std.bytes.Bytes.new() }
+            if !rbd.replay(code,mut frame.bytes,true) { fail invalid() }
+            output(frame,false)?
+        } else { output(f,up)? }
+        t.end=monotonic()?+FRAME_LIMIT
+        if desk && policy!=EXACT {
+            if tree==0 { meta.push_bytes(b"{}\n") }
+            stream_write(2,meta.view_of(),t.end)?
+        }
+        send_packet(mut t,credit(HEADER+n+tree).view_of())?
+        prev=f
+    }
+}
+
+fn key_file(fd:i32,size:i64) needs { std.os.Libc } fails { std.os.Errno } {
+    let st=std.sys.zero_stat()
+    let _=std.os.Libc.fstat(fd,mut st)?
+    let mask=if fd==3 { 63u16 } else { 18u16 }
+    if std.sys.stat_meta(st).kind!=.File || std.sys.stat_size(st)!=size || std.sys.stat_nlink(st)!=1 ||
+        std.sys.stat_mode(st)&mask!=0 || std.os.current_euid()!=.Some(std.sys.stat_uid(st)) { fail invalid() }
+}
+fn keygen() needs { KeyOS,Stream,std.os.Libc } fails { std.os.Errno } {
+    key_file(3,0)?
+    let seed:[u8;32]=[0u8;32]
+    defer std.mem.volatile_zero(mut seed)
+    let _=KeyOS.random(mut seed)?
+    let pair=DsaKeyPair {}
+    defer std.mem.volatile_zero(mut pair.sk)
+    mldsa65_keygen(seed,mut pair)
+    stream_write(3,seed,0)?
+    let _=std.os.Libc.fsync(3)?
+    stream_write(1,pair.pk,monotonic()?+FRAME_LIMIT)?
+}
+fn listen_one(ip:u32,port:u16) -> std.os.Fd needs { Stream,std.os.Libc } fails { std.os.Errno } {
+    let listener=std.os.tcp_listen(ip,port,1)?
+    defer std.os.close_quiet(move listener)
+    std.os.set_nonblocking(listener)?
+    ready_until(listener.borrow().raw_fd(),std.os.POLLIN,monotonic()?+60000000000)?
+    std.os.accept_nonblocking(listener)?
+}
+// Use nonblocking writes for a dedicated pipe, so a stalled local
+// consumer cannot bypass the same absolute deadline as the remote peer.
+fn bounded_pipe(fd:i32) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    let st=std.sys.zero_stat()
+    let _=std.os.Libc.fstat(fd,mut st)?
+    let kind=std.sys.stat_mode(st)&0xf000
+    let fifo=0x1000u16
+    let socket=0xc000u16
+    if kind!=fifo && kind!=socket { return false }
+    if std.os.Libc.fcntl(fd,std.os.F_GETFL,0)?&std.os.O_NONBLOCK!=0 { return false }
+    std.os.fcntl_nonblocking(fd,true)?
+    true
+}
+fn restore_pipe(fd:i32,changed:bool) needs { std.os.Libc } {
+    if changed { try { std.os.fcntl_nonblocking(fd,false)? } catch { _=>{} } }
+}
+
+fn native(args:Vec<std.bytes.Bytes>) needs { Stream,KeyOS,Limits,std.os.Libc } fails { std.os.Errno } {
+    let mode=args[0].view_of()
+    let changed=bounded_pipe(1)?
+    defer restore_pipe(1,changed)
+    if equal(mode,b"--help") {
+        stream_write(1,b"rbd-stream identity 3>NEW-SEED >NEW-PUBLIC\nrbd-stream host|desk IP PORT private|share [--stats] 3<SEED 4<PEER\nrbd-stream view|drive IP PORT exact|draw|auto|edge 3<SEED 4<PEER\nrbd-stream local|half|upscale <FRAMES >FRAMES\n",monotonic()?+FRAME_LIMIT)?
+        return
+    }
+    if args.len()==1 && (equal(mode,b"local") || equal(mode,b"upscale") || equal(mode,b"half")) {
+        let frame=blank();let first=true
+        while read_frame(mut frame,first)? {
+            first=false
+            raster(mut frame)?
+            if equal(mode,b"half") {
+                if frame.w%2!=0 || frame.h%2!=0 { fail invalid() }
+                frame.bytes=half_frame(frame.bytes.view_of(),frame.w,frame.h)
+                frame.w/=2;frame.h/=2
+            }
+            output(frame,equal(mode,b"upscale"))?
+        }
+        if first { fail invalid() }
+        return
+    }
+    let _=Limits.set(CORE_LIMIT,CoreLimit {})?
+    if std.os.current_euid()==.Some(0) { fail invalid() }
+    if args.len()==1 && equal(mode,b"identity") { keygen()?;return }
+    let desk=equal(mode,b"desk") || equal(mode,b"drive")
+    let host=equal(mode,b"host") || equal(mode,b"desk")
+    let stats=args.len()==5 && equal(args[4].view_of(),b"--stats")
+    if (args.len()!=4 && !(host && stats)) || (!host && !desk && !equal(mode,b"view")) { fail invalid() }
+    let ip=try { std.sys.Ipv4Addr.parse_bytes(args[1].view_of())?.bits() } catch { _=>fail invalid() }
+    let port=0u32
+    let digits=args[2].view_of()
+    if ip==0 || digits.len==0 || digits.len>5 { fail invalid() }
+    for c in digits {
+        if c<48 || c>57 { fail invalid() }
+        port=port*10+c.to_u32()-48
+    }
+    if port==0 || port>65535 { fail invalid() }
+    let request=args[3].view_of()
+    let grant=equal(request,b"share")
+    let policy=EXACT
+    if host { if !grant && !equal(request,b"private") { fail invalid() } }
+    else if equal(request,b"draw") { policy=DRAW }
+    else if equal(request,b"auto") { policy=AUTO }
+    else if equal(request,b"edge") { policy=EDGE }
+    else if !equal(request,b"exact") { fail invalid() }
+    let errors=bounded_pipe(2)?
+    defer restore_pipe(2,errors)
+    key_file(3,32)?;key_file(4,1952)?
+    let seed:[u8;32]=[0u8;32]
+    defer std.mem.volatile_zero(mut seed)
+    let pin:[u8;1952]=[0u8;1952]
+    exact(Transport { fd:3,end:0 },mut seed)?
+    exact(Transport { fd:4,end:0 },mut pin)?
+    let fd=if host { listen_one(ip,port.to_u16())? }
+        else { std.os.tcp_connect(ip,port.to_u16(),.Some(std.os.Timespec { sec:10,nsec:0 }))? }
+    defer std.os.close_quiet(move fd)
+    std.os.set_nonblocking(fd)?
+    let t=Transport { fd:fd.borrow().raw_fd(),end:monotonic()?+FRAME_LIMIT }
+    defer std.mem.volatile_zero(mut t.tx.key)
+    defer std.mem.volatile_zero(mut t.rx.key)
+    if host { serve(mut t,pin,seed)? }
+    else { authenticate(mut t,ssh_public(pin).view_of(),b"desktop",seed,b"")? }
+    std.mem.volatile_zero(mut seed)
+    if desk { negotiate(mut t,host,b"rbd-seat-v1")? }
+    else { negotiate(mut t,host,b"rbd-stream-v1")? }
+    if host { broadcast(mut t,grant,stats,desk)? }
+    else { subscribe(mut t,policy,desk)? }
+}
+pub fn main() -> u8 needs { std.sys.Env,std.os.Libc } {
+    let args=std.os.args_bytes()
+    let _=STREAM_OK
+    if args.len()==0 { return if packet_counterexample()==0 { 0 } else { 1 } }
+    provide { KeyOS,Stream,Limits } {
+        try { native(args)?;0u8 } catch {
+            std.os.Errno { code }=>{
+                let b=std.bytes.Bytes.new()
+                b.push_str("rbd-stream: refused or interrupted (errno ");b.push_i64(code.to_i64());b.push_str(")\n")
+                try { stream_write(2,b.view_of(),0)? } catch { _=>{} }
+                1u8
+            },
+        }
+    }
+}

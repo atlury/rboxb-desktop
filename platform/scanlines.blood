@@ -1,0 +1,138 @@
+namespace rb
+
+const MAX_W:u64=3840
+const MAX_H:u64=2160
+const MAX_PIXELS:u64=33177600
+fn dimensions(w:u64,h:u64) -> bool { w>0 && w<=MAX_W && h>0 && h<=MAX_H }
+
+// Each row is an independently bounded packet. Tokens hold a pixel count
+// and select literals, a repeated RGBA word or a run from the last commit.
+const REPEAT:u16=16384
+const PRIOR:u16=32768
+fn pack_row(row:[u8],old:[u8],mut out:std.bytes.Bytes) {
+    let start=out.len()
+    let literal=0u64
+    let i=0u64
+    while i<row.len && out.len()-start<row.len {
+        let pixel=std.bytes.load_u32_le(row,i)
+        let end=i+4
+        let prior=old.len==row.len && std.bytes.load_u32_le(old,i)==pixel
+        if prior {
+            while end<row.len && std.bytes.load_u32_le(old,end)==std.bytes.load_u32_le(row,end) { end+=4 }
+        } else {
+            while end<row.len && std.bytes.load_u32_le(row,end)==pixel { end+=4 }
+        }
+        if end-i>=12 || (prior && end-i>=8) {
+            if i>literal {
+                out.push_u16_le(((i-literal)/4).to_u16())
+                out.push_bytes(row[literal..i])
+            }
+            out.push_u16_le((if prior { PRIOR } else { REPEAT }) | ((end-i)/4).to_u16())
+            if !prior { out.push_u32_le(pixel) }
+            literal=end
+        }
+        i=end
+    }
+    if literal<row.len {
+        out.push_u16_le(((row.len-literal)/4).to_u16())
+        out.push_bytes(row[literal..])
+    }
+    if out.len()-start>=row.len { out.truncate(start);out.push_bytes(row) }
+}
+fn compress(src:[u8],prev:[u8],stride:u64,mut out:std.bytes.Bytes) {
+    let pos=0u64
+    while pos<src.len {
+        let row=src[pos..pos+stride]
+        let old=if prev.len==src.len { prev[pos..pos+stride] } else { prev[..0] }
+        if equal(row,old) { out.push_u16_le(0) }
+        else if pos>0 && equal(row,src[pos-stride..pos]) { out.push_u16_le(1) }
+        else {
+            let at=out.len()
+            out.push_u16_le(0)
+            pack_row(row,old,mut out)
+            let n=out.len()-at-2
+            out.put_u16_le(at,n.to_u16())
+        }
+        pos+=stride
+    }
+}
+fn expand_row(row:[u8],prev:[u8],pos:u64,stride:u64,mut out:std.bytes.Bytes) fails { std.os.Errno } {
+    let i=0u64
+    while i<row.len {
+        if row.len-i<2 { fail invalid() }
+        let word=std.bytes.load_u16_le(row,i)
+        i+=2
+        let n=(word&16383).to_u64()*4
+        let at=out.len()
+        if n==0 || at+n>pos+stride { fail invalid() }
+        if word<REPEAT {
+            if n>row.len-i { fail invalid() }
+            out.push_bytes(row[i..i+n]);i+=n
+        } else if word<PRIOR {
+            if row.len-i<4 { fail invalid() }
+            let value=std.bytes.load_u32_le(row,i)
+            i+=4
+            for _:u64 in 0..(n/4) { out.push_u32_le(value) }
+        } else {
+            if word>=49152 || at+n>prev.len { fail invalid() }
+            out.push_bytes(prev[at..at+n])
+        }
+    }
+    if out.len()!=pos+stride { fail invalid() }
+}
+fn decompress(wire:[u8],prev:[u8],stride:u64,h:u64) -> std.bytes.Bytes fails { std.os.Errno } {
+    let out=std.bytes.Bytes.new()
+    out.reserve(stride*h)
+    let i=0u64
+    for y:u64 in 0..h {
+        let pos=y*stride
+        if wire.len-i<2 { fail invalid() }
+        let n=std.bytes.load_u16_le(wire,i).to_u64()
+        i+=2
+        if n>stride || (n>1 && n>wire.len-i) { fail invalid() }
+        if n==0 {
+            if prev.len!=stride*h { fail invalid() }
+            out.push_bytes(prev[pos..pos+stride])
+        } else if n==1 {
+            if y==0 { fail invalid() }
+            out.resize(pos+stride,0)
+            out.copy_within(pos,pos-stride,stride)
+        } else if n==stride { out.push_bytes(wire[i..i+n]);i+=n }
+        else { expand_row(wire[i..i+n],prev,pos,stride,mut out)?;i+=n }
+    }
+    if i!=wire.len { fail invalid() }
+    out
+}
+
+// Checked when compiling either the host or the endpoint.
+type StreamProof = u64 where self == 0
+fn stream_counterexample() -> u64 {
+    if MAX_W*MAX_H*4!=MAX_PIXELS || 4*MAX_W>=16384 || HEADER+MAX_PIXELS>WINDOW.to_u64() { return 1 }
+    for request:u8 in 0..4 {
+        for share in [true,false] {
+            for drawing in [true,false] {
+                if choose_list(share,drawing,request) && (!share || !drawing || request==EXACT) { return 2 }
+                for slow in [true,false] {
+                    for w:u64 in [1u64,2,3839,3840] {
+                        for h:u64 in [1u64,2,2159,2160] {
+                            let half=half_allowed(request,w,h,drawing,slow)
+                            if half && (drawing || w/2*2!=w || h/2*2!=h || request<2) { return 3 }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let p=Pace {}
+    for i:u64 in 0..14 {
+        feedback(mut p,if i<2 { 50000001u64 } else { 21999999u64 })
+        if p.reduced!=(i>0 && i<13) { return 4 }
+    }
+    for _:u64 in 0..4 { feedback(mut p,100000000) }
+    if p.reduced || p.cool!=120 { return 6 }
+    for i:i32 in 0..256 {
+        if detail(i,0)!=0 || detail(i,i)!= -detail(-i,-i) || detail(i,i)>i { return 5 }
+    }
+    0
+}
+const STREAM_OK:StreamProof=StreamProof(stream_counterexample())
