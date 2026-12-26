@@ -82,7 +82,7 @@ The [Qt plugin](platform/toolkits/qt.cpp) hosts one fixed-size raster button on 
 
 ## Toolchain
 
-All builds require Blood dev [`8abc57c9`](https://github.com/anomalyco/blood/commit/8abc57c9e886230a9b51d842e0117a946288b55a). The [toolchain check](toolchain.py) checks the compiler and all files in its standard store against pinned SHA-256 digests. The store must contain no symbolic links. On macOS it reads `~/Library/Caches/rboxb/blood-8abc57c9e886230a9b51d842e0117a946288b55a`. Linux uses the matching directory under `/cache` on the read-only `rbd-linux-blood` volume.
+All builds require Blood dev [`11902ea0`](https://github.com/anomalyco/blood/commit/11902ea066cac203fd4bf16db17514f1760ec324). The [toolchain check](toolchain.py) checks the compiler and all files in its standard store against pinned SHA-256 digests. The store must contain no symbolic links. On macOS it reads `~/Library/Caches/rboxb/blood-11902ea066cac203fd4bf16db17514f1760ec324`. Linux uses the matching directory under `/cache` on the read-only `rbd-linux-blood` volume.
 
 ## Linux `x86_64` VM Verification (`./verify-linux.sh`)
 

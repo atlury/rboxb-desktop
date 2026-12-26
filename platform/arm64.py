@@ -42,13 +42,11 @@ trap 'rm -rf "$d"' EXIT
 cd "$d"
 tar xf -
 startup=
-for source in stdio.c bridge.c; do
-    test -f "$source" || continue
-    object=bridge.o
-    # Keep the CLI constructor out of the glob and ahead of the Blood runtime.
-    if test "$source" = stdio.c; then startup=stdio.obj; object=$startup; fi
-    aarch64-linux-gnu-gcc -Os -Wall -Wextra -Werror -fPIE -ffunction-sections -fdata-sections -fstack-protector-strong -D_FORTIFY_SOURCE=2 -c "$source" -o "$object"
-done
+# Keep the CLI constructor ahead of the Blood runtime and outside the glob.
+if test -f stdio.obj; then startup=stdio.obj; fi
+if test -f bridge.c; then
+    aarch64-linux-gnu-gcc -Os -Wall -Wextra -Werror -fPIE -ffunction-sections -fdata-sections -fstack-protector-strong -D_FORTIFY_SOURCE=2 -c bridge.c -o bridge.o
+fi
 aarch64-linux-gnu-gcc -pie -s -Wl,--gc-sections,-z,max-page-size=4096,-z,separate-code,--build-id=none,-z,relro,-z,now,-z,noexecstack $startup *.o $libs -lm -ldl -lpthread -o app
 # Check each program's startup contract on the target ISA.
 rc=0
@@ -90,7 +88,7 @@ def a53_ir(ir):
     return result
 
 def compile_shard(path):
-    # Blood 8abc57c9 also embeds the newer ISA in the function attributes.
+    # Blood also embeds the newer ISA in the function attributes.
     ir = path.read_bytes()
     obj = path.with_suffix(".o")
     sp.run(["clang","-x","ir","--target="+TARGET,"-mcpu=cortex-a53","-mno-outline-atomics",
@@ -115,14 +113,12 @@ def program(name, output, prepare=None, shim=None, *, help_only=False, compiler=
             for obj in pool.map(compile_shard, sorted((pkg/"ir").glob("*.ll"))):
                 tar.add(obj,obj.name)
             if startup:
-                tar.add(startup,"stdio.c")
+                tar.add(startup,"stdio.obj")
             if shim:
                 tar.add(shim,"bridge.c")
                 if presenter:
                     tar.add(shim.with_suffix(".h"),"rbd_client.h")
         flags="libs=-lasound\n" if audio else "libs=\n"
-        if name in ("tar","zip","unzip"):
-            flags+="libs=-Wl,--wrap=openat,--wrap=open\n"
         flags+=f"expected={expect}\nargs="+("--help" if help_only else "")+"\n"
         data=link_app(buf,flags+LINK,audio=audio)
         with tempfile.NamedTemporaryFile(dir=output, delete=False) as f:

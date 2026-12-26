@@ -1,7 +1,7 @@
 """Build the five Terminal tools by default. Other applets are separate test targets."""
 import os, subprocess as sp, sys, tempfile
 from pathlib import Path
-from arm64 import program, builder
+from arm64 import TARGET, program, builder
 import toolchain
 from rboxb import sources
 
@@ -15,6 +15,26 @@ d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
 aarch64-linux-gnu-gcc -Wall -Werror -x c -o "$d/probe" -
 qemu-aarch64 -cpu cortex-a53 -L /usr/aarch64-linux-gnu "$d/probe" """
+    data+=b"""
+#include <pwd.h>
+#include <grp.h>
+#include <utmp.h>
+#include <sys/syscall.h>
+#include <linux/openat2.h>
+_Static_assert(O_NOFOLLOW==32768 && O_NONBLOCK==2048 && F_GETFD==1 && O_CLOEXEC==524288,"startup");
+_Static_assert(SYS_openat2==437 && RESOLVE_NO_SYMLINKS==4 && sizeof(struct open_how)==24 &&
+    offsetof(struct open_how,flags)==0 && offsetof(struct open_how,mode)==8 &&
+    offsetof(struct open_how,resolve)==16,"archive path resolution");
+_Static_assert(CLOCK_BOOTTIME==7 && sizeof(struct timespec)==16 && offsetof(struct timespec,tv_nsec)==8,"clock");
+_Static_assert(sizeof(struct passwd)==48 && offsetof(struct passwd,pw_name)==0 &&
+    offsetof(struct passwd,pw_uid)==16 && offsetof(struct passwd,pw_gecos)==24 &&
+    sizeof(struct group)==32 && offsetof(struct group,gr_name)==0 && ERANGE==34,"accounts");
+_Static_assert(sizeof(struct utmp)==400 && offsetof(struct utmp,ut_type)==0 &&
+    offsetof(struct utmp,ut_pid)==4 && offsetof(struct utmp,ut_line)==8 &&
+    offsetof(struct utmp,ut_id)==40 && offsetof(struct utmp,ut_user)==44 &&
+    offsetof(struct utmp,ut_host)==76 && offsetof(struct utmp,ut_tv)==344 &&
+    sizeof(((struct utmp *)0)->ut_tv.tv_sec)==8,"ARM64 session log layout");
+"""
     return sp.check_output(builder("sh","-ec",cmd),
                            input=data,timeout=30)
 
@@ -42,13 +62,12 @@ def prepare(folder,name):
         # kernel time directly for the live machine, keeping file semantics.
         f.write_text(src)
         f=folder/"uptime.blood"
-        src=target.replace(f.read_text(),"if p.ids.len()==0 { Load.boot() } else { 0i64 }","0i64")
+        src=target.replace(f.read_text(),"if p.ids.len()==0 { posix_boot() } else { 0i64 }","0i64")
         f.write_text(target.replace(src,"if elapsed(now,boot) is .Some(n)", """
     let up=elapsed(now,boot)
     if p.ids.len()==0 {
-        let duration=Load.boot()
-        if duration<0 { return usage_error("system uptime unavailable") }
-        up=.Some(duration.to_u64())
+        let .Some(duration)=posix_elapsed() else { return usage_error("system uptime unavailable") }
+        up=.Some(duration.sec.to_u64())
     }
     if up is .Some(n)"""))
 
@@ -58,38 +77,15 @@ def build_tools(out,tools):
         abi=Path(temp)/"target-abi"
         abi.write_text(target.constants(probe))
         previous=os.environ.get("RBOX_ABI")
-        # Pull the private path wrappers and account shims from the same CLI revision.
-        src=(ROOT/"linux/abi.c").read_text()
+        startup=v.build.startup(Path(temp),TARGET)
         if "rb-seal" in tools:
             from linux.seal_check import register
             register()
-        archive=Path(temp)/"archive.c"
-        archive.write_text(src[src.index("#define _GNU_SOURCE"):src.index("_Static_assert")]+
-            src[src.index("static int error("):src.index("/* Preserve byte lengths")]+
-            src[src.index("/* Private flags"):src.index("int __wrap_fchmod")]+
-            src[src.index("int __real_open("):src.index("#include <sys/xattr.h>")])
-        bridge=Path(temp)/"bridge.c"
-        bridge.write_text(src[src.index("#define _GNU_SOURCE"):src.index("_Static_assert")]+
-            src[src.index("_Static_assert(sizeof(struct passwd)"):src.index("_Static_assert(sizeof(struct utmp)")]+
-            src[src.index("const char *rb_user"):src.index("/* Private flags")]+
-            """
-#include <time.h>
-int64_t rb_boot(void) {
-    struct timespec up;
-    return clock_gettime(CLOCK_BOOTTIME,&up)?-1:up.tv_sec;
-}
-_Static_assert(sizeof(struct utmp)==400 && offsetof(struct utmp,ut_type)==0 &&
-    offsetof(struct utmp,ut_pid)==4 && offsetof(struct utmp,ut_line)==8 &&
-    offsetof(struct utmp,ut_id)==40 && offsetof(struct utmp,ut_user)==44 &&
-    offsetof(struct utmp,ut_host)==76 && offsetof(struct utmp,ut_tv)==344 &&
-    sizeof(((struct utmp *)0)->ut_tv.tv_sec)==8,"ARM64 session log layout");
-""")
         try:
             os.environ["RBOX_ABI"]=str(abi)
             for name in tools:
-                shim=bridge if name in TERMINAL else archive if name in ARCHIVES else None
-                program(name,out,prepare,shim,help_only=name not in TERMINAL,
-                        compiler=v.build.blood,startup=ROOT/"linux/stdio.c")
+                program(name,out,prepare,help_only=name not in TERMINAL,
+                        compiler=v.build.blood,startup=startup)
         finally:
             if previous is None:
                 os.environ.pop("RBOX_ABI",None)
