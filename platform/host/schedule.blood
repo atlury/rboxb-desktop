@@ -1,0 +1,96 @@
+namespace adapter
+
+// RBS1, seven LE u64 grant fields, u16 job, u64 deadline and last
+// observation, u8 state, then the LE CRC-32 of these 79 bytes.
+struct Job { id:u64,due:u64,seen:u64=0,state:u8=1,grant:std.bytes.Bytes }
+fn read_job(dir:i32,name:str,id:u64) -> Job needs { Host,std.os.Libc } fails { std.os.Errno } {
+    let fd=opened(dir,name,0,false,0o077)?
+    defer close(fd)
+    let buf=read_limit(fd,84,0)?
+    let data=buf.view_of()
+    require(data.len==83 && starts(data,b"RBS1") && std.hash.crc32(data[..79])==std.bytes.load_u32_le(data,79))?
+    require(std.bytes.load_u16_le(data,60).to_u64()==id && data[78]<=3)?
+    Job { id,due:std.bytes.load_u64_le(data,62),seen:std.bytes.load_u64_le(data,70),
+        state:data[78],grant:bytes(data[4..60]) }
+}
+fn save_job(dir:i32,name:str,temp:str,j:Job,create:bool,sync_error:bool)
+    needs { Host,std.os.Libc,std.mem.Arena } fails { std.os.Errno } {
+    let data=bytes(b"RBS1")
+    data.push_bytes(j.grant.view_of());data.push_u16_le(j.id.to_u16())
+    data.push_u64_le(j.due);data.push_u64_le(j.seen);data.push_byte(j.state)
+    let checksum=std.hash.crc32(data.view_of());data.push_u32_le(checksum)
+    let src=cs(temp)?;let dst=cs(name)?
+    let fd=Host.open(dir,src,std.os.O_WRONLY|std.os.O_CREAT|std.os.O_EXCL|std.os.o_nofollow()|std.os.O_CLOEXEC,0o600)?
+    let staged=true
+    defer { if staged { let _=Host.remove(dir,src,0)? } }
+    defer close(fd)
+    require(data.len()==83 && std.os.Libc.write(fd,data.view_of())?==83)?
+    if sync_error { fail std.os.Errno { code:std.os.EIO } }
+    let _=std.os.Libc.fsync(fd)?
+    if create {
+        let _=Host.link(dir,src,dir,dst,0)?
+        let _=Host.remove(dir,src,0)?
+    } else { let _=Host.replace(dir,src,dir,dst)? }
+    staged=false
+    let _=std.os.Libc.fsync(dir)?
+}
+fn start_desk(bin:str) -> std.bytes.Bytes needs { Host,std.os.Libc,std.sys.Env } fails { std.os.Errno } {
+    let reply=run([join(bin,"olo-screen"),"--agent-repl"],b"windows\n",2097152,5000)?
+    require(std.bytes.rfind(reply.view_of(),b"win screen=1 controller=agent focus=DeskCalc ") is .Some(_))?
+    reply
+}
+fn job_lock(dir:i32,path:str) -> i32 needs { Host,std.os.Libc } fails { std.os.Errno } {
+    let fd=opened(dir,path,std.os.O_CREAT,false,0o077)?
+    let ok=false;defer { if !ok { close(fd) } }
+    let _=std.os.Libc.flock(fd,6)?
+    ok=true;fd
+}
+fn decision(j:Job,current:[u8],t:u64,revoked:u64) -> std.bytes.Bytes {
+    let data=bytes(j.grant.view_of())
+    data.push_bytes(current);data.push_u64_le(j.id);data.push_u64_le(j.due)
+    data.push_u64_le(t);data.push_u64_le(j.seen);data.push_u64_le(revoked)
+    data
+}
+fn schedule(dir:i32,a:[str],fault:str) -> u8 needs { Host,std.os.Libc,std.mem.Arena,std.sys.Env } fails { std.os.Errno } {
+    require(a.len==12 && owned(status(dir)?,true,0o077))?
+    let bin=a[0];let id=num(a[1])?;let t=num(a[2])?;let revoked=num(a[4])?
+    require(id>0 && id<=65535 && revoked<=1)?
+    let current=std.bytes.Bytes.new()
+    for i:u64 in 5..12 { current.push_u64_le(num(a[i])?) }
+    let job=decimal(id);let base=std.text.concat(".",job)
+    let name=std.text.concat(job,".rbs");let temp=std.text.concat(base,".pending")
+    let lock_name=std.text.concat(base,".lock")
+    let lock=job_lock(dir,lock_name)?
+    defer close(lock)
+    try { let _=Host.remove(dir,cs(temp)?,0)? } catch {
+        std.os.Errno { code }=>if code!=std.os.ENOENT { fail std.os.Errno { code } },
+    }
+    let create=a[3]!="-"
+    let j=if create { Job { id,due:num(a[3])?,grant:bytes(current.view_of()) } } else { read_job(dir,name,id)? }
+    if !create && j.state!=1 {
+        let states=["denied\n","waiting\n","uncertain\n","done\n"]
+        output(1,states[j.state.to_u64()])?
+        return 0
+    }
+    let request=decision(j,current.view_of(),t,revoked)
+    let result=run([join(bin,"rbd-desk"),"--schedule-check"],request.view_of(),1,3000)?
+    require(result.len()==1 && result.byte(0)<=2)?
+    j.state=result.byte(0)
+    if t>j.seen { j.seen=t }
+    save_job(dir,name,temp,j,create,fault=="schedule-sync")?
+    if j.state!=2 {
+        if j.state==0 { output(1,b"denied\n")? } else { output(1,b"waiting\n")? }
+        return 0
+    }
+    if fault=="schedule-crash" {
+        let refused=try { let second=job_lock(dir,lock_name)?;close(second);false }
+            catch { std.os.Errno { code }=>code==std.os.EAGAIN }
+        require(refused)?
+    }
+    let reply=start_desk(bin)?
+    if fault=="schedule-crash" { std.os.exit(77);fail invalid() }
+    j.state=3
+    save_job(dir,name,temp,j,false,false)?
+    output(1,b"started\n")?;output(1,reply.view_of())?
+    0
+}

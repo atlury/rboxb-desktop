@@ -1,0 +1,176 @@
+namespace adapter
+
+struct Session {
+    control:bool=false,media:u8=0,dirty:bool=true,pending:bool=false,waiting:bool=false,
+    limit:u64=0,version:u32=0,left:u64=0,
+    partial:std.bytes.Bytes=std.bytes.Bytes.new(),drawing:std.bytes.Bytes=std.bytes.Bytes.new(),
+    tree:std.bytes.Bytes=std.bytes.Bytes.new(),last:std.bytes.Bytes=std.bytes.Bytes.new(),
+    metadata:std.bytes.Bytes=std.bytes.Bytes.new(),
+    playing:bool=false,dismissed:bool=false,live_used:bool=false,producer:i32= -1,
+    issued:u32=0,received:u32=0,credit_limit:u64=0,source:Clip=Clip {},
+    rgb:std.bytes.Bytes=std.bytes.Bytes.new()
+}
+
+// Consume a bounded batch from the compositor. A screen and its tree have
+// exactly one commit point, even when pipe reads split either record.
+fn events(mut s:Session,data:[u8]) -> bool fails { std.os.Errno } {
+    let done=false;let i=0u64
+    while i<data.len {
+        if s.left!=0 {
+            let n=if data.len-i<s.left { data.len-i } else { s.left }
+            s.drawing.push_bytes(data[i..i+n]);s.left-=n;i+=n
+            continue
+        }
+        let j=data.find_byte(i,data.len,10)
+        require(s.partial.len()+j-i<=65536)?
+        s.partial.push_bytes(data[i..j])
+        if j==data.len { break }
+        let line=s.partial.view_of()
+        if starts(line,b"screen rbs1 ") {
+            require(s.pending && s.drawing.len()==0 && line.len<=19 && digits(line[12..]))?
+            let n=num(line[12..])?
+            require(n>=52 && n<=MAX)?
+            s.left=n
+        } else if starts(line,b"{\"window\"") {
+            require(s.pending && s.drawing.len()!=0 && s.tree.len()==0)?
+            s.tree.push_bytes(std.bytes.trim_ascii(line))
+        } else if same(line,b"end") {
+            require(s.pending)?
+            if s.tree.len()==0 { s.tree.push_bytes(b"{}") }
+            s.pending=false;done=true
+        } else if same(line,b"changed") { s.dirty=true }
+        s.partial.clear()
+        i=j+1
+    }
+    done
+}
+fn publish(mut s:Session,fd:i32) needs { Host,std.os.Libc } fails { std.os.Errno } {
+    s.limit=0
+    if s.drawing.len()==0 {
+        s.limit=now()?+5000
+        return
+    }
+    let current=components(s.drawing.view_of())?
+    if same(s.last.view_of(),s.drawing.view_of()) && same(s.metadata.view_of(),s.tree.view_of()) { return }
+    let patch=std.bytes.Bytes.new();let diff=std.bytes.Bytes.new()
+    if s.version>0 {
+        patch=delta(components(s.last.view_of())?,current)
+        diff=delta(one(s.metadata.view_of()),one(s.tree.view_of()))
+    }
+    let full=s.version==0 || patch.len()+diff.len()>=s.drawing.len()+s.tree.len()
+    require(s.version<4294967295)?
+    s.version+=1
+    let b=std.bytes.Bytes.new()
+    b.push_u32_be(s.version)
+    if full {
+        b.push_u32_be(s.tree.len().to_u32());b.push_bytes(s.tree.view_of());b.push_bytes(s.drawing.view_of())
+    } else {
+        b.push_u32_be(diff.len().to_u32());b.push_bytes(diff.view_of());b.push_bytes(patch.view_of())
+    }
+    send(fd,if full { 70 } else { 68 },b.view_of())?
+    s.waiting=true;s.limit=now()?+15000
+    s.last=bytes(s.drawing.view_of());s.metadata=bytes(s.tree.view_of())
+}
+fn close_source(mut s:Session) needs { std.os.Libc } {
+    close(s.producer);s.producer= -1;close_clip(mut s.source);s.rgb.clear()
+}
+fn control(mut s:Session,tag:u8,data:[u8],commands:i32) -> bool needs { Host,std.os.Libc } fails { std.os.Errno } {
+    if tag==65 {
+        require(s.waiting && data.len==4 && std.bytes.load_u32_be(data,0)==s.version)?
+        s.waiting=false;s.limit=0
+    } else if tag==67 && s.control {
+        let line=command(data)?;output(commands,line.view_of())?
+    } else if tag==80 && s.media!=0 && data.len==0 {
+        require(!s.playing && !s.live_used)?
+        s.dismissed=false;s.playing=true;s.credit_limit=now()?+10000
+    } else if tag==83 && s.media!=0 && data.len==0 {
+        s.dismissed=true;close_source(mut s)
+    } else if tag==74 && s.received<s.issued {
+        require(data.len==4 && std.bytes.load_u32_be(data,0)==s.received)?
+        s.received+=1
+        if !s.dismissed { s.credit_limit=now()?+10000 }
+    } else if tag==81 && data.len==0 { return false }
+    else { fail invalid() }
+    true
+}
+fn media(mut s:Session,dir:str,fd:i32) needs { Host,std.os.Libc } fails { std.os.Errno } {
+    if !s.playing || s.issued-s.received>=3 { return }
+    let live=s.media==2
+    let payload=std.bytes.Bytes.new()
+    payload.push_u32_be(s.issued)
+    if !s.dismissed {
+        if live {
+            if !s.live_used {
+                s.live_used=true
+                s.producer=0
+                std.os.fcntl_nonblocking(0,true)?
+            }
+            if !ready(s.producer,1,now()?)? { return }
+            let buf:[u8;16384]=[0u8;16384]
+            let left=RGB-s.rgb.len()
+            let n=read_part(s.producer,mut buf[..if left<16384 { left } else { 16384 }],s.credit_limit)?
+            if n==0 { require(s.rgb.len()==0)?;s.dismissed=true }
+            else {
+                s.rgb.push_bytes(buf[..n])
+                if s.rgb.len()<RGB { return }
+                payload.push_bytes(s.rgb.view_of());s.rgb.clear()
+            }
+        } else {
+            if s.source.audio<0 { s.source=clip(dir)? }
+            if s.source.left==0 { s.dismissed=true }
+            else { let data=next_clip(mut s.source)?;payload.push_bytes(data.view_of()) }
+        }
+    }
+    if s.dismissed {
+        close_source(mut s)
+        if s.issued==s.received {
+            s.playing=false;s.credit_limit=0;send(fd,69,b"")?
+        }
+        return
+    }
+    require(s.issued<4294967295)?
+    s.issued+=1
+    send(fd,if live { 86 } else { 77 },payload.view_of())?
+    s.credit_limit=now()?+10000
+}
+fn serve(cfg:Config,link:Child) needs { Host,std.os.Libc,std.sys.Env } fails { std.os.Errno } {
+    let first=packet(link.out,now()?+70000)?
+    require(first.tag==66 && first.data.len()==0)?
+    let notes=join(cfg.home,"notes")
+    private(cfg.home)?;private(notes)?
+    let env=[std.text.concat("HOME=",cfg.home),"LC_ALL=C","RBD_NOTIFY=1","PATH=/usr/bin:/bin"]
+    let p=child([join(cfg.bin,"rbd-session"),"--virtual"],[],cfg.home,env)?
+    defer stop(mut p)?
+    let s=Session { control:cfg.control,media:cfg.media }
+    defer close_source(mut s)
+    let policy:[u8;2]=[if s.control { 1u8 } else { 0u8 },s.media]
+    send(link.input,72,policy)?
+    let buf:[u8;32768]=[0u8;32768]
+    loop {
+        if s.dirty && !s.pending && !s.waiting {
+            s.dirty=false;s.pending=true;s.tree.clear();s.drawing.clear()
+            output(p.input,b"snapshot\n")?
+            s.limit=now()?+6000
+        }
+        media(mut s,notes,link.input)?
+        let immediate=s.playing && !s.dismissed && s.media==1 && s.issued-s.received<3
+        let f=std.os.poll_batch(link.out,1)
+        f.items[1]=watch(p.out,1)
+        f.items[2]=watch(if s.issued-s.received<3 { s.producer } else { -1 },1)
+        let end=earlier(s.limit,s.credit_limit)
+        if end!=0 && now()?>=end { fail expired() }
+        if !poll(mut f,3,if immediate { now()? } else { end })? {
+            if immediate { continue }
+            fail expired()
+        }
+        if f.items[0].revents!=0 {
+            let m=packet(link.out,end)?
+            if !control(mut s,m.tag,m.data.view_of(),p.input)? { send(link.input,81,b"")?;return }
+        }
+        if f.items[1].revents!=0 {
+            let n=read_part(p.out,mut buf,end)?
+            require(n!=0)?
+            if events(mut s,buf[..n])? { publish(mut s,link.input)? }
+        }
+    }
+}

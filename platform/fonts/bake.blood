@@ -1,0 +1,101 @@
+namespace atlas
+
+// FreeType 2 LP64 public ABI. Only the two digest-checked local TTFs
+// reach this exporter. No font library is needed by the desktop.
+@repr(C)
+struct Handle { ptr:u64=0 }
+extern service Face {
+    fn init(mut lib:Handle) -> i32 = "FT_Init_FreeType"
+    fn finish(lib:u64) -> i32 = "FT_Done_FreeType"
+    fn open(lib:u64,path:std.ffi.CStr,index:i64,mut face:Handle) -> i32 = "FT_New_Face"
+    fn release(face:u64) -> i32 = "FT_Done_Face"
+    fn size(face:u64,w:u32,h:u32) -> i32 = "FT_Set_Pixel_Sizes"
+    fn axis(face:u64,n:u32,mut weight:Handle) -> i32 = "FT_Set_Var_Design_Coordinates"
+    fn render(face:u64,ch:u64,flags:i32) -> i32 = "FT_Load_Char"
+    fn copy(@ptr mut dst:[u8],src:u64,n:u64) -> u64 = "memmove"
+}
+fn check(ok:bool) fails { std.os.Errno } { if !ok { fail std.os.Errno { code:std.os.EINVAL } } }
+fn rounded(x:u64) -> u64 {
+    let integer=x/64
+    if x%64>32 || x%64==32 && integer%2==1 { integer+1 } else { integer }
+}
+fn glyph(slot:u64,mut offsets:std.bytes.Bytes,mut data:std.bytes.Bytes) needs { Face } fails { std.os.Errno } {
+    // Public FT_GlyphSlotRec through bitmap_top.
+    let info=[0u8;200]
+    let _=Face.copy(mut info,slot,200)
+    let advance=std.bytes.load_u64_le(info,128)
+    let rows=std.bytes.load_u32_le(info,152).to_i64()
+    let width=std.bytes.load_u32_le(info,156).to_i64()
+    let pitch=std.bytes.load_i32_le(info,160).to_i64()
+    let buffer=std.bytes.load_u64_le(info,168)
+    let l=std.bytes.load_i32_le(info,192).to_i64()
+    let t=std.bytes.load_i32_le(info,196).to_i64()
+    check(advance<=255*64 && width<=255 && rows<=255 && pitch>=width && pitch<=65536)?
+    check(width==0 || rows==0 || buffer!=0 && info[178]==2 && std.bytes.load_u16_le(info,176)==256)?
+    // Include the advance and pen origin in the left-baseline box.
+    let left=if l<0 { l } else { 0i64 }
+    let top=if t>0 { -t } else { 0i64 }
+    let right=if l+width>rounded(advance).to_i64() { l+width } else { rounded(advance).to_i64() }
+    let bottom=if rows>t { rows-t } else { 0i64 }
+    let w=right-left;let h=bottom-top
+    check(left>= -8 && top>= -32 && w>=0 && w<=255 && h>=0 && h<=255 && data.len()<=65535)?
+    offsets.push_u16_le(data.len().to_u16())
+    data.push_byte(rounded(advance).to_u8())
+    data.push_byte((left+8).to_u8());data.push_byte((top+32).to_u8())
+    data.push_byte(w.to_u8());data.push_byte(h.to_u8())
+    let mask=std.bytes.Bytes.zeroed((w*h).to_u64())
+    if width>0 {
+        for y:i64 in 0..rows {
+            let at=((y-t-top)*w+l-left).to_u64()
+            let _=Face.copy(mut mask.slice_mut(at,at+width.to_u64()),buffer+(y*pitch).to_u64(),width.to_u64())
+        }
+    }
+    let i=0u64
+    while i<mask.len() {
+        let lo=mask.byte(i)/17
+        let hi=if i+1<mask.len() { mask.byte(i+1)/17 } else { 0u8 }
+        data.push_byte(lo|(hi<<4));i+=2
+    }
+}
+fn bake(lib:u64,path:std.ffi.CStr,size:u32,weight:u64,mut offsets:std.bytes.Bytes,mut data:std.bytes.Bytes)
+    needs { Face } fails { std.os.Errno } {
+    let face=Handle {}
+    check(Face.open(lib,path,0,mut face)==0 && face.ptr!=0)?
+    defer { let _=Face.release(face.ptr) }
+    check(Face.size(face.ptr,0,size)==0)?
+    let axis=Handle { ptr:weight<<16 }
+    check(Face.axis(face.ptr,1,mut axis)==0)?
+    let ptr=[0u8;8]
+    let _=Face.copy(mut ptr,face.ptr+152,8)
+    let slot=std.bytes.load_u64_le(ptr,0)
+    check(slot!=0)?
+    for ch:u64 in 32..127 {
+        check(Face.render(face.ptr,ch,4)==0)?
+        glyph(slot,mut offsets,mut data)?
+    }
+}
+fn export_masks(args:Vec<std.bytes.Bytes>) needs { Face,std.os.Libc,std.mem.Arena } fails { std.os.Errno,std.Malformed } {
+    check(args.len()==2)?
+    let lib=Handle {}
+    check(Face.init(mut lib)==0 && lib.ptr!=0)?
+    defer { let _=Face.finish(lib.ptr) }
+    let offsets=std.bytes.Bytes.new();let data=std.bytes.Bytes.new()
+    let sans=std.ffi.CStr.from_bytes(args[0].view_of())?
+    let mono=std.ffi.CStr.from_bytes(args[1].view_of())?
+    for spec in [[12u32,400],[12u32,700],[10u32,700],[12u32,400],[16u32,400],[16u32,700],[21u32,400]] {
+        let path=if offsets.len()==3*95*2 { mono } else { sans }
+        bake(lib.ptr,path,spec[0],spec[1].to_u64(),mut offsets,mut data)?
+    }
+    check(offsets.len()==1330)?
+    offsets.push_bytes(data.view_of())
+    let i=0u64
+    while i<offsets.len() {
+        let n=std.os.Libc.write(1,offsets.view_range(i,offsets.len()))?
+        check(n>0)?;i+=n.to_u64()
+    }
+}
+pub fn main() -> u8 needs { std.sys.Env,std.os.Libc } {
+    provide { Face,std.mem.Arena } {
+        try { export_masks(std.os.args_bytes())?;0u8 } catch { _=>1u8 }
+    }
+}

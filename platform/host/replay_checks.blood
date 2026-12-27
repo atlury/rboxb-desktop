@@ -1,0 +1,143 @@
+namespace adapter
+
+fn rect(mut out:std.bytes.Bytes,op:u8,w:u16,h:u16,red:u8) {
+    out.push_byte(op);out.push_u32_le(1048576);out.push_u32_le(1048576)
+    out.push_u32_le(1048576+w.to_u32());out.push_u32_le(1048576+h.to_u32())
+    out.push_u32_le(0);out.push_u16_le(w);out.push_u16_le(h)
+    out.push_byte(if op==1 { red } else { 0 })
+    out.push_bytes(b"\x16\x21\xff\x00\x00\x00\x00\x00\x00")
+}
+fn block(mut out:std.bytes.Bytes,data:[u8]) { out.push_u32_le(data.len.to_u32());out.push_bytes(data) }
+fn workspace(red:u8) -> std.bytes.Bytes {
+    let shell=bytes(b"RBV1\x00\x05\x20\x03")
+    rect(mut shell,10,1280,800,red);rect(mut shell,12,2,2,red);shell.push_byte(0)
+    let slot=bytes(b"RBV1\x02\x00\x02\x00")
+    rect(mut slot,1,2,2,red);slot.push_byte(0)
+    let out=bytes(b"RBS1")
+    block(mut out,shell.view_of());block(mut out,slot.view_of());out
+}
+fn reject_patch(old:Vec<std.bytes.Bytes>,data:[u8]) fails { std.os.Errno } {
+    require((try restore(old,data,false)).ok() is .None)?
+}
+fn replay_check() fails { std.os.Errno } {
+    let a=workspace(11);let b=workspace(44)
+    let old=components(a.view_of())?;let next=components(b.view_of())?
+    let patch=delta(old,next)
+    let decoded=restore(old,patch.view_of(),false)?
+    require(patch.len()<b.len() && same(decoded.view_of(),b.view_of()))?
+    let reverse=restore(next,delta(next,old).view_of(),false)?
+    require(same(reverse.view_of(),a.view_of()))?
+    for i:u64 in 0..patch.len() { if i!=EDIT { reject_patch(old,patch.view_range(0,i))? } }
+    for v in [[3u64,44,0,0],[0u64,44,44,0],[255u64,1,1,42],[1u64,0,0,MAX]] {
+        let bad=std.bytes.Bytes.new()
+        edit(mut bad,v[0].to_u8(),v[1],v[2],v[3]);reject_patch(old,bad.view_of())?
+    }
+    for i:u64 in 0..3 {
+        let v=if i==0 { bytes(b"{}") } else if i==1 { bytes(b"{\"window\":1}") } else { bytes(b"aa") }
+        if i==2 { v.resize(102,0) }
+        let original=one(v.view_of())
+        let restored=restore(original,delta(original,one(b"ab")).view_of(),true)?
+        require(same(restored.view_of(),b"ab"))?
+    }
+    for bad in ["return","pointer 1280 1","key a\nreturn","pointer 1 800","key \x00","capture"] {
+        require((try command(bad)).ok() is .None)?
+    }
+    let long=bytes(b"key ");long.resize(100,0)
+    require((try command(long.view_of())).ok() is .None)?
+    require(same(command(b"pointer 1279 799")?.view_of(),b"pointer 1279 799\n"))?
+}
+fn protocol_check() needs { Host,std.os.Libc,std.sys.Env } fails { std.os.Errno } {
+    // Cancel an unread producer with much more than a pipe buffer outstanding.
+    let p=child(["/bin/dd","if=/dev/zero","bs=4000000","count=1"],[],"",[])?
+    pause(100)?;stop(mut p)?
+    let image=workspace(1)
+    let screen=bytes(b"screen rbs1 ");screen.push_u64(image.len());screen.push_byte(10)
+    screen.push_bytes(image.view_of())
+    let tree=b"{\"window\":1}"
+    for i:u64 in 0..4 {
+        let input=std.bytes.Bytes.new()
+        if i!=2 { input.push_bytes(screen.view_of()) }
+        if i==0 { input.push_bytes(screen.view_of()) }
+        else { input.push_bytes(tree);input.push_byte(10) }
+        if i==1 { input.push_bytes(tree);input.push_byte(10) }
+        if i==3 { input.push_bytes(b"end\n") }
+        let s=Session { pending:true }
+        if i!=3 { require((try events(mut s,input.view_of())).ok() is .None && s.pending)? }
+        else {
+            require(events(mut s,input.view_of())? && !s.pending)?
+            require(same(s.drawing.view_of(),image.view_of()) && same(s.tree.view_of(),tree))?
+        }
+    }
+    let producer=pipe()?
+    defer close(producer.wr)
+    let live=Session { producer:producer.rd,media:2 }
+    require(control(mut live,83,b"",-1)? && live.dismissed && live.producer== -1 && is_closed(producer.rd))?
+    for tag in [67u8,65,74,80] {
+        let data=if tag==67 { bytes(b"key x") } else { std.bytes.Bytes.zeroed(if tag==80 { 0u64 } else { 4u64 }) }
+        let s=Session {}
+        require((try control(mut s,tag,data.view_of(),-1)).ok() is .None)?
+    }
+    // All writers share one single-threaded drain. Fill the sink, then let a
+    // delayed reader test that only complete, ordered packets are visible.
+    let reader=child(["/bin/bash","-c","sleep .02; cat >ordered; cat ordered"],[],"",[])?
+    defer stop(mut reader)?
+    let large=std.bytes.Bytes.zeroed(262144)
+    send(reader.input,70,large.view_of())?
+    send(reader.input,77,b"")?;send(reader.input,81,b"")?
+    finish_input(mut reader)
+    let first=packet(reader.out,now()?+3000)?
+    require(first.tag==70 && same(first.data.view_of(),large.view_of()))?
+    for tag in [77u8,81] {
+        let m=packet(reader.out,now()?+1000)?
+        require(m.tag==tag && m.data.len()==0)?
+    }
+}
+fn peer(exe:str,mode:str,fd:i32,seed:[u8],pin:[u8]) -> Child
+    needs { Host,std.os.Libc,std.sys.Env } fails { std.os.Errno } {
+    let p=child([exe,mode],[fd],"",[])?
+    let ok=false;defer { if !ok { stop(mut p)? } }
+    output(p.input,seed)?;output(p.input,pin)?;output(p.input,b"\x00\x00\x00\x03")?
+    ok=true;p
+}
+fn random_bytes(n:u64) -> std.bytes.Bytes needs { Host } fails { std.os.Errno } {
+    let data=std.bytes.Bytes.zeroed(n)
+    let at=0u64
+    while at<n {
+        let end=if at+256<n { at+256 } else { n }
+        let _=Host.random(mut data.slice_mut(at,end))?
+        at=end
+    }
+    data
+}
+fn link_check(exe:str) needs { Host,std.os.Libc,std.sys.Env } fails { std.os.Errno } {
+    let seeds:Vec<std.bytes.Bytes>=Vec.new();let keys:Vec<std.bytes.Bytes>=Vec.new()
+    for i:u64 in 0..3 {
+        let seed=random_bytes(32)?
+        let key=run([exe,"public"],seed.view_of(),1952,5000)?
+        require(key.len()==1952)?
+        seeds.push(seed);keys.push(key)
+    }
+    for pins in [[1u64,0],[2u64,0],[1u64,2],[0u64,0]] {
+        let pairfd=pair(1)?
+        defer both(pairfd)
+        let a=peer(exe,"server",pairfd.rd,seeds[0].view_of(),keys[pins[0]].view_of())?
+        defer stop(mut a)?
+        let b=peer(exe,"client",pairfd.wr,seeds[1].view_of(),keys[pins[1]].view_of())?
+        defer stop(mut b)?
+        both(pairfd);pairfd=Pair {}
+        if pins[0]==1 && pins[1]==0 {
+            for fd in [a.out,b.out] { require(same(exact(fd,4,now()?+5000)?.view_of(),b"RBD1"))? }
+            for i:u64 in 0..8 {
+                let data=random_bytes(8000)?
+                output(if i%2==0 { a.input } else { b.input },data.view_of())?
+                let got=exact(if i%2==0 { b.out } else { a.out },8000,now()?+5000)?
+                require(same(got.view_of(),data.view_of()))?
+            }
+            finish_input(mut a)
+            require(wait_for(mut a,now()?+5000)?==0 && wait_for(mut b,now()?+5000)?==0)?
+        } else {
+            require(wait_for(mut a,now()?+5000)?!=0 && wait_for(mut b,now()?+5000)?!=0)?
+            for fd in [a.out,b.out] { require(read_limit(fd,1,now()?+1000)?.len()==0)? }
+        }
+    }
+}

@@ -1,0 +1,131 @@
+namespace adapter
+
+const MAX_REPLY:u64=2097152
+struct Exchange {
+    body:std.bytes.Bytes=std.bytes.Bytes.new(),scan:u64=0,image:u64=0
+}
+fn exchange(mut reply:Exchange,chunk:[u8],limit:u64) -> bool fails { std.os.Errno } {
+    reply.body.push_bytes(chunk)
+    let b=reply.body.view_of()
+    if reply.image==0 {
+        while reply.scan<b.len {
+            let i=reply.scan
+            let e=b.find_byte(i,b.len,10)
+            require(e-i<=65536)?
+            if e==b.len { return false }
+            if same(b[i..e],b"END") {
+                reply.body.truncate(i)
+                return true
+            }
+            if i==0 && starts(b[..e],b"PNG ") {
+                let size=b[4..e]
+                require(digits(size) && size.len<=decimal(limit).len)?
+                let n=num(size)?
+                require(n>0 && n<=limit)?
+                reply.image=n
+                reply.body.consume(e+1)
+                break
+            }
+            require(e+1<=limit)?
+            reply.scan=e+1
+        }
+    }
+    if reply.image==0 || reply.body.len()<reply.image { return false }
+    reply.body.truncate(reply.image)
+    true
+}
+fn exchange_fixture(limit:u64) needs { Host,std.os.Libc } fails { std.os.Errno } {
+    let response=Exchange {}
+    let data=read_limit(0,MAX_REPLY+257,now()?+5000)?
+    require(exchange(mut response,data.view_of(),limit))?
+    output(1,response.body.view_of())?
+}
+fn line_from(mut c:Client) -> bool needs { Host,std.os.Libc } fails { std.os.Errno } {
+    let buf:[u8;258]=[0u8;258]
+    let n=read_part(c.fd,mut buf,c.end)?
+    require(n!=0)?
+    let i=std.bytes.find_byte(buf,0,n,10)
+    c.data.push_bytes(buf[..i])
+    require(c.data.len()<=257)?
+    if i==n { return false }
+    let cmd=std.bytes.trim_ascii(c.data.view_of())
+    require(cmd.len>0 && cmd.len<=256 && printable(cmd))?
+    let b=bytes(cmd);b.push_byte(10);c.data=b
+    true
+}
+fn cleanup_socket(path:str,ino:u64) needs { std.os.Libc } {
+    if (try std.os.lstat(path)).ok() is .Some(st) {
+        if std.sys.stat_ino(st)==ino { let _=(try std.os.Libc.unlink(path)).ok() }
+    }
+}
+fn serve_agent(exe:str,path:str,parent:str) needs { Host,std.os.Libc,std.sys.Env } fails { std.os.Errno } {
+    require(starts(path,b"/"))?
+    private(parent)?
+    let listener=std.os.unix_listen_with_mode(path,8,0o600)?
+    defer std.os.close_quiet(move listener)
+    let ino=std.sys.stat_ino(std.os.lstat(path)?)
+    defer cleanup_socket(path,ino)
+    let p=child([exe,"--agent-repl"],[],"",[])?
+    defer stop(mut p)?
+    let blocked=Signals {};let prior=Signals {}
+    blocked.words[0]=2|16384
+    let _=Host.block(if std.os.linux() { 0 } else { 1 },mut blocked,mut prior)?
+    let list=clients(8)
+    defer { for c in list { close(c.fd) } }
+    let msg=bytes(b"agent screen listening on ");msg.push_str(path);msg.push_byte(10)
+    output(1,msg.view_of())?
+    let owner=8u64;let response=Exchange {}
+    loop {
+        let pending=Signals {}
+        let _=Host.pending(mut pending)?
+        if pending.words[0]&blocked.words[0]!=0 || reaped(mut p)? { return }
+        let f=std.os.poll_batch(listener.borrow().raw_fd(),1)
+        f.items[1]=watch(p.out,1)
+        let end=now()?+50
+        for i:u64 in 0..8 {
+            let fd=list[i].fd
+            if fd>=0 { end=earlier(end,list[i].end) }
+            f.items[i+2]=watch(if i==owner { -1 } else { fd },1)
+        }
+        let _=poll(mut f,10,end)?
+        let t=now()?
+        if f.items[0].revents!=0 { accept_one(listener,mut list,2000)? }
+        for i:u64 in 0..8 {
+            if list[i].fd<0 || i==owner { continue }
+            if t>=list[i].end { drop_client(mut list[i]);continue }
+            if f.items[i+2].revents==0 { continue }
+            let complete=try { line_from(mut list[i])? } catch { _=>{ drop_client(mut list[i]);continue } }
+            if !complete { continue }
+            if owner<8 {
+                let _=(try write_all(list[i].fd,b"err busy\n",now()?+2000)).ok()
+                drop_client(mut list[i]);continue
+            }
+            owner=i;list[i].end=now()?+5000;response=Exchange {}
+            if (try write_all(p.input,list[i].data.view_of(),list[i].end)).ok() is .None { return }
+        }
+        if owner<8 && t>=list[owner].end { return }
+        if f.items[1].revents!=0 {
+            if owner==8 { return }
+            let buf:[u8;16384]=[0u8;16384]
+            let n=try { read_part(p.out,mut buf,list[owner].end)? } catch { _=>return }
+            if n==0 { return }
+            let done=try { exchange(mut response,buf[..n],MAX_REPLY)? } catch { _=>return }
+            if done {
+                let _=(try write_all(list[owner].fd,response.body.view_of(),now()?+2000)).ok()
+                drop_client(mut list[owner]);owner=8
+            }
+        }
+    }
+}
+fn agent_send(path:str,line:str,partial:bool) needs { Host,std.os.Libc } fails { std.os.Errno } {
+    require(std.text.trim(line).len!=0 && line.len<=256 && printable(line))?
+    let s=std.os.unix_connect(path)?
+    defer std.os.close_quiet(move s)
+    std.os.set_nonblocking(s)?
+    let fd=s.borrow().raw_fd();let end=now()?+8000
+    write_all(fd,line,end)?
+    if partial { output(1,b"connected\n")?;let _=read_limit(0,1,end)?;return }
+    write_all(fd,b"\n",end)?
+    let data=read_limit(fd,MAX_REPLY+1,end)?
+    output(1,data.view_of())?
+}

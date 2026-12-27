@@ -1,0 +1,135 @@
+namespace adapter
+
+fn video_frame(i:u32,av:bool) -> std.bytes.Bytes {
+    let b=std.bytes.Bytes.new()
+    b.push_u32_le(if av { 249620 } else { 230408 })
+    if av {
+        b.push_bytes(b"RBM1");b.push_u32_le(i*4800);b.push_u32_le(4800)
+        b.resize(19216,0)
+    }
+    b.push_bytes(b"RBA1");b.push_u16_le(320);b.push_u16_le(180)
+    for pixel:u64 in 0..57600 { b.push_u32_le(0xff1e140a+(i<<16)) }
+    b
+}
+fn backpressure(exe:str,stall:bool) needs { Host,SurfaceIO,std.os.Libc,std.sys.Env } fails { std.os.Errno } {
+    let client=pair(5)?;defer both(client)
+    let release=pair(5)?;defer both(release)
+    let fds=[-1i32,-1i32,release.wr]
+    defer { close(fds[0]);close(fds[1]) }
+    for i:u64 in 0..2 {
+        fds[i]=SurfaceIO.memory(c"present-test",2)?
+        let _=SurfaceIO.size(fds[i],SURFACE.to_i64())?
+        let _=std.os.Libc.fcntl(fds[i],1033,7)?
+    }
+    socket_buffer(client.wr,4096)?
+    std.os.fcntl_nonblocking(client.wr,true)?
+    let buffered=0u64
+    while buffered<256 {
+        let n=try { std.os.Libc.write(client.wr,b"x")? } catch {
+            std.os.Errno { code }=>{ if code==std.os.EAGAIN { break };fail std.os.Errno { code } },
+        }
+        require(n==1)?;buffered+=1
+    }
+    std.os.fcntl_nonblocking(client.wr,false)?
+    require(buffered>0 && buffered<256)?
+    transfer(client.rd,mut fds,true)?
+    for i:u64 in 0..5 {
+        let bad=wire(7,1,5);bad.put_u32_le(4*i,0);bad.push_bytes(b"close")
+        output(client.rd,bad.view_of())?
+    }
+    let err=log_fd()?;defer close(err)
+    let p=launch([exe,"--stats","--hold"],[client.wr],"",err)?
+    defer stop(mut p)?
+    output(p.input,video_frame(0,false).view_of())?
+    if !stall { finish_input(mut p) }
+    let end=now()?+5000
+    let tail=[0u8;4]
+    loop {
+        require(std.os.Libc.pread(fds[0],mut tail,SURFACE.to_i64()-4)?==4)?
+        if same(tail,b"\x00\x00\x00\xff") { break }
+        require(!reaped(mut p)? && now()?<end)?
+        pause(10)?
+    }
+    pause(50)?;require(!reaped(mut p)?)?
+    for i:u64 in 0..buffered { check_message(client.rd,b"x",5000)? }
+    check_message(client.rd,wire(2,1,44).view_of(),5000)?
+    let title=datagram(client.rd,64,5000)?
+    let n=title.len()
+    while n>12 && title.byte(n-1)==0 { n-=1 }
+    require(n>12 && same(title.view_range(12,n),b"Remote view"))?
+    check_message(client.rd,wire(3,2,0).view_of(),5000)?
+    if stall {
+        require(wait_for(mut p,now()?+5000)?==1 && occurrences(log_bytes(err)?.view_of(),b"interrupted")!=0)?
+        output(1,b"Idle presentation still enforces the release deadline\n")?
+        return
+    }
+    output(release.rd,b"\x01\x00\x00\x00\x02\x00\x00\x00")?
+    let leave=wire(7,2,5);leave.push_bytes(b"close")
+    output(client.rd,leave.view_of())?
+    require(wait_for(mut p,now()?+5000)?==0 && starts(log_bytes(err)?.view_of(),b"presented=1 "))?
+    output(1,b"Packet send backpressure and validated private input OK\n")?
+}
+
+fn until(p:Child,prefix:[u8]) -> std.bytes.Bytes needs { Host,std.os.Libc } fails { std.os.Errno } {
+    let end=now()?+10000
+    let b=std.bytes.Bytes.new();let c=[0u8;1]
+    loop {
+        require(read_part(p.out,mut c,end)?==1 && b.len()<65536)?
+        b.push_byte(c[0])
+        if c[0]!=10 { continue }
+        if starts(b.view_of(),prefix) { return b }
+        require(!starts(b.view_of(),b"closed 28"))?
+        b.clear()
+    }
+}
+fn presentation(root:str,home:str,av:bool,isolated:bool)
+    needs { Host,SurfaceIO,std.os.Libc,std.sys.Env } fails { std.os.Errno } {
+    let ch=pair(5)?;defer both(ch)
+    let errors=log_fd()?;defer close(errors)
+    let stats=log_fd()?;defer close(stats)
+    let audio=log_fd()?;defer close(audio)
+    let desk=launch([join(root,"rbd-session"),"--view-headless"],[ch.rd],home,errors)?
+    defer stop(mut desk)?
+    let worker=Child {}
+    defer stop(mut worker)?
+    let view=Child {}
+    defer stop(mut view)?
+    if isolated {
+        let pipefd=pair(5)?;defer both(pipefd)
+        worker=launch([join(root,"rbd-audio"),"null"],[pipefd.rd],"",audio)?
+        view=launch([join(root,"rbd-present-ipc"),"--av","--stats","--hold"],[ch.wr,pipefd.wr],"",stats)?
+    } else {
+        let exe=join(root,"rbd-present")
+        if av { view=launch([exe,"--stats","--hold","--av"],[ch.wr],"",stats)? }
+        else { view=launch([exe,"--stats","--hold"],[ch.wr],"",stats)? }
+    }
+    both(ch);ch=Pair {}
+    for i:u32 in 0..6 {
+        output(view.input,video_frame(i,av).view_of())?
+        if isolated { let _=until(desk,b"frame 28 ")? }
+    }
+    finish_input(mut view)
+    if !isolated { for i:u64 in 0..6 { let _=until(desk,b"frame 28 ")? } }
+    output(desk.input,b"game\npointer 350 350\ndown\nup\nkeyboard tree\nui tree\nscreen\n")?
+    require(same(until(desk,b"keyboard ")?.view_of(),b"keyboard window 28 Remote view\n"))?
+    remote_label(until(desk,b"{\"window\"")?.view_of())?
+    require(same(until(desk,b"screen rgba ")?.view_of(),b"screen rgba 4096000\n"))?
+    let screen=exact(desk.out,4096000,now()?+5000)?
+    for y:u64 in 170..650 {
+        let color=if y<230 || y>=590 { 0xff000000u32 } else { 0xff23140au32 }
+        for x:u64 in 228..868 { require(std.bytes.load_u32_le(screen.view_of(),4*(y*1280+x))==color)? }
+    }
+    if av { pause(250)? }
+    output(desk.input,b"close\n")?
+    require(wait_for(mut view,now()?+4000)?==0)?
+    let report=log_bytes(stats)?
+    let prefix=if av { "presented=6 skipped=0 clock_frames=28800 " } else { "presented=6 skipped=0 clock_frames=0 " }
+    require(starts(report.view_of(),prefix))?
+    if isolated { require(wait_for(mut worker,now()?+5000)?==0)? }
+    let _=until(desk,b"closed 28")?
+    output(desk.input,b"return\n")?;finish_input(mut desk)
+    let end=now()?+5000
+    let _=read_limit(desk.out,MAX,end)?
+    require(wait_for(mut desk,end)?==0 && log_bytes(errors)?.len()==0)?
+    output(1,b"Remote view, letterbox pixels, local focus, close ")?;output(1,report.view_of())?
+}

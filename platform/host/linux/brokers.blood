@@ -1,0 +1,25 @@
+namespace adapter
+
+extern service Watch {
+    fn open(nr:i64,...pid:i64,flags:i64) -> i32 fails { std.os.Errno } = "syscall"
+}
+// Hold each Linux process reference across the entire session. Checking
+// /proc by numeric PID at shutdown alone would lose protection from PID reuse.
+fn brokers() needs { Host,std.os.Libc } fails { std.os.Errno } {
+    let fds:Vec<i32>=Vec.new()
+    defer { for fd in fds { close(fd) } }
+    let pid=std.bytes.Bytes.new()
+    loop {
+        let ch=exact(0,1,0)?.byte(0)
+        if ch!=10 { require(pid.len()<10)?;pid.push_byte(ch);continue }
+        if same(pid.view_of(),b"done") { break }
+        let id=num(pid.view_of())?
+        require(id>0 && id<=2147483647 && fds.len()<19)?
+        let fd=provide { Watch } { Watch.open(434,id.to_i64(),0)? }
+        fds.push(fd);pid.clear()
+        output(1,b"ok\n")?
+    }
+    require(fds.len()==19)?
+    for fd in fds { require(ready(fd,1,now()?+1000)?)? }
+    output(1,b"done\n")?
+}

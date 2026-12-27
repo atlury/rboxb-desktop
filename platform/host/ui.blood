@@ -1,0 +1,104 @@
+namespace adapter
+
+fn json(data:[u8]) -> std.json.Value fails { std.os.Errno } {
+    try { std.json.Value.parse_bytes(data)? } catch { _=>fail invalid() }
+}
+fn field(obj:std.json.Value,name:str) -> std.json.Value fails { std.os.Errno } {
+    try { obj.get(name)? } catch { _=>fail invalid() }
+}
+fn item(obj:std.json.Value,i:u64) -> std.json.Value fails { std.os.Errno } {
+    try { obj.at(i)? } catch { _=>fail invalid() }
+}
+fn text_of(obj:std.json.Value) -> str fails { std.os.Errno } {
+    if obj.as_str() is .Some(s) { return s }
+    fail invalid()
+}
+fn string(obj:std.json.Value,name:str) -> str fails { std.os.Errno } { text_of(field(obj,name)?)? }
+fn number(obj:std.json.Value) -> u64 fails { std.os.Errno } {
+    if obj.as_u64() is .Some(n) { return n }
+    fail invalid()
+}
+fn yes(obj:std.json.Value,name:str) -> bool fails { std.os.Errno } {
+    if field(obj,name)?.as_bool() is .Some(value) { return value }
+    fail invalid()
+}
+fn has(obj:std.json.Value,name:str) -> bool { obj.get_view(name) is .Some(_) }
+fn named(nodes:std.json.Value,name:str) -> std.json.Value fails { std.os.Errno } {
+    for i:u64 in 0..nodes.len() {
+        let n=item(nodes,i)?
+        if string(n,"name")?==name { return n }
+    }
+    fail invalid()
+}
+fn remote_label(data:[u8]) fails { std.os.Errno } {
+    let n=item(field(json(data)?,"controls")?,0)?
+    require(string(n,"role")?=="label" && string(n,"name")?=="Remote view" && !yes(n,"enabled")?)?
+}
+fn audit_node(n:std.json.Value,mode:str,app:str) -> str fails { std.os.Errno } {
+    let box=field(n,"bounds")?
+    require(box.is_array() && box.len()==4)?
+    let x=number(item(box,0)?)?;let y=number(item(box,1)?)?
+    let w=number(item(box,2)?)?;let h=number(item(box,3)?)?
+    require(w>0 && h>0 && x<1280 && y<800 && w<=1280-x && h<=800-y && string(n,"name")?.len>0)?
+    let enabled=yes(n,"enabled")?;let click=yes(n,"click")?
+    require(!click || enabled)?
+    let role=string(n,"role")?
+    if role=="tab" || role=="row" || role=="checkbox" { let _=yes(n,"selected")? }
+    if role=="checkbox" { let _=yes(n,"checked")? }
+    if has(n,"value") { require(mode=="--virtual" && app=="DeskCalc")? }
+    role
+}
+fn ui(a:[str],data:[u8]) -> std.bytes.Bytes fails { std.os.Errno } {
+    require(a.len==4)?
+    let mode=a[0];let app=a[1];let kind=a[3]
+    let obj=json(data)?;let nodes=field(obj,"controls")?
+    require(number(field(obj,"window")?)?==num(a[2])? && nodes.is_array())?
+    let ticket=string(obj,"frame")?
+    let ids:Vec<str>=Vec.new()
+    let out=bytes(ticket)
+    if kind=="audit" {
+        let generation=number(field(obj,"generation")?)?
+        require(generation>0 && starts(ticket,std.text.concat(decimal(generation),".")) && nodes.len()>0)?
+        out.push_byte(32);out.push_u64(generation);out.push_byte(32);out.push_u64(nodes.len())
+    }
+    for i:u64 in 0..nodes.len() {
+        let n=item(nodes,i)?
+        let id=field(n,"id")?.encode()
+        for seen in ids { require(id!=seen)? }
+        ids.push(id)
+        if kind=="audit" {
+            let role=audit_node(n,mode,app)?
+            out.push_byte(32);out.push_str(role)
+        }
+        if kind=="private" { require(!has(n,"value"))? }
+    }
+    if kind=="audit" {
+        for name in ["StyledEdit","Notes","People","Terminal","DeskCalc","Tracker","Tasks","Logs"] {
+            if app==name {
+                let first=item(nodes,0)?
+                require(string(first,"role")?=="field" && yes(first,"enabled")?)?
+            }
+        }
+        if app=="Updates" {
+            let button=named(nodes,"Update")?
+            require(string(button,"role")?=="button" && !yes(button,"enabled")? && !yes(button,"click")?)?
+        }
+    } else if kind=="result" {
+        let node=named(nodes,"Expression")?
+        require(string(node,"role")?=="field" && (mode=="--headless" || string(node,"value")?=="0.3"))?
+    } else if kind=="calendar" {
+        require(yes(named(nodes,"Week")?,"selected")? && !yes(named(nodes,"Day")?,"selected")?)?
+    } else if kind=="updates" {
+        for name in ["Check","Audit","Update","Review rollback"] { require(!yes(named(nodes,name)?,"enabled")?)? }
+    } else if kind!="tree" && kind!="private" {
+        let button=named(nodes,kind)?
+        require(string(button,"role")?=="button" && yes(button,"click")?)?
+    }
+    out
+}
+fn json_path(data:[u8],path:[str]) -> std.bytes.Bytes fails { std.os.Errno } {
+    let v=json(data)?
+    for key in path { v=field(v,key)? }
+    if v.as_str() is .Some(s) { return bytes(s) }
+    bytes(v.encode())
+}

@@ -1,0 +1,90 @@
+namespace adapter
+
+struct Config {
+    mode:str,assets:str,bin:str,id:str,peer:str,home:str,address:str,
+    port:u16,control:bool,media:u8
+}
+fn put_file(dir:i32,name:str,data:[u8]) needs { Host,std.os.Libc } fails { std.os.Errno } {
+    let fd=opened(dir,name,std.os.O_WRONLY|std.os.O_CREAT|std.os.O_EXCL,false,0o077)?
+    defer close(fd)
+    output(fd,data)?
+    let _=std.os.Libc.fsync(fd)?
+}
+fn keys(cfg:Config) needs { Host,std.os.Libc,std.sys.Env } fails { std.os.Errno } {
+    let _=provide { std.mem.Arena } { Host.directory(std.os.AT_FDCWD,cs(cfg.id)?,0o700)? }
+    let dir=opened(std.os.AT_FDCWD,cfg.id,0,true,0o077)?
+    defer close(dir)
+    let seed:[u8;32]=[0u8;32]
+    defer std.mem.volatile_zero(mut seed)
+    let _=Host.random(mut seed)?
+    let key=run([join(cfg.bin,"rbd-link"),"public"],seed,1952,15000)?
+    require(key.len()==1952)?
+    put_file(dir,"seed",seed)?
+    put_file(dir,"public",key.view_of())?
+}
+fn ipv4(address:str) -> u32 fails { std.os.Errno } {
+    if address.len==0 { return 0 }
+    if (try std.sys.Ipv4Addr.parse(address)).ok() is .Some(ip) { return ip.bits() }
+    let hosts=try { provide { std.sys.Dns.Live } { std.sys.Dns.resolve(address)? } } catch { _=>fail invalid() }
+    for text in hosts {
+        if (try std.sys.Ipv4Addr.parse(text)).ok() is .Some(ip) { return ip.bits() }
+    }
+    fail invalid()
+}
+fn connect(cfg:Config) -> std.os.Fd needs { Host,std.os.Libc } fails { std.os.Errno } {
+    let addr=ipv4(cfg.address)?
+    if cfg.mode=="server" {
+        private(cfg.home)?
+        let listener=std.os.tcp_listen(addr,cfg.port,1)?
+        defer std.os.close_quiet(move listener)
+        let line=bytes(b"listening ")
+        line.push_str(std.sys.Ipv4Addr.from_bits(addr).text());line.push_byte(32)
+        line.push_u64(std.os.port_of(listener)?.to_u64());line.push_byte(10)
+        output(1,line.view_of())?
+        return std.os.accept(listener)?
+    }
+    std.os.tcp_connect(addr,cfg.port,.Some(std.os.Timespec { sec:10,nsec:0 }))?
+}
+fn channel(cfg:Config,move conn:std.os.Fd) -> Child needs { Host,std.os.Libc,std.sys.Env } fails { std.os.Errno } {
+    defer std.os.close_quiet(move conn)
+    let dir=opened(std.os.AT_FDCWD,cfg.id,0,true,0o077)?
+    defer close(dir)
+    let a=opened(dir,"seed",0,false,0o077)?
+    defer close(a)
+    let b=opened(std.os.AT_FDCWD,cfg.peer,0,false,0o022)?
+    defer close(b)
+    let seed=read_limit(a,33,0)?
+    defer seed.zeroize()
+    let pin=read_limit(b,1953,0)?
+    require(seed.len()==32 && pin.len()==1952)?
+    let fd=conn.borrow().raw_fd()
+    std.os.fcntl_nonblocking(fd,false)?
+    std.os.set_option(conn,6,1,1)?
+    let first=if std.os.linux() { 20i32 } else { 4101i32 }
+    for opt in [first,first+1] {
+        let _=Host.timeout(fd,std.os.SOL_SOCKET,opt,std.os.Timespec { sec:10,nsec:0 },16)?
+    }
+    let p=child([join(cfg.bin,"rbd-link"),cfg.mode],[fd],"",[])?
+    let ok=false
+    defer { if !ok { stop(mut p)? } }
+    output(p.input,seed.view_of())?;seed.zeroize()
+    output(p.input,pin.view_of())?;output(p.input,b"\x00\x00\x00\x03")?
+    let hello=exact(p.out,4,now()?+15000)?
+    require(same(hello.view_of(),b"RBD1"))?
+    ok=true;p
+}
+fn remote(a:[str]) needs { Host,std.os.Libc,std.sys.Env } fails { std.os.Errno } {
+    require(Host.uid()!=0 && a.len==10)?
+    let port=num(a[7])?;let media=num(a[9])?
+    require(port<=65535 && media<=2 && (a[8]=="0" || a[8]=="1"))?
+    let cfg=Config { mode:a[0],assets:a[1],bin:a[2],id:a[3],peer:a[4],home:a[5],address:a[6],
+        port:port.to_u16(),control:a[8]=="1",media:media.to_u8() }
+    if cfg.mode=="keys" { keys(cfg)?;return }
+    require(cfg.mode=="server" || cfg.mode=="client" && !cfg.control && cfg.media==0)?
+    let conn=connect(cfg)?
+    let link=channel(cfg,move conn)?
+    defer stop(mut link)?
+    if cfg.mode=="server" { serve(cfg,link)? } else { browser(cfg,link)? }
+    finish_input(mut link)
+    require(wait_for(mut link,now()?+3000)?==0)?
+}

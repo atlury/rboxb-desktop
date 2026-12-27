@@ -1,0 +1,188 @@
+namespace adapter
+
+struct Viewer {
+    version:u32=0,media:u8=0,policy:bool=false,child:Child=Child {},
+    metadata:std.bytes.Bytes=std.bytes.Bytes.new(),previous:Vec<std.bytes.Bytes>=Vec.new()
+}
+fn present(mut viewer:Viewer,r:i32,w:i32,deadline:u64) -> bool needs { Host,std.os.Libc } fails { std.os.Errno } {
+    let p=packet(r,deadline)?
+    let data=p.data.view_of()
+    if !viewer.policy {
+        require(p.tag==72 && data.len==2 && data[0]<=1 && data[1]<=2)?
+        viewer.media=data[1];viewer.policy=true
+        send(w,72,data)?
+        return true
+    }
+    if p.tag==81 && data.len==0 { return false }
+    if p.tag==70 || p.tag==68 {
+        require(data.len>=8)?
+        let seq=std.bytes.load_u32_be(data,0)
+        let n=std.bytes.load_u32_be(data,4).to_u64()
+        require(viewer.version<4294967295 && seq==viewer.version+1 && n<=65536 && 8+n<=data.len)?
+        let body=bytes(data[8+n..])
+        let tree=bytes(data[8..8+n])
+        if p.tag==68 {
+            require(viewer.previous.len()>0)?
+            body=restore(viewer.previous,data[8+n..],false)?
+            tree=restore(one(viewer.metadata.view_of()),data[8..8+n],true)?
+        }
+        viewer.metadata=bytes(tree.view_of())
+        viewer.previous=components(body.view_of())?
+        viewer.version=seq
+        let drawing=std.bytes.Bytes.new()
+        drawing.push_u32_le(body.len().to_u32());drawing.push_bytes(body.view_of())
+        output(viewer.child.input,drawing.view_of())?
+        let pixels=exact(viewer.child.out,4096000,now()?+10000)?
+        // RGBA leaves only over the claimed loopback HTTP response.
+        let header=std.bytes.Bytes.new()
+        header.push_u32_be((9+tree.len()+pixels.len()).to_u32())
+        header.push_byte(82);header.push_u32_be(seq);header.push_u32_be(tree.len().to_u32())
+        header.push_bytes(tree.view_of())
+        let until=now()?+10000
+        write_all(w,header.view_of(),until)?
+        write_all(w,pixels.view_of(),until)?
+    } else {
+        require(p.tag==77 && viewer.media==1 && data.len==4+PCM+RGB ||
+                p.tag==86 && viewer.media==2 && data.len==4+RGB ||
+                p.tag==69 && viewer.media!=0 && data.len==0)?
+        send(w,p.tag,data)?
+    }
+    true
+}
+
+struct Client {
+    fd:i32= -1,end:u64=0,needed:u64=0,
+    data:std.bytes.Bytes=std.bytes.Bytes.new()
+}
+fn clients(n:u64) -> Vec<Client> {
+    let v:Vec<Client>=Vec.new()
+    for i:u64 in 0..n { v.push(Client {}) };v
+}
+fn drop_client(mut c:Client) needs { std.os.Libc } { close(c.fd);c=Client {} }
+fn accept_one(listener:std.os.Fd,mut list:Vec<Client>,ms:u64) needs { Host,std.os.Libc } fails { std.os.Errno } {
+    let fd=std.os.accept(listener)?
+    let c=Client { fd:std.os.into_raw(move fd),end:now()?+ms }
+    for i:u64 in 0..list.len() {
+        if list[i].fd<0 {
+            list[i]=c
+            std.os.fcntl_nonblocking(list[i].fd,true)?
+            return
+        }
+    }
+    close(c.fd)
+}
+fn response(fd:i32,extra:str) needs { Host,std.os.Libc } fails { std.os.Errno } {
+    let b=bytes(b"HTTP/1.1 200 OK\r\nConnection: close\r\nCache-Control: no-store\r\n")
+    b.push_bytes(b"X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n")
+    b.push_bytes(b"Content-Security-Policy: default-src 'none'; script-src 'self'; ")
+    b.push_bytes(b"style-src 'unsafe-inline'; connect-src 'self'; media-src blob:; frame-ancestors 'none'\r\n")
+    b.push_str(extra);b.push_bytes(b"\r\n\r\n")
+    output(fd,b.view_of())?
+}
+fn http(mut c:Client,cfg:Config,host:str,auth:str,claimed:bool,w:i32) -> u8
+    needs { Host,std.os.Libc } fails { std.os.Errno } {
+    let buf:[u8;8192]=[0u8;8192]
+    let got=read_part(c.fd,mut buf,c.end)?
+    require(got!=0)?
+    c.data.push_bytes(buf[..got])
+    if c.needed==0 {
+        let raw=c.data.view_of()
+        let i=0u64
+        while i+4<=raw.len && !same(raw[i..i+4],b"\r\n\r\n") { i+=1 }
+        require(i<=8192)?
+        if i+4>raw.len { return 0 }
+        let rows=std.text.split(ascii(raw[..i])?,"\r\n")
+        require(rows.len()!=0)?
+        let names:Vec<str>=Vec.new()
+        let correct=false;let origin=false;let authorized=false;let length="0"
+        for j:u64 in 1..rows.len() {
+            let fields=std.text.splitn(rows[j],":",2)
+            require(fields.len()==2)?
+            let name=std.text.lower(fields[0])
+            require(name!="transfer-encoding")?
+            for other in names { require(name!=other)? }
+            names.push(name)
+            let value=std.text.trim(fields[1])
+            if name=="host" { correct=value==host }
+            if name=="origin" { origin=value==std.text.concat("http://",host) }
+            if name=="authorization" { authorized=value==auth }
+            if name=="content-length" { length=value }
+        }
+        require(correct)?
+        let get=rows[0]
+        if get=="GET / HTTP/1.1" || get=="GET /viewer.js HTTP/1.1" || get=="GET /web-controls.js HTTP/1.1" {
+            let name=if get=="GET / HTTP/1.1" { "viewer.html" } else if get=="GET /viewer.js HTTP/1.1" { "viewer.js" } else { "web-controls.js" }
+            let file=std.os.Libc.open(join(cfg.assets,name),0,0)?
+            defer close(file)
+            let body=read_limit(file,MAX,0)?
+            response(c.fd,if name=="viewer.html" { "Content-Type: text/html; charset=utf-8" } else { "Content-Type: text/javascript" })?
+            output(c.fd,body.view_of())?
+            return 1
+        }
+        require(origin && authorized && digits(length))?
+        let size=num(length)?
+        if get=="POST /view HTTP/1.1" && !claimed && size==0 {
+            require(raw.len==i+4)?
+            return 2
+        }
+        require(get=="POST /event HTTP/1.1" && claimed && size>=1 && size<=97)?
+        c.data.consume(i+4);c.needed=size;c.end=now()?+3000
+    }
+    if c.data.len()<c.needed { return 0 }
+    let data=c.data.view_range(0,c.needed)
+    let tag=data[0]
+    require(tag==65 || tag==67 || tag==80 || tag==83 || tag==74 || tag==81)?
+    send(w,tag,data[1..])?
+    response(c.fd,"Content-Length: 0")?
+    1
+}
+fn browser(cfg:Config,link:Child) needs { Host,std.os.Libc,std.sys.Env } fails { std.os.Errno } {
+    let key:[u8;32]=[0u8;32]
+    let _=Host.random(mut key)?
+    let token="";std.enc.push_hex(mut token,key,32)
+    let auth=std.text.concat("Bearer ",token)
+    let listener=std.os.tcp_listen(0x7f000001,0,12)?
+    defer std.os.close_quiet(move listener)
+    let host=std.text.concat("127.0.0.1:",decimal(std.os.port_of(listener)?.to_u64()))
+    let url=bytes(b"http://");url.push_str(host);url.push_bytes(b"/#");url.push_str(token);url.push_byte(10)
+    output(1,url.view_of())?
+    let list=clients(12)
+    defer { for c in list { close(c.fd) } }
+    let viewer=Viewer {}
+    defer stop(mut viewer.child)?
+    let owner=12u64;let deadline=now()?+60000
+    loop {
+        let f=std.os.poll_batch(listener.borrow().raw_fd(),1)
+        f.items[1]=watch(if owner<12 { link.out } else { -1 },1)
+        let end=deadline
+        for i:u64 in 0..12 {
+            f.items[i+2]=watch(list[i].fd,1)
+            if i!=owner { end=earlier(end,list[i].end) }
+        }
+        let _=poll(mut f,14,end)?
+        let t=now()?
+        if deadline!=0 && t>=deadline { fail expired() }
+        if f.items[0].revents!=0 { accept_one(listener,mut list,5000)? }
+        for i:u64 in 0..12 {
+            if list[i].fd<0 { continue }
+            let input=f.items[i+2].revents!=0
+            if i==owner { if input { return };continue }
+            if t>=list[i].end { drop_client(mut list[i]);continue }
+            if !input { continue }
+            let result=try { http(mut list[i],cfg,host,auth,owner<12,link.input)? } catch { _=>1u8 }
+            if result==1 { drop_client(mut list[i]) }
+            if result==2 {
+                owner=i
+                send(link.input,66,b"")?
+                response(list[i].fd,"Content-Type: application/octet-stream")?
+                viewer.child=child([join(cfg.bin,"rbd-view")],[],"",[])?
+                output(viewer.child.input,b"RBF1")?
+                deadline=now()?+10000
+            }
+        }
+        if owner<12 && f.items[1].revents!=0 {
+            if !present(mut viewer,link.out,list[owner].fd,deadline)? { return }
+            deadline=0
+        }
+    }
+}

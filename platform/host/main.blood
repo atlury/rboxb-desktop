@@ -1,0 +1,69 @@
+namespace adapter
+
+fn execute(a:[str]) -> u8 needs { Host,std.os.Libc,std.sys.Env } fails { std.os.Errno } {
+    require(a.len>0)?
+    let op=a[0]
+    if op=="--help" { output(1,b"rbd-host: use the desktop Bash entry points\n");return 0 }
+    require(Host.signal(13,1)!=std.u64.MAX && Host.signal(std.os.SIGCHLD,0)!=std.u64.MAX)?
+    if op=="remote" { remote(a[1..])? }
+    else if op=="schedule" || op=="schedule-sync" || op=="schedule-crash" {
+        return provide { std.mem.Arena } { schedule(8,a[1..],op)? }
+    } else if op=="cache" && a.len==3 { cache(a[1],a[2])? }
+    else if op=="agent-serve" && a.len==4 { serve_agent(a[1],a[2],a[3])? }
+    else if (op=="agent-send" || op=="agent-partial") && a.len==3 { agent_send(a[1],a[2],op=="agent-partial")? }
+    else if op=="agent-exchange" && a.len==2 { exchange_fixture(num(a[1])?)? }
+    else if op=="pty-check" { pty_check()? }
+    else if op=="pty" && a.len>=2 {
+        let fds=Pair {}
+        let out=run_in_pty(a[1..],5000,mut fds)?
+        output(1,out.view_of())?
+    } else if op=="replay-check" { replay_check()? }
+    else if op=="protocol-check" { protocol_check()? }
+    else if op=="link-check" && a.len==2 { link_check(a[1])? }
+    else if op=="workspace" && a.len==2 { output(1,workspace(num(a[1])?.to_u8()).view_of())? }
+    else if op=="rgb-clip" {
+        for i:u8 in 0..20 {
+            let rgb=std.bytes.Bytes.new()
+            for pixel:u64 in 0..57600 { rgb.push_byte(i);rgb.push_byte(64);rgb.push_byte(240-i) }
+            output(1,rgb.view_of())?
+        }
+    }
+    else if op=="exact" && a.len==2 {
+        let n=num(a[1])?;require(n<=4194304)?
+        output(1,exact(0,n,0)?.view_of())?
+    }
+    else if op=="wave" && a.len==2 {
+        let n=num(a[1])?
+        require(n<=PCM*300)?
+        let audio=wave(n.to_u32());audio.resize(44+n,0)
+        output(1,audio.view_of())?
+    } else if op=="clip" && a.len==2 {
+        let c=clip(a[1])?
+        defer close_clip(mut c)
+        while c.left>0 { output(1,next_clip(mut c)?.view_of())? }
+    } else if op=="ui" || op=="json" || op=="quote" {
+        let input=read_limit(0,MAX,now()?+5000)?
+        if op=="ui" { output(1,ui(a[1..],input.view_of())?.view_of())? }
+        else if op=="json" { output(1,json_path(input.view_of(),a[1..])?.view_of())? }
+        else {
+            let text=try { input.to_str()? } catch { _=>fail invalid() }
+            output(1,std.json.encode(text))?
+        }
+    } else if op=="media-test" { media_test(a[1..])? }
+    else { linux_test(a)? }
+    0
+}
+pub fn main() -> u8 needs { std.sys.Env,std.os.Libc } {
+    let args=std.os.args()
+    provide { Host } {
+        try { execute(args.view_of())? } catch {
+            std.os.Errno { code }=>{
+                if args.len()>0 && args[0]=="remote" { let _=(try std.os.eprint("Remote session refused or interrupted\n")).ok() }
+                if code==std.os.ETIMEDOUT { 124u8 }
+                else if code==std.os.EEXIST { 73u8 }
+                else if code==std.os.EIO { 74u8 }
+                else { 1u8 }
+            },
+        }
+    }
+}

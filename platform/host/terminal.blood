@@ -1,0 +1,55 @@
+namespace adapter
+
+fn run_in_pty(args:[str],ms:u64,mut pairfd:Pair) -> std.bytes.Bytes
+    needs { Host,std.os.Libc,std.sys.Env } fails { std.os.Errno } {
+    let master=Word {};let slave=Word {}
+    let _=Host.tty(mut master,mut slave,0,0,0)?
+    pairfd=Pair { rd:master.n,wr:slave.n }
+    defer close(master.n)
+    let p=spawn_pty(args,slave.n)?
+    defer stop(mut p)?
+    let end=now()?+ms
+    let b=std.bytes.Bytes.new()
+    let buf:[u8;4096]=[0u8;4096]
+    loop {
+        let got=try { read_part(master.n,mut buf,end)? } catch {
+            std.os.Errno { code }=>{ if code==std.os.EIO { break };fail std.os.Errno { code } },
+        }
+        if got==0 { break }
+        if b.len()+got>65536 { fail std.os.Errno { code:std.os.EFBIG } }
+        b.push_bytes(buf[..got])
+    }
+    let minimum=now()?+50
+    require(wait_for(mut p,if end<minimum { minimum } else { end })?==0 && b.len()>0)?
+    b
+}
+fn spawn_pty(args:[str],fd:i32) -> Child needs { Host,std.os.Libc,std.sys.Env } fails { std.os.Errno } {
+    defer close(fd)
+    spawn(args,[fd,fd,fd],"",[],true)?
+}
+fn is_closed(fd:i32) -> bool needs { std.os.Libc } {
+    try { let _=status(fd)?;false } catch { std.os.Errno { code }=>code==std.os.EBADF }
+}
+fn refuse_pty(args:[str],ms:u64,expected:i32) needs { Host,std.os.Libc,std.sys.Env } fails { std.os.Errno } {
+    let pairfd=Pair {}
+    let rc=try { let _=run_in_pty(args,ms,mut pairfd)?;0i32 } catch { std.os.Errno { code }=>code }
+    require(rc==expected && pairfd.rd>=0 && pairfd.wr>=0 && is_closed(pairfd.rd) && is_closed(pairfd.wr))?
+}
+fn pty_check() needs { Host,std.os.Libc,std.sys.Env } fails { std.os.Errno } {
+    refuse_pty(["/bin/bash","-c","printf '%070000d' 0"],5000,std.os.EFBIG)?
+    refuse_pty(["/nonexistent/desktop-test"],5000,std.os.ENOENT)?
+    refuse_pty(["/bin/bash","-c","exec sleep 5"],100,std.os.ETIMEDOUT)?
+}
+
+fn cache(root:str,name:str) needs { Host,std.os.Libc } fails { std.os.Errno } {
+    require(starts(root,b"/") && name.len>0 && name!="." && name!=".." && !std.text.contains(name,"/"))?
+    let dir=opened(std.os.AT_FDCWD,root,0,true,0o077)?
+    defer close(dir)
+    require(std.sys.stat_mode(status(dir)?)&0o7777==0o700)?
+    try { let _=provide { std.mem.Arena } { Host.directory(dir,cs(name)?,0o700)? } } catch {
+        std.os.Errno { code }=>if code!=std.os.EEXIST { fail std.os.Errno { code } },
+    }
+    let sub=opened(dir,name,0,true,0o077)?
+    defer close(sub)
+    require(std.sys.stat_mode(status(sub)?)&0o7777==0o700)?
+}

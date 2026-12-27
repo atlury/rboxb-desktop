@@ -1,0 +1,23 @@
+namespace adapter
+
+extern service SpawnClose {
+    fn close_from(mut f:Files,first:i32) -> i32 = "posix_spawn_file_actions_addclosefrom_np"
+}
+fn spawn_flags(group:bool) -> i16 { if group { 132 } else { 4 } }
+fn seal(mut f:Files,first:i32) fails { std.os.Errno } {
+    checked(provide { SpawnClose } { SpawnClose.close_from(mut f,first) })?
+}
+
+fn linux_test(a:[str]) needs { Host,std.os.Libc,std.sys.Env } fails { std.os.Errno } {
+    if a[0]=="brokers" { brokers()?;return }
+    require(Host.uid()!=0)?
+    provide { SurfaceIO } {
+        if a[0]=="game-test" && a.len==3 { game(a[1],a[2])? }
+        else if a[0]=="pressure" && a.len==2 {
+            let exe=join(a[1],"rbd-present")
+            backpressure(exe,false)?;backpressure(exe,true)?
+        } else if a[0]=="presentation" && a.len==4 {
+            presentation(a[1],a[2],a[3]!="silent",a[3]=="worker")?
+        } else { fail invalid() }
+    }
+}

@@ -1,0 +1,120 @@
+namespace adapter
+
+const SURFACE:u32=1228800
+const MAGIC:u32=0x32444252
+@repr(C)
+struct Message {
+    name:u64=0,namelen:u32=0,pad:u32=0,vec:u64,count:u64=1,
+    control:u64,len:u64=32,flags:i32=0,pad2:i32=0
+}
+extern service SurfaceIO {
+    fn alloc(size:u64) -> u64 = "malloc"
+    fn release(ptr:u64) -> () = "free"
+    fn copy_out(dst:u64,src:[u8]) -> u64 = "memcpy"
+    fn copy_in(@ptr mut dst:[u8],src:u64,n:u64) -> u64 = "memmove"
+    fn send(fd:i32,msg:Message,flags:i32) -> i64 fails { std.os.Errno } = "sendmsg"
+    fn receive(fd:i32,mut msg:Message,flags:i32) -> i64 fails { std.os.Errno } = "recvmsg"
+    fn memory(name:std.ffi.CStr,flags:u32) -> i32 fails { std.os.Errno } = "memfd_create"
+    fn size(fd:i32,size:i64) -> i32 fails { std.os.Errno } = "ftruncate"
+    fn write(fd:i32,data:[u8],off:i64) -> i64 fails { std.os.Errno } = "pwrite"
+}
+fn wire(kind:u32,epoch:u32,value:u32) -> std.bytes.Bytes {
+    let b=std.bytes.Bytes.new()
+    for n in [MAGIC,kind,28u32,epoch,value] { b.push_u32_le(n) }
+    b
+}
+// Linux LP64 iovec, control header with three SCM_RIGHTS and 20-byte
+// little-endian RBD2 header live in a single 72-byte allocation.
+fn transfer(fd:i32,mut fds:[i32],sending:bool) needs { Host,SurfaceIO,std.os.Libc } fails { std.os.Errno } {
+    require(fds.len==3 && ready(fd,if sending { 4 } else { 1 },now()?+6000)?)?
+    let mem=SurfaceIO.alloc(72)
+    require(mem!=0)?
+    defer SurfaceIO.release(mem)
+    let buf=std.bytes.Bytes.new()
+    buf.push_u64_le(mem+48);buf.push_u64_le(20)
+    buf.push_u64_le(28);buf.push_u32_le(1);buf.push_u32_le(1)
+    if sending { for v in fds { buf.push_u32_le(v.to_u32()) } }
+    buf.resize(48,0)
+    let expected=wire(1,1,SURFACE)
+    if sending { buf.push_bytes(expected.view_of()) }
+    let _=SurfaceIO.copy_out(mem,buf.view_of())
+    let m=Message { vec:mem,control:mem+16 }
+    if sending { require(SurfaceIO.send(fd,m,0)?==20)?;return }
+    require(SurfaceIO.receive(fd,mut m,0)?==20 && m.flags==0 && m.len==32)?
+    let data=[0u8;72]
+    let _=SurfaceIO.copy_in(mut data,mem,72)
+    require(std.bytes.load_u64_le(data,16)==28 && std.bytes.load_u32_le(data,24)==1 &&
+        std.bytes.load_u32_le(data,28)==1 && same(data[48..68],expected.view_of()))?
+    for i:u64 in 0..3 {
+        fds[i]=std.bytes.load_i32_le(data,32+4*i)
+        require(fds[i]>=0)?
+    }
+}
+fn datagram(fd:i32,n:u64,ms:u64) -> std.bytes.Bytes needs { Host,std.os.Libc } fails { std.os.Errno } {
+    let data=std.bytes.Bytes.zeroed(n)
+    let len=read_part(fd,mut data.slice_mut(0,n),now()?+ms)?
+    data.truncate(len);data
+}
+fn check_message(fd:i32,expected:[u8],ms:u64) needs { Host,std.os.Libc } fails { std.os.Errno } {
+    let got=datagram(fd,128,ms)?
+    require(same(got.view_of(),expected))?
+}
+fn launch(args:[str],pass:[i32],cwd:str,err:i32) -> Child
+    needs { Host,std.os.Libc,std.sys.Env } fails { std.os.Errno } {
+    let a=pipe()?;let ok=false
+    defer { close(a.rd);if !ok { close(a.wr) } }
+    let b=pipe()?
+    defer { close(b.wr);if !ok { close(b.rd) } }
+    let map:Vec<i32>=Vec.new()
+    map.push(a.rd);map.push(b.wr);map.push(err)
+    for fd in pass { map.push(fd) }
+    std.os.fcntl_nonblocking(a.wr,true)?
+    std.os.fcntl_nonblocking(b.rd,true)?
+    let p=spawn(args,map.view_of(),cwd,[],false)?
+    p.input=a.wr;p.out=b.rd;ok=true
+    p
+}
+fn log_fd() -> i32 needs { SurfaceIO } fails { std.os.Errno } { SurfaceIO.memory(c"rbd-test-log",0)? }
+fn log_bytes(fd:i32) -> std.bytes.Bytes needs { std.os.Libc } fails { std.os.Errno } {
+    let data=std.bytes.Bytes.zeroed(65536)
+    let n=std.os.Libc.pread(fd,mut data.slice_mut(0,65536),0)?
+    data.truncate(n.to_u64());data
+}
+fn focus(p:Child,sock:i32,cmd:[u8],mode:u16) needs { Host,std.os.Libc } fails { std.os.Errno } {
+    let line=bytes(cmd);line.push_byte(10)
+    output(p.input,line.view_of())?
+    let expected=wire(10,9,8)
+    expected.push_u16_le(0);expected.push_u16_le(mode);expected.push_u32_le(0)
+    check_message(sock,expected.view_of(),6000)?
+}
+fn game(exe:str,home:str) needs { Host,SurfaceIO,std.os.Libc,std.sys.Env } fails { std.os.Errno } {
+    require(Host.uid()!=0)?
+    let client=pair(5)?
+    defer both(client)
+    let err=log_fd()?
+    defer close(err)
+    let p=launch([exe,"--game-headless"],[client.rd],home,err)?
+    defer stop(mut p)?
+    close(client.rd);client.rd= -1
+    let fds=[-1i32;3]
+    defer { for fd in fds { close(fd) } }
+    transfer(client.wr,mut fds,false)?
+    for epoch:u32 in 2..10 {
+        let slot=epoch%2
+        let pixels=std.bytes.Bytes.new();pixels.resize(SURFACE.to_u64(),epoch.to_u8())
+        require(SurfaceIO.write(fds[slot.to_u64()],pixels.view_of(),0)?==SURFACE.to_i64())?
+        output(client.wr,wire(3,epoch,slot).view_of())?
+        let release=std.bytes.Bytes.new();release.push_u64_le((epoch.to_u64()<<32)|1)
+        check_message(fds[2],release.view_of(),6000)?
+    }
+    focus(p,client.wr,b"game",1)?;focus(p,client.wr,b"game",0)?
+    focus(p,client.wr,b"pointer 350 350\ndown\nup",1)?;focus(p,client.wr,b"cancel",0)?
+    output(client.wr,wire(3,9,1).view_of())?
+    check_message(fds[2],b"",6000)?
+    output(p.input,b"return\n")?;finish_input(mut p)
+    let end=now()?+6000
+    let out=read_limit(p.out,MAX,end)?
+    require(wait_for(mut p,end)?==0 && log_bytes(err)?.len()==0)?
+    require(occurrences(out.view_of(),b"frame 28 ")==8 && occurrences(out.view_of(),b"closed 28\n")==1)?
+    require(occurrences(out.view_of(),b"damage 228 170 640 480\n")!=0 && occurrences(out.view_of(),b"closed 1\n")==0)?
+}

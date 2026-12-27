@@ -1,0 +1,192 @@
+namespace adapter
+
+const MAX:u64=1048576
+const RGB:u64=172800
+const PCM:u64=19200
+const EDIT:u64=13
+
+fn components(data:[u8]) -> Vec<std.bytes.Bytes> fails { std.os.Errno } {
+    require(data.len>=52 && data.len<=MAX && starts(data,b"RBS1"))?
+    let out:Vec<std.bytes.Bytes>=Vec.new()
+    let i=4u64
+    while i<data.len {
+        require(i+4<=data.len && out.len()<28)?
+        let n=std.bytes.load_u32_le(data,i).to_u64()
+        i+=4
+        require(n>=44 && n<=131072 && i+n<=data.len && starts(data[i..],b"RBV1"))?
+        out.push(bytes(data[i..i+n]))
+        i+=n
+    }
+    require(same(out[0].view_range(4,8),b"\x00\x05\x20\x03"))?
+    out
+}
+
+fn common(a:[u8],b:[u8],limit:u64,tail:bool) -> u64 {
+    let lo=0u64;let hi=limit+1
+    while lo+1<hi {
+        let mid=(lo+hi)/2
+        if (if tail { same(a[a.len-mid..],b[b.len-mid..]) } else { same(a[..mid],b[..mid]) }) { lo=mid }
+        else { hi=mid }
+    }
+    lo
+}
+fn edit(mut out:std.bytes.Bytes,k:u8,left:u64,right:u64,n:u64) {
+    out.push_byte(k);out.push_u32_be(left.to_u32());out.push_u32_be(right.to_u32());out.push_u32_be(n.to_u32())
+}
+fn delta(old:Vec<std.bytes.Bytes>,next:Vec<std.bytes.Bytes>) -> std.bytes.Bytes {
+    let out=std.bytes.Bytes.new()
+    for i:u64 in 0..next.len() {
+        let b=next[i].view_of()
+        let j=0u64
+        while j<old.len() && !same(old[j].view_of(),b) { j+=1 }
+        if j<old.len() { edit(mut out,j.to_u8(),b.len,0,0);continue }
+        if i>=old.len() { edit(mut out,255,0,0,b.len);out.push_bytes(b);continue }
+        let a=old[i].view_of()
+        let n=if a.len<b.len { a.len } else { b.len }
+        let left=common(a,b,n,false)
+        let right=common(a,b,n-left,true)
+        edit(mut out,i.to_u8(),left,right,b.len-left-right)
+        out.push_bytes(b[left..b.len-right])
+    }
+    out
+}
+fn one(data:[u8]) -> Vec<std.bytes.Bytes> {
+    let out:Vec<std.bytes.Bytes>=Vec.new();out.push(bytes(data));out
+}
+fn restore(old:Vec<std.bytes.Bytes>,edits:[u8],metadata:bool) -> std.bytes.Bytes fails { std.os.Errno } {
+    let i=0u64;let count=0u64
+    let out=std.bytes.Bytes.new()
+    if !metadata { out.push_bytes(b"RBS1") }
+    while i<edits.len {
+        require(i+EDIT<=edits.len && count<28)?
+        let k=edits[i].to_u64()
+        let left=std.bytes.load_u32_be(edits,i+1).to_u64()
+        let right=std.bytes.load_u32_be(edits,i+5).to_u64()
+        let n=std.bytes.load_u32_be(edits,i+9).to_u64()
+        i+=EDIT
+        require(k==255 || k<old.len())?
+        let len=if k==255 { 0u64 } else { old[k].len() }
+        let size=left+right+n
+        require(left+right<=len && i+n<=edits.len)?
+        if metadata { require(i+n==edits.len && size>=2 && size<=65536)? }
+        else {
+            require(size>=44 && size<=131072 && out.len()+4+size<=MAX)?
+            out.push_u32_le(size.to_u32())
+        }
+        if left!=0 { out.push_bytes(old[k].view_range(0,left)) }
+        out.push_bytes(edits[i..i+n])
+        if right!=0 { out.push_bytes(old[k].view_range(len-right,len)) }
+        count+=1;i+=n
+    }
+    require(count>0)?
+    out
+}
+
+fn digits(b:[u8]) -> bool {
+    if b.len==0 { return false }
+    for c in b { if c<48 || c>57 { return false } }
+    true
+}
+fn printable(b:[u8]) -> bool {
+    for c in b { if c<32 || c>126 { return false } }
+    true
+}
+fn allowed(b:[u8]) -> bool {
+    if b.len==0 || b.len>96 || !printable(b) { return false }
+    for word in ["up","down","cancel","close","tray","palette","deskbar","alttab","max","min","restore","save",
+        "undo","previous","next","snap l","snap r","workspace 1","workspace 2","workspace 3","workspace 4",
+        "key enter","key esc","key backspace","key space","key left","key right","key up","key down","key home","key end"] {
+        if same(b,word) { return true }
+    }
+    if starts(b,b"key ") { return b.len==5 }
+    if starts(b,b"pointer ") {
+        let i=b.find_byte(8,b.len,32)
+        if i<9 || i>12 || i>=b.len || b.len-i>4 || !digits(b[8..i]) || !digits(b[i+1..]) { return false }
+        return try { num(b[8..i])?<1280 && num(b[i+1..])?<800 } catch { _=>false }
+    }
+    if starts(b,b"open ") && b.len>5 && b.len<=37 {
+        for c in b[5..] {
+            if !(c>=65 && c<=90 || c>=97 && c<=122 || c>=48 && c<=57 || c==32 || c==45) { return false }
+        }
+        return true
+    }
+    if starts(b,b"click ") || starts(b,b"type ") {
+        let at=if b[0]==99 { 6u64 } else { 5u64 }
+        let dot=b.find_byte(at,b.len,46)
+        if dot==b.len || !digits(b[at..dot]) { return false }
+        let end=b.find_byte(dot+1,b.len,32)
+        return end+1<b.len && digits(b[dot+1..end])
+    }
+    false
+}
+fn command(b:[u8]) -> std.bytes.Bytes fails { std.os.Errno } {
+    require(allowed(b))?
+    let out=bytes(b);out.push_byte(10);out
+}
+
+// The poll loop owns the entire packet until its last byte has drained.
+fn frame(tag:u8,payload:[u8]) -> std.bytes.Bytes fails { std.os.Errno } {
+    require(payload.len<=MAX+65536)?
+    let b=std.bytes.Bytes.new()
+    b.push_u32_be((payload.len+1).to_u32());b.push_byte(tag);b.push_bytes(payload);b
+}
+fn send(fd:i32,tag:u8,payload:[u8]) needs { Host,std.os.Libc } fails { std.os.Errno } {
+    let b=frame(tag,payload)?
+    output(fd,b.view_of())?
+}
+struct Packet { tag:u8,data:std.bytes.Bytes }
+fn packet(fd:i32,limit:u64) -> Packet needs { Host,std.os.Libc } fails { std.os.Errno } {
+    let a=exact(fd,1,limit)?
+    let b=exact(fd,3,earlier(limit,now()?+10000))?
+    a.push_bytes(b.view_of())
+    let n=std.bytes.load_u32_be(a.view_of(),0).to_u64()
+    require(n>0 && n<=MAX+65537)?
+    let data=exact(fd,n,earlier(limit,now()?+15000))?
+    let tag=data.byte(0)
+    data.consume(1)
+    Packet { tag,data }
+}
+
+fn wave(n:u32) -> std.bytes.Bytes {
+    let b=bytes(b"RIFF");b.push_u32_le(n+36)
+    b.push_bytes(b"WAVEfmt ");b.push_u32_le(16);b.push_u16_le(1);b.push_u16_le(2)
+    b.push_u32_le(48000);b.push_u32_le(192000);b.push_u16_le(4);b.push_u16_le(16)
+    b.push_bytes(b"data");b.push_u32_le(n);b
+}
+struct Clip {
+    audio:i32= -1,video:i32= -1,left:u64=0,
+    a:std.sys.CStat=std.sys.zero_stat(),b:std.sys.CStat=std.sys.zero_stat()
+}
+fn clip(d:str) -> Clip needs { Host,std.os.Libc } fails { std.os.Errno } {
+    let dir=opened(std.os.AT_FDCWD,d,0,true,0o077)?
+    defer close(dir)
+    let ok=false
+    let audio=opened(dir,"Clip.wav",0,false,0o077)?
+    defer { if !ok { close(audio) } }
+    let video=opened(dir,"Clip.rgb",0,false,0o077)?
+    defer { if !ok { close(video) } }
+    let a=status(audio)?;let b=status(video)?
+    let size=std.sys.stat_size(a)
+    require(size>=44)?
+    let n=size.to_u64()-44
+    require(n>=PCM && n<=300*PCM && n%PCM==0 && std.sys.stat_size(b)==(n/PCM*RGB).to_i64())?
+    let header=exact(audio,44,0)?
+    require(same(header.view_of(),wave(n.to_u32()).view_of()))?
+    ok=true
+    Clip { audio,video,left:n/PCM,a,b }
+}
+fn close_clip(mut c:Clip) needs { std.os.Libc } {
+    close(c.audio);close(c.video);c=Clip {}
+}
+fn unchanged(a:std.sys.CStat,b:std.sys.CStat) -> bool {
+    let x=std.sys.stat_mtime(a);let y=std.sys.stat_mtime(b)
+    let u=std.sys.stat_ctime(a);let v=std.sys.stat_ctime(b)
+    x.sec==y.sec && x.nsec==y.nsec && u.sec==v.sec && u.nsec==v.nsec
+}
+fn next_clip(mut c:Clip) -> std.bytes.Bytes needs { Host,std.os.Libc } fails { std.os.Errno } {
+    require(c.left>0)?
+    let data=exact(c.audio,PCM,0)?;let pixels=exact(c.video,RGB,0)?
+    require(unchanged(c.a,status(c.audio)?) && unchanged(c.b,status(c.video)?))?
+    c.left-=1
+    data.push_bytes(pixels.view_of());data
+}
