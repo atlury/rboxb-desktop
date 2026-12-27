@@ -28,6 +28,15 @@ fn rotl64(x: u64, n: u32) -> u64 {
     if n == 0 { x } else { (x << n) | (x >> (64 - n)) }
 }
 
+fn keccak_lanes()->[u64;25] {
+    let dest=[0u64;25]
+    for i:u64 in 0..25 {
+        let x=i%5;let y=i/5
+        dest[i]=((2*x+3*y)%5)*5+y
+    }
+    dest
+}
+const K_PI:[u64;25]=keccak_lanes()
 fn keccak_f1600(mut st: [u64; 25]) {
     for r: u64 in 0..24 {
         let c: [u64; 5] = [0u64; 5]
@@ -38,16 +47,8 @@ fn keccak_f1600(mut st: [u64; 25]) {
         for x: u64 in 0..5 {
             d[x] = c[(x + 4) % 5] ^ rotl64(c[(x + 1) % 5], 1)
         }
-        let th: [u64; 25] = [0u64; 25]
-        for i: u64 in 0..25 { th[i] = st[i] ^ d[i % 5] }
         let rp: [u64; 25] = [0u64; 25]
-        for i: u64 in 0..25 {
-            let x = i % 5
-            let y = i / 5
-            let nx = y
-            let ny = (2 * x + 3 * y) % 5
-            rp[ny * 5 + nx] = rotl64(th[i], K_RHO[i])
-        }
+        for i: u64 in 0..25 { rp[K_PI[i]]=rotl64(st[i]^d[i%5],K_RHO[i]) }
         for y: u64 in 0..5 {
             for x: u64 in 0..5 {
                 let i = y * 5 + x

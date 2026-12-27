@@ -46,40 +46,33 @@ fn bit_rev_k(x: u64, bits: u64) -> u64 {
 }
 
 // Generic FIPS 202 Keccak sponge XOF (SHAKE-128: rate=168, SHAKE-256: rate=136, domain pad=0x1F..0x80).
-fn keccak_xof_into(rate: u64, ds: u8, msg: [u8], mut out: [u8]) {
-    let st: [u64; 25] = [0u64; 25]
-    let words = rate / 8
-    let pos = 0u64
-    while pos + rate <= msg.len {
-        for i: u64 in 0..words {
-            let w = 0u64
-            for b: u64 in 0..8 { w = w | (msg[pos + i * 8 + b].to_u64() << (b * 8).to_u32()) }
-            st[i] = st[i] ^ w
-        }
+fn xof_absorb(mut st:[u64;25],rate:u64,ds:u8,msg:[u8]) {
+    let pos=0u64
+    while pos+rate<=msg.len {
+        for i:u64 in 0..rate/8 { st[i]^=std.bytes.load_u64_le(msg,pos+i*8) }
         keccak_f1600(mut st)
-        pos += rate
+        pos+=rate
     }
-    let block: [u8; 168] = [0u8; 168]
-    let rem = msg.len - pos
-    for i: u64 in 0..rem { block[i] = msg[pos + i] }
-    block[rem] = block[rem] ^ ds
-    block[rate - 1] = block[rate - 1] ^ 0x80
-    for i: u64 in 0..words {
-        let w = 0u64
-        for b: u64 in 0..8 { w = w | (block[i * 8 + b].to_u64() << (b * 8).to_u32()) }
-        st[i] = st[i] ^ w
-    }
+    let block=[0u8;168]
+    let rem=msg.len-pos
+    for i:u64 in 0..rem { block[i]=msg[pos+i] }
+    block[rem]=ds;block[rate-1]^=128
+    for i:u64 in 0..rate/8 { st[i]^=std.bytes.load_u64_le(block,i*8) }
+}
+// Permute only when the next output block is actually requested.
+fn xof_block(mut st:[u64;25],mut out:[u8]) {
     keccak_f1600(mut st)
-    let written = 0u64
-    while written < out.len {
-        for i: u64 in 0..words {
-            for b: u64 in 0..8 {
-                if written >= out.len { return }
-                out[written] = ((st[i] >> (b * 8).to_u32()) & 255).to_u8()
-                written += 1
-            }
-        }
-        if written < out.len { keccak_f1600(mut st) }
+    for i:u64 in 0..out.len/8 { std.bytes.store_u64_le_slice(mut out,i*8,st[i]) }
+    for i:u64 in (out.len/8*8)..out.len { out[i]=((st[i/8]>>(8*(i%8)))&255).to_u8() }
+}
+fn keccak_xof_into(rate: u64, ds: u8, msg: [u8], mut out: [u8]) {
+    let st=[0u64;25]
+    xof_absorb(mut st,rate,ds,msg)
+    let pos=0u64
+    while pos<out.len {
+        let end=std.num.min(out.len,pos+rate)
+        xof_block(mut st,mut out[pos..end])
+        pos=end
     }
 }
 
@@ -109,30 +102,43 @@ fn shake256_32(msg: [u8]) -> [u8; 32] {
 
 // ---------- FIPS 203 ML-KEM-768 (Z_3329[X]/(X^256+1)) ----------
 
+fn kem_gammas() -> [u64; 128] {
+    let g = [0u64;128]
+    for i:u64 in 0..128 { g[i]=pow_mod(KEM_ZETA,2*bit_rev_k(i,7)+1,KEM_Q) }
+    g
+}
+const KEM_GAMMAS: [u64; 128] = kem_gammas()
+const KEM_TWIDDLES: [u64; 128] = kem_zetas()
 fn kem_zetas() -> [u64; 128] {
     let z: [u64; 128] = [0u64; 128]
     for i: u64 in 0..128 { z[i] = pow_mod(KEM_ZETA, bit_rev_k(i, 7), KEM_Q) }
     z
 }
 
+fn kem_butterflies(mut a:[u64;256],start:u64,len:u64,zeta:u64) {
+    for j:u64 in start..start+len {
+        let t=(zeta*a[j+len])%KEM_Q
+        let v=a[j]
+        a[j+len]=(v+KEM_Q-t)%KEM_Q
+        a[j]=(v+t)%KEM_Q
+    }
+}
+// The two child blocks are independent of all other parents in this
+// layer. Finish both while the parent is hot, using the original twiddle order.
 fn kem_ntt(mut a: [u64; 256], zetas: [u64; 128]) {
-    let k = 1u64
-    let len = 128u64
-    while len >= 2 {
-        let start = 0u64
-        while start < 256 {
-            let zeta = zetas[k]
-            k += 1
-            for off: u64 in 0..len {
-                let j = start + off
-                let t = (zeta * a[j + len]) % KEM_Q
-                let aj = a[j]
-                a[j + len] = (aj + KEM_Q - t) % KEM_Q
-                a[j] = (aj + t) % KEM_Q
+    let len=128u64
+    while len>=2 {
+        let k=128/len
+        let start=0u64
+        while start<256 {
+            kem_butterflies(mut a,start,len,zetas[k])
+            if len>2 {
+                kem_butterflies(mut a,start,len/2,zetas[2*k])
+                kem_butterflies(mut a,start+len,len/2,zetas[2*k+1])
             }
-            start += 2 * len
+            k+=1;start+=2*len
         }
-        len = len / 2
+        len=len/4
     }
 }
 
@@ -165,7 +171,7 @@ fn kem_mul_ntt(f: [u64; 256], g: [u64; 256]) -> [u64; 256] {
         let a1 = f[2 * i + 1]
         let b0 = g[2 * i]
         let b1 = g[2 * i + 1]
-        let gam = pow_mod(KEM_ZETA, 2 * bit_rev_k(i, 7) + 1, KEM_Q)
+        let gam = KEM_GAMMAS[i]
         out[2 * i] = (a0 * b0 + ((a1 * b1) % KEM_Q) * gam) % KEM_Q
         out[2 * i + 1] = (a0 * b1 + a1 * b0) % KEM_Q
     }
@@ -187,30 +193,43 @@ fn kem_cbd2(prf: [u8; 128]) -> [u64; 256] {
 
 // ---------- FIPS 204 ML-DSA-65 (Z_8380417[X]/(X^256+1)) ----------
 
+fn dsa_inv_zetas(zetas: [u64; 256]) -> [u64; 256] {
+    let inv: [u64; 256] = [0u64; 256]
+    for i: u64 in 0..256 { inv[i] = pow_mod(zetas[i], DSA_Q - 2, DSA_Q) }
+    inv
+}
+const DSA_TWIDDLES: [u64; 256] = dsa_zetas()
+const DSA_INVERSE: [u64; 256] = dsa_inv_zetas(DSA_TWIDDLES)
 fn dsa_zetas() -> [u64; 256] {
     let z: [u64; 256] = [0u64; 256]
     for i: u64 in 0..256 { z[i] = pow_mod(DSA_ZETA, bit_rev_k(i, 8), DSA_Q) }
     z
 }
 
+fn dsa_butterflies(mut a:[u64;256],start:u64,len:u64,zeta:u64) {
+    for j:u64 in start..start+len {
+        let t=(zeta*a[j+len])%DSA_Q
+        let v=a[j]
+        a[j+len]=(v+DSA_Q-t)%DSA_Q
+        a[j]=(v+t)%DSA_Q
+    }
+}
+// The two child blocks are independent of all other parents in this
+// layer. Finish both while the parent is hot, using the original twiddle order.
 fn dsa_ntt(mut a: [u64; 256], zetas: [u64; 256]) {
-    let k = 1u64
-    let len = 128u64
-    while len >= 1 {
-        let start = 0u64
-        while start < 256 {
-            let zeta = zetas[k]
-            k += 1
-            for off: u64 in 0..len {
-                let j = start + off
-                let t = (zeta * a[j + len]) % DSA_Q
-                let aj = a[j]
-                a[j + len] = (aj + DSA_Q - t) % DSA_Q
-                a[j] = (aj + t) % DSA_Q
+    let len=128u64
+    while len>=1 {
+        let k=128/len
+        let start=0u64
+        while start<256 {
+            dsa_butterflies(mut a,start,len,zetas[k])
+            if len>1 {
+                dsa_butterflies(mut a,start,len/2,zetas[2*k])
+                dsa_butterflies(mut a,start+len,len/2,zetas[2*k+1])
             }
-            start += 2 * len
+            k+=1;start+=2*len
         }
-        len = len / 2
+        len=len/4
     }
 }
 
@@ -220,7 +239,7 @@ fn dsa_intt(mut a: [u64; 256], zetas: [u64; 256]) {
         let kk = 128 / len
         let start = 0u64
         while start < 256 {
-            let z_inv = pow_mod(zetas[kk], DSA_Q - 2, DSA_Q)
+            let z_inv = zetas[kk]
             kk += 1
             for off: u64 in 0..len {
                 let j = start + off
@@ -260,7 +279,7 @@ fn pqc_counterexample() -> u64 {
     if KEM_EK_BYTES != 1184 || KEM_DK_BYTES != 2400 || KEM_CT_BYTES != 1088 || KEM_SS_BYTES != 32 { return 1 }
     if DSA_PK_BYTES != 1952 || DSA_SK_BYTES != 4032 || DSA_SIG_BYTES != 3309 { return 2 }
     // 10..15: FIPS 203 ML-KEM-768 exact NTT -> INTT roundtrip + MultiplyNTTs commutativity.
-    let kz = kem_zetas()
+    let kz = KEM_TWIDDLES
     let kp: [u64; 256] = [0u64; 256]
     let kq: [u64; 256] = [0u64; 256]
     for i: u64 in 0..256 {
@@ -287,12 +306,12 @@ fn pqc_counterexample() -> u64 {
         if !ok || (i==255 && c!=1) { return 20 + i }
     }
     // 100..110: FIPS 204 ML-DSA-65 exact NTT -> INTT roundtrip over Z_8380417!
-    let dz = dsa_zetas()
+    let dz = DSA_TWIDDLES
     let dp: [u64; 256] = [0u64; 256]
     for i: u64 in 0..256 { dp[i] = (i * 12345 + 6789) % DSA_Q }
     let dp_rt = dp
     dsa_ntt(mut dp_rt, dz)
-    dsa_intt(mut dp_rt, dz)
+    dsa_intt(mut dp_rt, DSA_INVERSE)
     if !poly_eq256(dp, dp_rt) { return 100 }
     // 120..150: FIPS 204 Power2Round exact reconstruction across boundary values.
     let samples: [u64; 6] = [0, 1, 4096, 4097, 8192, DSA_Q - 1]

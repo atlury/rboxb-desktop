@@ -25,11 +25,7 @@ struct DsaKeyPair {
     sk: [u8; 4032] = [0u8; 4032],
 }
 
-fn dsa_inv_zetas(zetas: [u64; 256]) -> [u64; 256] {
-    let inv: [u64; 256] = [0u64; 256]
-    for i: u64 in 0..256 { inv[i] = pow_mod(zetas[i], DSA_Q - 2, DSA_Q) }
-    inv
-}
+
 
 // Division-free, branchless pseudo-Mersenne reduction mod DSA_Q = 2^23 - 2^13 + 1 (8380417).
 // Since 2^23 == 8191 (mod DSA_Q), 3 folds reduce ANY x < DSA_Q^2 < 2^46 to [0, 2*DSA_Q),
@@ -138,33 +134,27 @@ fn dsa_use_hint(h: u8, r: u64) -> u64 {
 
 // Exact bit-stream packer/unpacker for 256-coeff polynomials.
 fn dsa_pack_bits(vals: [u64; 256], width: u64, mut out: [u8], off: u64) {
-    let total_bytes = (256 * width) / 8
-    for b: u64 in 0..total_bytes { out[off + b] = 0 }
-    let bit_pos = 0u64
-    for i: u64 in 0..256 {
-        let v = vals[i]
-        for k: u64 in 0..width {
-            if ((v >> k.to_u32()) & 1) != 0 {
-                let bi = off + bit_pos / 8
-                out[bi] = out[bi] | (1u8 << (bit_pos & 7).to_u8())
-            }
-            bit_pos += 1
+    // Fixed coefficient widths (4 through 20). Emit complete bytes in
+    // little-endian order. The 256-coefficient input is byte aligned.
+    let bits=0u64;let used=0u64;let pos=off
+    let mask=(1u64<<width)-1
+    for v in vals {
+        bits|=(v&mask)<<used;used+=width
+        while used>=8 {
+            out[pos]=(bits&255).to_u8();pos+=1
+            bits=bits>>8;used-=8
         }
     }
 }
 
 fn dsa_unpack_bits(bs: [u8], off: u64, width: u64, mut vals: [u64; 256]) {
-    let bit_pos = 0u64
-    for i: u64 in 0..256 {
-        let v = 0u64
-        for k: u64 in 0..width {
-            let bi = off + bit_pos / 8
-            if ((bs[bi] >> (bit_pos & 7).to_u8()) & 1) != 0 {
-                v = v | (1u64 << k.to_u32())
-            }
-            bit_pos += 1
+    let bits=0u64;let used=0u64;let pos=off
+    let mask=(1u64<<width)-1
+    for i:u64 in 0..256 {
+        while used<width {
+            bits|=bs[pos].to_u64()<<used;pos+=1;used+=8
         }
-        vals[i] = v
+        vals[i]=bits&mask;bits=bits>>width;used-=width
     }
 }
 
@@ -255,15 +245,16 @@ fn dsa_hint_unpack(bs: [u8], off: u64, mut h_vec: [[u8; 256]; 6]) -> bool {
 
 // FIPS 204 Algorithm 29 SampleInBall (tau = 49 nonzero +/-1 entries via SHAKE-256).
 fn dsa_sample_in_ball(c_tilde: [u8; 48]) -> [u64; 256] {
-    let buf: [u8; 512] = [0u8; 512]
-    shake256_into(c_tilde, mut buf)
-    let sign_bits = 0u64
-    for i: u64 in 0..8 { sign_bits = sign_bits | (buf[i].to_u64() << (i * 8).to_u32()) }
+    let st=[0u64;25];let buf=[0u8;136]
+    xof_absorb(mut st,136,0x1f,c_tilde)
+    xof_block(mut st,mut buf)
+    let sign_bits=std.bytes.load_u64_le(buf,0)
     let c: [u64; 256] = [0u64; 256]
     let pos = 8u64
     let s_idx = 0u64
     let i = 256u64 - DSA_TAU
-    while i < 256 && pos < 512 {
+    while i<256 {
+        if pos==buf.len { xof_block(mut st,mut buf);pos=0 }
         let j = buf[pos].to_u64()
         pos += 1
         if j <= i {
@@ -283,17 +274,15 @@ fn dsa_sample_a(rho: [u8; 32], i: u64, j: u64) -> [u64; 256] {
     for b: u64 in 0..32 { seed[b] = rho[b] }
     seed[32] = j.to_u8()
     seed[33] = i.to_u8()
-    let raw: [u8; 1008] = [0u8; 1008]
-    shake128_into(seed, mut raw)
-    let out: [u64; 256] = [0u64; 256]
-    let cnt = 0u64
-    let pos = 0u64
-    while cnt < 256 && pos + 2 < 1008 {
-        let v = raw[pos].to_u64() | (raw[pos + 1].to_u64() << 8) | ((raw[pos + 2].to_u64() & 0x7f) << 16)
-        pos += 3
-        if v < DSA_Q {
-            out[cnt] = v
-            cnt += 1
+    let st=[0u64;25];let raw=[0u8;168]
+    xof_absorb(mut st,168,0x1f,seed)
+    let out=[0u64;256];let cnt=0u64
+    while cnt<256 {
+        xof_block(mut st,mut raw)
+        for j:u64 in 0..56 {
+            let pos=3*j
+            let v=raw[pos].to_u64()|(raw[pos+1].to_u64()<<8)|((raw[pos+2].to_u64()&127)<<16)
+            if v<DSA_Q { out[cnt]=v;cnt+=1;if cnt==256 { break } }
         }
     }
     out
@@ -305,17 +294,17 @@ fn dsa_sample_eta4(rho_prime: [u8; 64], nonce: u64) -> [u64; 256] {
     for b: u64 in 0..64 { seed[b] = rho_prime[b] }
     seed[64] = (nonce & 255).to_u8()
     seed[65] = ((nonce >> 8) & 255).to_u8()
-    let raw: [u8; 512] = [0u8; 512]
-    shake256_into(seed, mut raw)
-    let out: [u64; 256] = [0u64; 256]
-    let cnt = 0u64
-    for pos: u64 in 0..512 {
-        if cnt >= 256 { break }
-        let lo = raw[pos].to_u64() & 15
-        if lo < 9 { out[cnt] = (DSA_Q + DSA_ETA - lo) % DSA_Q; cnt += 1 }
-        if cnt >= 256 { break }
-        let hi = raw[pos].to_u64() >> 4
-        if hi < 9 { out[cnt] = (DSA_Q + DSA_ETA - hi) % DSA_Q; cnt += 1 }
+    let st=[0u64;25];let raw=[0u8;136]
+    xof_absorb(mut st,136,0x1f,seed)
+    let out=[0u64;256];let cnt=0u64
+    while cnt<256 {
+        xof_block(mut st,mut raw)
+        for pos:u64 in 0..136 {
+            let lo=raw[pos].to_u64()&15
+            if lo<9 { out[cnt]=(DSA_Q+DSA_ETA-lo)%DSA_Q;cnt+=1;if cnt==256 { break } }
+            let hi=raw[pos].to_u64()>>4
+            if hi<9 { out[cnt]=(DSA_Q+DSA_ETA-hi)%DSA_Q;cnt+=1;if cnt==256 { break } }
+        }
     }
     out
 }
@@ -336,8 +325,8 @@ fn dsa_expand_mask_poly(rho_prime: [u8; 64], nonce: u64) -> [u64; 256] {
 
 // Exact FIPS 204 Algorithm 1 ML-DSA-65.KeyGen -> (pk=1952B, sk=4032B).
 fn mldsa65_keygen(xi32: [u8; 32], mut kp: DsaKeyPair) {
-    let zetas = dsa_zetas()
-    let inv_z = dsa_inv_zetas(zetas)
+    let zetas = DSA_TWIDDLES
+    let inv_z = DSA_INVERSE
     let seed: [u8; 34] = [0u8; 34]
     for i: u64 in 0..32 { seed[i] = xi32[i] }
     seed[32] = DSA_K.to_u8()
@@ -388,8 +377,8 @@ fn mldsa65_keygen(xi32: [u8; 32], mut kp: DsaKeyPair) {
 
 // Exact FIPS 204 Algorithm 2 ML-DSA-65.Sign -> sig=3309B (returns true on success).
 fn mldsa65_sign(sk: [u8; 4032], msg: [u8], rnd32: [u8; 32], mut sig: [u8; 3309]) -> bool {
-    let zetas = dsa_zetas()
-    let inv_z = dsa_inv_zetas(zetas)
+    let zetas = DSA_TWIDDLES
+    let inv_z = DSA_INVERSE
     let rho: [u8; 32] = [0u8; 32]
     let key_k: [u8; 32] = [0u8; 32]
     let tr: [u8; 64] = [0u8; 64]
@@ -430,6 +419,11 @@ fn mldsa65_sign(sk: [u8; 4032], msg: [u8], rnd32: [u8; 32], mut sig: [u8; 3309])
     let z_lim = DSA_GAMMA1 - DSA_BETA
     let r0_lim = DSA_GAMMA2 - DSA_BETA
 
+    // A depends only on the public rho. All rejection attempts share it.
+    let matrix = [[0u64;256];30]
+    for row:u64 in 0..DSA_K {
+        for col:u64 in 0..DSA_L { matrix[row*DSA_L+col]=dsa_sample_a(rho,row,col) }
+    }
     for _try: u64 in 0..128 {
         let y: [[u64; 256]; 5] = [[0u64; 256]; 5]
         let y_hat: [[u64; 256]; 5] = [[0u64; 256]; 5]
@@ -446,7 +440,7 @@ fn mldsa65_sign(sk: [u8; 4032], msg: [u8], rnd32: [u8; 32], mut sig: [u8; 3309])
         for i: u64 in 0..DSA_K {
             let acc: [u64; 256] = [0u64; 256]
             for j: u64 in 0..DSA_L {
-                let aij = dsa_sample_a(rho, i, j)
+                let aij = matrix[i*DSA_L+j]
                 acc = dsa_poly_add(acc, dsa_poly_mul_pt(aij, y_hat[j]))
             }
             dsa_intt_fast(mut acc, inv_z)
@@ -506,8 +500,8 @@ fn mldsa65_sign(sk: [u8; 4032], msg: [u8], rnd32: [u8; 32], mut sig: [u8; 3309])
 
 // Exact FIPS 204 Algorithm 3 ML-DSA-65.Verify: checks w' = A*z - c*t1*2^d & UseHint(h, w').
 fn mldsa65_verify(pk: [u8; 1952], msg: [u8], sig: [u8; 3309]) -> bool {
-    let zetas = dsa_zetas()
-    let inv_z = dsa_inv_zetas(zetas)
+    let zetas = DSA_TWIDDLES
+    let inv_z = DSA_INVERSE
     let rho: [u8; 32] = [0u8; 32]
     for i: u64 in 0..32 { rho[i] = pk[i] }
     let c_tilde: [u8; 48] = [0u8; 48]

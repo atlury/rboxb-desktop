@@ -123,29 +123,14 @@ struct KemEncap {
 // Unbounded XOF squeeze guarantees 256 canonical coefficients < 3329 with zero fixed-buffer truncation risk!
 fn kem_a_hat(rho: [u8; 32], i: u64, j: u64) -> [u64; 256] {
     let st: [u64; 25] = [0u64; 25]
-    let block: [u8; 168] = [0u8; 168]
-    for b: u64 in 0..32 { block[b] = rho[b] }
-    block[32] = j.to_u8()
-    block[33] = i.to_u8()
-    block[34] = 0x1f // SHAKE-128 domain separation
-    block[167] = 0x80
-    for w: u64 in 0..21 {
-        let lane = 0u64
-        for b: u64 in 0..8 {
-            lane = lane | (block[w * 8 + b].to_u64() << (b * 8).to_u32())
-        }
-        st[w] = st[w] ^ lane
-    }
-    let out: [u64; 256] = [0u64; 256]
-    let cnt = 0u64
-    let raw: [u8; 168] = [0u8; 168]
-    while cnt < 256 {
-        keccak_f1600(mut st)
-        for w: u64 in 0..21 {
-            for b: u64 in 0..8 {
-                raw[w * 8 + b] = ((st[w] >> (b * 8).to_u32()) & 255).to_u8()
-            }
-        }
+    let seed=[0u8;34]
+    for b:u64 in 0..32 { seed[b]=rho[b] }
+    seed[32]=j.to_u8();seed[33]=i.to_u8()
+    xof_absorb(mut st,168,0x1f,seed)
+    let out=[0u64;256];let cnt=0u64
+    let raw=[0u8;168]
+    while cnt<256 {
+        xof_block(mut st,mut raw)
         let pos = 0u64
         while cnt < 256 && pos < 168 {
             let b0 = raw[pos].to_u64()
@@ -184,7 +169,7 @@ fn kem_g_mh(m32: [u8; 32], hek: [u8; 32]) -> [u8; 64] {
 
 // Exact FIPS 203 Algorithm 16 ML-KEM-768.KeyGen (ek=1184B, dk=2400B, k=3).
 fn kem_keygen(d32: [u8; 32], z32: [u8; 32]) -> KemKeyPair {
-    let zetas = kem_zetas()
+    let zetas = KEM_TWIDDLES
     let d_in: [u8; 33] = [0u8; 33]
     for b: u64 in 0..32 { d_in[b] = d32[b] }
     d_in[32] = 3
@@ -227,7 +212,7 @@ fn kem_keygen(d32: [u8; 32], z32: [u8; 32]) -> KemKeyPair {
 
 // Compute inner K-PKE.Encrypt of m32 using ek and coins r32 (u0,u1,u2,v).
 fn kem_encrypt_pke(ek: [u8; 1184], m32: [u8; 32], r32: [u8; 32]) -> [u8; 1088] {
-    let zetas = kem_zetas()
+    let zetas = KEM_TWIDDLES
     let rho: [u8; 32] = [0u8; 32]
     for b: u64 in 0..32 { rho[b] = ek[1152 + b] }
     let r_hat: [[u64; 256]; 3] = [[0u64; 256]; 3]
@@ -300,7 +285,7 @@ fn kem_encaps(ek: [u8; 1184], m32: [u8; 32]) -> KemEncap {
 
 // Exact FIPS 203 Algorithm 18 ML-KEM-768.Decaps (constant-time FO implicit rejection).
 fn kem_decaps(dk: [u8; 2400], ct: [u8; 1088]) -> [u8; 32] {
-    let zetas = kem_zetas()
+    let zetas = KEM_TWIDDLES
     // FIPS 203 §7.3: verify H(ek) == dk[2336..2368].
     let ek_chk: [u8; 1184] = [0u8; 1184]
     for b: u64 in 0..1184 { ek_chk[b] = dk[1152 + b] }
