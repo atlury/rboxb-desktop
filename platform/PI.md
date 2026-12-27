@@ -57,7 +57,7 @@ bash platform/host.sh bin/arm64/rbd-host --pi
 bash platform/diagnostics.sh bin/arm64/rboxb
 ```
 
-The session, Terminal and remote builds read [the pinned rboxb tree](https://github.com/atlury/rboxb/tree/9cc17558fa7f5756c7672b1a4c805dbb0737fc5c) from the adjacent Git repository. Local edits and the currently checked out branch do not affect source selection. The compiler and host tools stay on the build machine. The five Terminal programs are installed separately for the trial.
+The session, Terminal and remote builds read [the pinned rboxb tree](https://github.com/atlury/rboxb/tree/ea9084b27b77c5705118ac7fb309457034be50e9) from the adjacent Git repository. Local edits and the currently checked out branch do not affect source selection. The compiler and host tools stay on the build machine. The five Terminal programs are installed separately for the trial.
 
 [diagnostics.sh](diagnostics.sh) probes the target headers, checks the ARM64 utmp layout and uses CLOCK_BOOTTIME for uptime. The build links the pinned CLI Blood stdio callback before the Blood runtime and checks that each tool reports a write error with stdout closed. It requires qemu-aarch64 in the build container. To cross-build additional read-only tools for testing, specify their names and a separate output directory. For example, run `bash platform/diagnostics.sh bin/arm64/probes ps findmnt lsblk`. Test programs outside Terminal are never added to its allowlist.
 
