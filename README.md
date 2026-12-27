@@ -88,7 +88,7 @@ All builds require Blood dev [`11902ea0`](https://github.com/anomalyco/blood/com
 
 The verifier runs inside Ubuntu 24.04 Linux `6.8.0-117-generic x86_64` on the Colima `rboxv` profile. [verify-linux.sh](verify-linux.sh) selects the local Clang 18 image by SHA-256. [RESULTS-LINUX.txt](RESULTS-LINUX.txt) records the compiler and executable hashes.
 
-Both default verifiers test the direct and service-backed presenters. They also require the compiler to reject six stream, four session and four player mutations in both check and release builds. Each case must replay the expected failure number.
+Both default verifiers test the direct and service-backed presenters. They also require the compiler to reject the [stream, session and player mutations](tests/negative.py) in both check and release builds. Each case must replay the expected failure number.
 
 - **Real Linux header ABI check (`tests/linux_abi_check.py`):** `29` constants in `src/linux_abi.blood` verified via `_Static_assert` (caught & fixed swapped `EPOLL_CTL_DEL=2` / `EPOLL_CTL_MOD=3`!).
 - **Real Linux kernel `seccomp` BPF enforcement (`tests/linux_seccomp_live.py`):** allowed syscalls wrote `OK` (`exit 0`); forbidden `getpid` was killed by the kernel with `SIGSYS (31)`.
@@ -110,6 +110,8 @@ Both default verifiers test the direct and service-backed presenters. They also 
   - **Pillar 6 (`platform/perf_simd_bench.c`):** runtime SIMD dispatch benchmark on `x86_64` including non-temporal streaming stores (`_mm256_stream_si256` per Roofline model) → `PERF SIMD OK: scalar=428Mpx/s swar64=428Mpx/s(exact) avx2=536Mpx/s(exact) avx2_nt=542Mpx/s(exact)`.
 
 ## Component models and platform experiments
+
+The desk utility modes `--zlib-dyn` and `--gpos-stdin` accept up to 16 MiB of input, including the 16-byte pair header for GPOS. The share model keeps the last eight mutation IDs for each of eight subjects. A ninth subject requesting a tracked mutation receives a capacity error. Restarting the model clears its history.
 
 The showcase and application gallery use fixture data. The Blood policy models below are separate from OS enforcement. See [integration status](DESIGN.md#integration-status) for the live paths.
 
@@ -159,6 +161,8 @@ Measured peak RSS, clock-independent counters (`/usr/bin/time -l`), and REPL thr
 - `rbd-desk --live-repl`: cold `raw1 4.33 ms`, cached `raw2 0.32 ms` (`3,078 FPS`, vs `4.57 ms` / `219 FPS` baseline); cold `png1 4.36 ms` (`29,249B`), cached `png2 0.02 ms` (`49,332 FPS`).
 
 ## Verification
+
+The reports below describe the revisions and source hashes recorded in each run. Compare them with the current source and dependency pins before using a report as release evidence.
 
 Run `./verify.sh` for macOS and `./verify-linux.sh` with the local Linux image and compiler volume. The separate QEMU script uses the cached Alpine kernel and modules or provisions them with Docker.
 

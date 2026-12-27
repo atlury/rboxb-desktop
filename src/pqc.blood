@@ -278,6 +278,10 @@ fn pqc_counterexample() -> u64 {
     // 1..5: Exact FIPS 203 & FIPS 204 wire parameter invariants.
     if KEM_EK_BYTES != 1184 || KEM_DK_BYTES != 2400 || KEM_CT_BYTES != 1088 || KEM_SS_BYTES != 32 { return 1 }
     if DSA_PK_BYTES != 1952 || DSA_SK_BYTES != 4032 || DSA_SIG_BYTES != 3309 { return 2 }
+    // NIST SHAKE256_Msg0, first eight bytes after the 136-byte rate.
+    let stream=[0u8;144]
+    shake256_into(b"",mut stream)
+    if !std.bytes.eq(stream[136..],b"\x94\x3b\x6a\xec\x46\x8a\x2d\x62") { return 3 }
     // 10..15: FIPS 203 ML-KEM-768 exact NTT -> INTT roundtrip + MultiplyNTTs commutativity.
     let kz = KEM_TWIDDLES
     let kp: [u64; 256] = [0u64; 256]

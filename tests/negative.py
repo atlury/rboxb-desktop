@@ -11,6 +11,7 @@ import build
 # The default run includes the pinned stream and session packages.
 # --stream and --session isolate one group for local iteration.
 STREAM_MUTATIONS = [
+    ("MIX", "mixer.blood", "next<=4294967295-frames", "next<4294967295-frames", 5),
     ("MEDIA", "media.blood", "len==8+w*h*4", "len==7+w*h*4", 4),
     ("MEDIA", "media.blood", "next+n>4294967295", "next+n>4294967296", 5),
     ("MIX", "mixer.blood", "if v< -32768", "if v< -32768 && v> -65536", 3),
@@ -33,6 +34,27 @@ SESSION_MUTATIONS = [
     ("SESSION", "documents.blood", "if rows>35 { 35u64 }", "if rows>36 { 36u64 }", 1428),
 ]
 MODEL_MUTATIONS = [
+    ("VIEW", "view_main.blood", "n<=1048576", "n<1048576", 1),
+    ("VIEW", "view_main.blood", "wav_rd_u16_le(data,12)==1280", "wav_rd_u16_le(data,12)>=1280", 3),
+    ("OLOCMD", "olo_main.blood", "parse_screen(split_tok(line,1))==1", "parse_screen(split_tok(line,1))<=1", 1),
+    ("OLOCMD", "olo_main.blood", "srv.screens[s] = saved; break", "break", 3),
+    ("DRAWING", "drawing.blood", "used<=VIEW_LIMIT-36-n", "used<VIEW_LIMIT-36-n", 1),
+    ("REPLAY", "replay.blood", "std.i64.MAX/span", "std.i64.MAX", 19),
+    ("REPLAY", "replay.blood", "budget-=cost", "budget+=cost", 20),
+    ("REPLAY", "replay.blood", "desktop && count<27", "desktop && count<=27", 21),
+    ("FONT", "font.blood", "rows<=len/stride", "rows<len/stride", 502),
+    ("PERF", "perf_rt.blood", "if left==right { 0 }", "if left==right { 1 }", 901),
+    ("PERF", "perf_rt.blood", "if x< -1073741823", "if x<= -1073741823", 20),
+    ("PERF", "perf_rt.blood", "if inside { hits+=1 }", "if inside { hits+=2 }", 22),
+    ("SHARE", "share.blood", "bank=vacant", "bank=7", 10),
+    ("DDYN", "deflate_dyn.blood", "take = (lim - oc) * 2", "take = lim - oc", None),
+    ("HINTS", "mldsa.blood", "if bs[off + p] != 0", "if bs[off + p] > 1", 3),
+    ("KEMENC", "pqc_wire.blood", "if a >= KEM_Q || b >= KEM_Q", "if a > KEM_Q || b >= KEM_Q", 2),
+    ("PQC", "pqc.blood", "block[rem]=ds", "block[rem]=ds^1", 3),
+    ("PQC", "pqc.blood", "kem_butterflies(mut a,start+len,len/2,zetas[2*k+1])",
+     "kem_butterflies(mut a,start+len,len/2,zetas[2*k])", 10),
+    ("PQC", "pqc.blood", "dsa_butterflies(mut a,start+len,len/2,zetas[2*k+1])",
+     "dsa_butterflies(mut a,start+len,len/2,zetas[2*k])", 100),
     ("WIRE", "wire.blood", "r.head = RING_MASK",
      "r.head = RING_MASK-1", 212),
     ("DMN", "daemon_core.blood", "b.children[i].tripped_at_ms = newest",
@@ -330,7 +352,9 @@ def check_mutation(scope: str, fname: str, old: str, new: str, expected_id, prep
             import session
             session.package(pkg)
         else:
-            build.package(pkg, "rbd-view" if scope=="REPLAY" else "rbd-core")
+            target={"REPLAY":"rbd-view", "VIEW":"rbd-view", "OLOCMD":"olo-screen",
+                    "HINTS":"rbd-mldsa", "KEMENC":"rbd-pqc-wire"}.get(scope,"rbd-core")
+            build.package(pkg,target)
         target = pkg / fname
         text = target.read_text()
         assert text.count(old) == 1, f"mutation anchor not unique in {fname}: {old!r}"

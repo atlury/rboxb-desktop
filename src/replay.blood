@@ -13,6 +13,14 @@ fn projection_fits(dx:i64,dy:i64) -> bool {
 fn slot_clip(r:Rect,c:Rect) -> bool {
     r.x1==c.x1 && r.y1==c.y1 && r.x2==c.x2 && r.y2==c.y2
 }
+fn charge_view(mut budget:i64,cost:i64)->bool {
+    if cost>budget { return false }
+    budget-=cost
+    true
+}
+fn valid_slot(desktop:bool,count:u32,arg:u32,remaining:u64)->bool {
+    desktop && count<27 && arg==0 && remaining>=4
+}
 fn replay_counterexample()->u64 {
     let r=rect_new(0,0,3840,2160)
     for i:i32 in 0..16 {
@@ -27,6 +35,10 @@ fn replay_counterexample()->u64 {
     }
     if view_coord(V_FILL,1048576+8193) || !projection_fits(3840*256,2160*256) ||
         projection_fits(2097152,2097152) || !projection_fits(0,0) { return 19 }
+    let budget=7i64
+    if !charge_view(mut budget,7) || budget!=0 || charge_view(mut budget,1) { return 20 }
+    if !valid_slot(true,26,0,4) || valid_slot(true,27,0,4) || valid_slot(false,0,0,4) ||
+       valid_slot(true,0,1,4) || valid_slot(true,0,0,3) { return 21 }
     0
 }
 const REPLAY_OK:Verified=Verified(replay_counterexample())
@@ -38,7 +50,12 @@ fn view_read(data:[u8],mut pixels:std.bytes.Bytes,desktop:bool,slots:[u8],mut bu
     let w=wav_rd_u16_le(data,4).to_i32()
     let h=wav_rd_u16_le(data,6).to_i32()
     if w<1 || h<1 || w>3840 || h>2160 { return false }
-    let fb=fb_new(w.to_u32(),h.to_u32(),rgba_black())
+    // The mandatory first operation covers the entire surface. Reuse the
+    // prior slot's storage without exposing unfinished pixels to a caller.
+    let fb=Framebuffer {width:w.to_u32(),height:h.to_u32(),pixels:std.bytes.Bytes.new(),surface:std.SharedRwHandle.empty()}
+    std.mem.swap(mut fb.pixels,mut pixels)
+    fb.pixels.resize(w.to_u64()*h.to_u64()*4,0)
+    let child=std.bytes.Bytes.new()
     let next=0u64
     let count=0u32
     let i=8u64
@@ -93,11 +110,10 @@ fn view_read(data:[u8],mut pixels:std.bytes.Bytes,desktop:bool,slots:[u8],mut bu
             if op!=V_SHADOW && (!slot_clip(r,c) || x<0 || y<0 || r.x2>w || r.y2>h) { return false }
             if op==V_SKY && arg>1 { return false }
             if op==V_SHADOW && (arg!=0 || color.r>16 || color.g<1 || color.g>16 || color.b>16) { return false }
-            if op==V_SLOT && (!desktop || count>=27 || arg!=0 || next+4>slots.len) { return false }
+            if op==V_SLOT && !valid_slot(desktop,count,arg,slots.len-next) { return false }
             cost=(r.x2-x+32).to_i64()*(r.y2-y+32).to_i64()
         } else { return false }
-        budget-=cost
-        if budget<0 { return false }
+        if !charge_view(mut budget,cost) { return false }
         if op==V_FILL { fb_fill_rect(mut fb,r,c,color) }
         else if op==V_ROUND { aa_fill_rrect(mut fb,r,arg.to_i32(),color,c) }
         else if op==V_EDGE { aa_stroke_rrect(mut fb,r,arg.to_i32(),color,c) }
@@ -117,7 +133,6 @@ fn view_read(data:[u8],mut pixels:std.bytes.Bytes,desktop:bool,slots:[u8],mut bu
             let width=r.x2-x
             let height=r.y2-y
             if wav_rd_u16_le(part,4).to_i32()!=width || wav_rd_u16_le(part,6).to_i32()!=height { return false }
-            let child=std.bytes.Bytes.new()
             if !view_read(part,mut child,false,b"",mut budget) { return false }
             let stride=width.to_u64()*4
             for row:i32 in 0..height {
@@ -134,7 +149,7 @@ fn view_read(data:[u8],mut pixels:std.bytes.Bytes,desktop:bool,slots:[u8],mut bu
         }
     }
     if next!=slots.len || i!=data.len-1 || data[i]!=0 || fb.failed { return false }
-    pixels=fb.pixels
+    std.mem.swap(mut pixels,mut fb.pixels)
     true
 }
 
@@ -149,5 +164,8 @@ pub fn replay(data:[u8],mut pixels:std.bytes.Bytes,hd:bool) -> bool {
     if start+8>end || end>data.len { return false }
     if !hd && (wav_rd_u16_le(data,start+4)>1280 || wav_rd_u16_le(data,start+6)>800) { return false }
     let budget=if screen { 64000000i64 } else { 32000000i64 }
-    view_read(data[start..end],mut pixels,screen,data[end..],mut budget)
+    let result=std.bytes.Bytes.new()
+    if !view_read(data[start..end],mut result,screen,data[end..],mut budget) { return false }
+    std.mem.swap(mut pixels,mut result)
+    true
 }

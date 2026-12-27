@@ -170,6 +170,10 @@ test "stereo saturation, all neutral samples, partial frames and clock continuit
         assert t.next==before+frames && m.b.used==0
         assert audio_size(t.audio.view_of(),before)==12+frames*4
     }
+    t.next=4294967055;m.a.used=960
+    assert mix(mut m,mut t)==5000000 && t.next==4294967295
+    m.a.used=960
+    assert mix(mut m,mut t)==0 && t.next==4294967295 && m.a.used==960
 }
 
 test "status coalescing preserves a fragmented line and bounds the residual" {

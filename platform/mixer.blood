@@ -41,7 +41,9 @@ fn mix16(a:u16,b:u16)->u16 {
     if v>32767 { return 32767 }
     if v<0 { (65536+v).to_u16() } else { v.to_u16() }
 }
+fn mix_fits(next:u64,frames:u64)->bool { frames<=QUANTUM && next<=4294967295-frames }
 fn mix_counterexample()->u64 {
+    if !mix_fits(4294967055,240) || mix_fits(4294967056,240) || mix_fits(std.u64.MAX,240) { return 5 }
     if QUANTUM<RATE/200 || QUANTUM>RATE/10 || QUANTUM*4!=BLOCK || PERIOD*RATE!=QUANTUM*1000000000 { return 1 }
     if BLOCK+AUDIO_HEADER>AUDIO_LIMIT || HEADER+BLOCK+AUDIO_HEADER>CHUNK.to_u64() { return 2 }
     if mix16(32767,1)!=32767 || mix16(32768,65535)!=32768 || mix16(32768,32768)!=32768 || mix16(65535,1)!=0 { return 3 }
@@ -59,6 +61,7 @@ fn finish_block(mut f:Feed) {
 }
 fn mix(mut m:Mixer,mut sound:Track)->u64 {
     let frames=std.num.max(RATE/200,std.num.max(m.a.used,m.b.used)/4)
+    if !mix_fits(sound.next,frames) { return 0 }
     sound.audio.clear()
     sound.audio.reserve(AUDIO_HEADER+BLOCK)
     sound.audio.push_bytes(b"RBM1")
@@ -108,6 +111,7 @@ fn live_event(net:i32,mut m:Mixer,mut sound:Track,snapshot:bool)->u8
         let event=live_action(p.items[0].revents!=0,p.items[1].revents!=0,buffered && now>=m.due)
         if event==AUDIO_EVENT {
             let period=mix(mut m,mut sound)
+            if period==0 { fail invalid() }
             m.due=if now>m.due+period { now+period } else { m.due+period }
         }
         if event!=WAIT_EVENT { return event }

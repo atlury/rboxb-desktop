@@ -13,7 +13,16 @@ const V_DISC:u8=7
 const V_LINE:u8=8
 const V_RING:u8=9
 
+fn view_room(used:u64,n:u64)->bool { n<=4096 && used<=VIEW_LIMIT-36-n }
+fn drawing_counterexample()->u64 {
+    if !view_room(VIEW_LIMIT-36,0) || view_room(VIEW_LIMIT-35,0) ||
+       !view_room(8,4096) || view_room(8,4097) { return 1 }
+    0
+}
+const DRAWING_OK:Verified=Verified(drawing_counterexample())
+
 fn view_start(mut fb:Framebuffer) {
+    let _=DRAWING_OK
     fb.pixels.clear()
     fb.failed=false
     fb.pixels.push_str("RBV1")
@@ -24,7 +33,7 @@ fn view_start(mut fb:Framebuffer) {
 fn view_op(mut fb:Framebuffer,op:u8,r:Rect,clip:Rect,col:Rgba,arg:u32,data:[u8]) {
     let c=rect_intersect(fb_bounds(fb),clip)
     if fb.failed || rect_empty(c) { return }
-    if data.len>4096 || fb.pixels.len()+36+data.len>VIEW_LIMIT { fb.failed=true; return }
+    if !view_room(fb.pixels.len(),data.len) { fb.failed=true; return }
     fb.pixels.push_byte(op)
     let q=[r.x1,r.y1,r.x2,r.y2]
     for i:u64 in 0..4 {

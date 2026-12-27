@@ -313,7 +313,7 @@ fn adler32_update(data: [u8], mut s1: u64, mut s2: u64) {
 fn encode_png_rgba(width: u32, height: u32, rgba: [u8]) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     let stride = width.to_u64() * 4
-    if width == 0 || height == 0 || height.to_u64() > rgba.len / stride { return out }
+    if !png_rows_fit(stride,height.to_u64(),rgba.len) { return out }
     let sig: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
     out.push_bytes(sig)
     let ihdr = std.bytes.Bytes.new()
@@ -450,7 +450,12 @@ fn glyph_row_5x7(ch: u8, row: u64) -> u8 {
     fallback[row]
 }
 
+fn png_rows_fit(stride:u64,rows:u64,len:u64)->bool {
+    stride>0 && rows>0 && rows<=len/stride
+}
 fn font_counterexample() -> u64 {
+    if !png_rows_fit(65536,2,131072) || png_rows_fit(65536,2,131071) ||
+        png_rows_fit(17179869180,4294967295,std.u64.MAX) { return 502 }
     // 1..130: exact integer square root.
     for k: u64 in 0..64 {
         let sq = k * k

@@ -240,6 +240,21 @@ def duplex():
         assert host.wait(5)==client.wait(5)==1
     print("Duplex command backpressure, delayed ACK, 128 KiB of damage and duplicate metadata OK")
 
+def variable_audio():
+    with workstation(True) as (host,client,commands,_,view,response,image,feeds):
+        host.stdin.write(response);host.stdin.flush()
+        assert exact(view,len(image))==image
+        at=0
+        for frames in (240,480,1920,240):
+            data=struct.pack('<hh',frames,-frames)*frames
+            assert os.write(feeds[0][1],data)==len(data)
+            expected=media(at,data,b'')
+            assert exact(view,len(expected))==expected
+            at+=frames
+        client.stdin.write(b'detach\n');client.stdin.flush()
+        assert exact(commands,7)==b'return\n'
+        assert client.wait(5)==host.wait(5)==0
+
 def paced_audio():
     with workstation(True) as (host,client,commands,_,view,response,image,feeds):
         host.stdin.write(response);host.stdin.flush()
@@ -325,6 +340,7 @@ if __name__=='__main__':
             assert connection(pair,server,not server,valid=False)[0]==b''
         print("media mux, exact, hold, edge, video-only, truncation, clock, idle disconnect and negotiation OK")
         duplex()
+        variable_audio()
         paced_audio()
         os.mkfifo('a');os.mkfifo('b')
         with open('a','r+b',buffering=0) as left,open('b','r+b',buffering=0) as right:

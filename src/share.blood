@@ -26,13 +26,20 @@ struct IdempSlot {
     res: ShareResult = ShareResult {},
 }
 
+// Eight recent writes per subject. At capacity, refuse a new subject
+// before executing its mutation. Only a subject can retire its own IDs.
+const SHARE_FULL:u8=10
+@derive(Copy)
+struct ShareHistory {
+    active:bool=false,subject:u64=0,next:u64=0,
+    slots:[IdempSlot;8]=[IdempSlot {};8]
+}
 @derive(Copy)
 struct ShareServer {
     root_key: [u8; 32] = [0x42u8; 32],
     audit: AuditLog = AuditLog {},
     inject_sync_fail: bool = false,
-    idemp: [IdempSlot; 8] = [IdempSlot {}; 8],
-    idemp_next: u64 = 0,
+    histories:[ShareHistory;8]=[ShareHistory {};8],
 }
 
 fn required_perm(op: u8) -> u32 {
@@ -62,23 +69,39 @@ fn share_exec_idempotent(mut srv: ShareServer, tok: SsoToken, now: u64, screen_i
         audit_append(mut srv.audit, auth, path)
         return ShareResult { status: auth, phase: PHASE_NONE, bytes: 0 }
     }
-    let remember = req_id != 0 && (op == OP_WRITE_STAGED || op == OP_RENAME || op == OP_REMOVE)
+    let mutation = op == OP_WRITE_STAGED || op == OP_RENAME || op == OP_REMOVE
+    let remember = req_id != 0 && mutation
+    let bank=8u64
     let digest = [0u8; 32]
     if req_id != 0 {
-        digest = sha3_256(path)
-        for i: u64 in 0..8 {
-            let sl = srv.idemp[i]
-            if sl.active && sl.subject_id == tok.subject_id && sl.req_id == req_id {
-                if sl.op == op && sl.screen == screen_id && sl.res.bytes == size && digest_eq(sl.path_hash, digest) {
-                    return sl.res
+        let vacant=8u64
+        for i:u64 in 0..8 {
+            if !srv.histories[i].active { vacant=i }
+            else if srv.histories[i].subject==tok.subject_id { bank=i;break }
+        }
+        if bank==8 && remember {
+            if vacant==8 {
+                audit_append(mut srv.audit,SHARE_FULL,path)
+                return ShareResult {status:SHARE_FULL}
+            }
+            bank=vacant
+        }
+        if bank<8 {
+            digest = sha3_256(path)
+            for i: u64 in 0..8 {
+                let sl = srv.histories[bank].slots[i]
+                if sl.active && sl.subject_id == tok.subject_id && sl.req_id == req_id {
+                    if sl.op == op && sl.screen == screen_id && sl.res.bytes == size && digest_eq(sl.path_hash, digest) {
+                        return sl.res
+                    }
+                    audit_append(mut srv.audit, AUTH_ERR_OP, path)
+                    return ShareResult { status: AUTH_ERR_OP }
                 }
-                audit_append(mut srv.audit, AUTH_ERR_OP, path)
-                return ShareResult { status: AUTH_ERR_OP }
             }
         }
     }
     let phase = PHASE_NONE
-    if op == OP_WRITE_STAGED || op == OP_RENAME {
+    if mutation {
         // Stage privately -> atomic commit -> separate sync phase reporting!
         phase = if srv.inject_sync_fail { PHASE_SYNC_FAILED } else { PHASE_COMMITTED }
     } else {
@@ -87,10 +110,12 @@ fn share_exec_idempotent(mut srv: ShareServer, tok: SsoToken, now: u64, screen_i
     audit_append(mut srv.audit, if phase == PHASE_SYNC_FAILED { 9 } else { AUTH_OK_CODE }, path)
     let res = ShareResult { status: if phase == PHASE_SYNC_FAILED { 9 } else { AUTH_OK_CODE }, phase, bytes: size }
     if remember {
-        let slot = srv.idemp_next & 7
-        srv.idemp[slot] = IdempSlot { active: true, subject_id: tok.subject_id, req_id,
+        let slot=srv.histories[bank].next
+        srv.histories[bank].active=true
+        srv.histories[bank].subject=tok.subject_id
+        srv.histories[bank].slots[slot] = IdempSlot { active: true, subject_id: tok.subject_id, req_id,
             screen: screen_id, op, path_hash: digest, res }
-        srv.idemp_next = (slot + 1) & 7
+        srv.histories[bank].next = (slot + 1) & 7
     }
     res
 }
@@ -122,6 +147,15 @@ fn share_counterexample() -> u64 {
     let w1 = share_exec_idempotent(mut srv, tok, 100, 1, OP_WRITE_STAGED, b"/proj/id.txt", 32, 777)
     let w2 = share_exec_idempotent(mut srv, tok, 100, 1, OP_WRITE_STAGED, b"/proj/id.txt", 32, 777)
     if w1.status != AUTH_OK_CODE || w2.status != AUTH_OK_CODE || srv.audit.count != ac_before + 1 { return 8 }
+    let second=token_issue(srv.root_key,2,PERM_ALL,0xffffffff,999999,b"/")
+    srv.inject_sync_fail=true
+    for id:u64 in 777..785 {
+        let r=share_exec_idempotent(mut srv,second,100,1,OP_REMOVE,b"/proj/id.txt",0,id)
+        if r.phase!=PHASE_SYNC_FAILED { return 9 }
+    }
+    let entries=srv.audit.count
+    let retry=share_exec_idempotent(mut srv,tok,100,1,OP_WRITE_STAGED,b"/proj/id.txt",32,777)
+    if retry.status!=AUTH_OK_CODE || srv.audit.count!=entries { return 10 }
     0
 }
 

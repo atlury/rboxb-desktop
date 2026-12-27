@@ -39,6 +39,9 @@ def fuzz_repl(desk_bin):
         return line.decode("latin1").strip()
 
     try:
+        before = send("wmstate")
+        for bad in ("drag 12x 3", "resize e - 0", "pointer a 2 3", "reclamp 2 3x"):
+            assert send(bad) == "err" and send("wmstate") == before
         # 1. Deterministic pointer button routing (close/reopen, zoom, min/restore, titlebar dblclick, alttab).
         assert send("pointer 20 10 100") == "zone=3 focus=2" # HIT_CLOSE on wm_edit (x=16,y=24 -> ty1=2)
         st, *_ = check_invariants(send, step="ptr-close")

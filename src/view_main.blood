@@ -1,5 +1,22 @@
 namespace rbd
 
+fn frame_size(n:u64)->bool { n>=52 && n<=1048576 }
+fn frame_header(data:[u8])->bool {
+    data.len>=16 && std.bytes.eq(data[..4],b"RBS1") &&
+        wav_rd_u16_le(data,12)==1280 && wav_rd_u16_le(data,14)==800
+}
+fn view_counterexample()->u64 {
+    if frame_size(51) || !frame_size(52) || !frame_size(1048576) || frame_size(1048577) { return 1 }
+    let header=[0u8;16]
+    header[0]=82;header[1]=66;header[2]=83;header[3]=49
+    header[13]=5;header[14]=32;header[15]=3
+    if !frame_header(header) || frame_header(header[..15]) { return 2 }
+    header[12]=1
+    if frame_header(header) { return 3 }
+    0
+}
+const VIEW_OK:Verified=Verified(view_counterexample())
+
 fn present(data:[u8]) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     let pixels=std.bytes.Bytes.new()
     if !replay(data,mut pixels,false) { return 1 }
@@ -32,11 +49,10 @@ fn view_run() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
                 stream=true
             } else if target==4 {
                 target=wal_rd_u32_le(buf.view_of(),0).to_u64()
-                if target<52 || target>1048576 { return 1 }
+                if !frame_size(target) { return 1 }
             } else {
                 let frame=buf.view_of()
-                if !std.bytes.eq(frame[..4],b"RBS1") || wav_rd_u16_le(frame,12)!=1280 ||
-                    wav_rd_u16_le(frame,14)!=800 || present(frame)?!=0 { return 1 }
+                if !frame_header(frame) || present(frame)?!=0 { return 1 }
                 complete=true
                 target=4
             }
@@ -48,5 +64,6 @@ fn view_run() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio } {
+    let _=VIEW_OK
     try { view_run()? } catch { std.sys.IoError { .. } => 1 }
 }

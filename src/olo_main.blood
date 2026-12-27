@@ -143,18 +143,40 @@ fn human_click_xy(mut srv: DisplayServer, x: i32, y: i32) -> u8 {
     OLO_OK
 }
 
+fn agent_command(line:[u8])->bool {
+    let cmd=split_tok(line,0)
+    let named = equal(cmd, b"tree") || equal(cmd, b"click") || equal(cmd, b"set")
+        || equal(cmd, b"invoke") || equal(cmd, b"review") || equal(cmd, b"look")
+    equal(cmd,b"windows") || (named && parse_screen(split_tok(line,1))==1)
+}
+fn set_expression(mut srv:DisplayServer,s:u64,expr:[u8])->u8 {
+    let st = if expr.len == 0 { OLO_ERR_NOT_FOUND } else { OLO_OK }
+    let saved = srv.screens[s]
+    for i: u64 in 0..expr.len {
+        let nid = btn_name_from_byte(expr[i])
+        st = if nid == 0 { OLO_ERR_NOT_FOUND } else { olo_click(mut srv, s, ROLE_BUTTON, nid, MAX_SCENE_NODES) }
+        if st != OLO_OK { srv.screens[s] = saved; break }
+    }
+    st
+}
+fn command_counterexample()->u64 {
+    if !agent_command(b"windows") || !agent_command(b"set 1 1") ||
+        agent_command(b"set 0 1") || agent_command(b"take 1") { return 1 }
+    let srv=server_new()
+    if screen_start(mut srv,1,0)!=OLO_OK || set_expression(mut srv,1,b"1")!=OLO_OK { return 2 }
+    let before=srv.screens[1].clicks
+    if set_expression(mut srv,1,b"2?")==OLO_OK || srv.screens[1].clicks!=before { return 3 }
+    0
+}
+const OLOCMD_OK:Verified=Verified(command_counterexample())
+
 fn handle_repl_cmd(mut srv: DisplayServer, line: [u8], agent: bool) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
     let cmd = split_tok(line, 0)
     if cmd.len == 0 { return true }
-    if agent {
-        // The socket adapter owns one private agent screen and no console commands.
-        let named = equal(cmd, b"tree") || equal(cmd, b"click") || equal(cmd, b"set")
-            || equal(cmd, b"invoke") || equal(cmd, b"review") || equal(cmd, b"look")
-        if !equal(cmd, b"windows") && (!named || parse_screen(split_tok(line, 1)) != 1) {
-            emit_line("err denied:agent-scope")?
-            emit_line("END")?
-            return true
-        }
+    if agent && !agent_command(line) {
+        emit_line("err denied:agent-scope")?
+        emit_line("END")?
+        return true
     }
     if equal(cmd, b"quit") { emit_line("bye")?; return false }
     if equal(cmd, b"start") {
@@ -220,13 +242,7 @@ fn handle_repl_cmd(mut srv: DisplayServer, line: [u8], agent: bool) -> bool need
             emit_line("END")?
             return true
         }
-        let st = if expr.len == 0 { OLO_ERR_NOT_FOUND } else { OLO_OK }
-        let saved = srv.screens[s]
-        for i: u64 in 0..expr.len {
-            let nid = btn_name_from_byte(expr[i])
-            st = if nid == 0 { OLO_ERR_NOT_FOUND } else { olo_click(mut srv, s, ROLE_BUTTON, nid, MAX_SCENE_NODES) }
-            if st != OLO_OK { srv.screens[s] = saved; break }
-        }
+        let st = set_expression(mut srv,s,expr)
         let b = std.bytes.Bytes.new()
         b.push_str("set screen="); b.push_u64(s)
         b.push_str(" status="); b.push_str(if st == OLO_OK { "ok" } else { "denied" })
@@ -263,6 +279,11 @@ fn handle_repl_cmd(mut srv: DisplayServer, line: [u8], agent: bool) -> bool need
         emit_line("END")?
     } else if equal(cmd, b"palette") {
         let q = split_tok(line, 1)
+        if q.len>32 {
+            emit_line("err query-too-long")?
+            emit_line("END")?
+            return true
+        }
         let idx = palette_top_app(q)
         let labels: [str; 8] = ["Tracker", "DeskCalc", "Terminal", "Preferences", "Activity", "AgentScreens", "StyledEdit", "Calendar"]
         let b = std.bytes.Bytes.new()
@@ -381,7 +402,7 @@ fn equal(a: [u8], b: [u8]) -> bool { std.bytes.eq(a, b) }
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
     let gate = THEME_OK.to_u8() + REGION_OK.to_u8() + LAYOUT_OK.to_u8()
         + SCENE_OK.to_u8() + FONT_OK.to_u8() + RASTER_OK.to_u8()
-        + WIRE_OK.to_u8() + DISPLAY_OK.to_u8()
+        + WIRE_OK.to_u8() + DISPLAY_OK.to_u8() + OLOCMD_OK.to_u8()
     let args = std.os.args_bytes()
     let look = args.len() >= 1 && equal(args[0].view_of(), b"--look")
     let agent = args.len() >= 1 && equal(args[0].view_of(), b"--agent-repl")

@@ -108,21 +108,20 @@ fn split_ws(line: [u8], idx: u64) -> [u8] {
 }
 
 // Overflow-free saturating i32 parser (never traps on 100-digit fuzz inputs!).
-fn parse_i32_arg(b: [u8]) -> i32 {
+fn parse_i32_arg(b: [u8]) -> Option<i32> {
     let neg = b.len > 0 && b[0] == 45
     let i = if neg { 1u64 } else { 0u64 }
+    if i==b.len { return .None }
     let v = 0i64
     let lim = if neg { 2147483648i64 } else { 2147483647i64 }
     while i < b.len {
         let c = b[i]
-        if c >= 48 && c <= 57 {
-            let d = (c - 48).to_i64()
-            if v > (lim - d) / 10 { return if neg { -2147483647 - 1 } else { 2147483647 } }
-            v = v * 10 + d
-        }
+        if c < 48 || c > 57 { return .None }
+        let d = (c - 48).to_i64()
+        v = if v > (lim-d)/10 { lim } else { v*10+d }
         i += 1
     }
-    if neg { (-v).to_i32() } else { v.to_i32() }
+    .Some(if neg { (-v).to_i32() } else { v.to_i32() })
 }
 
 fn push_i32_b(mut out: std.bytes.Bytes, v: i32) {
@@ -154,8 +153,10 @@ fn handle_live_repl_line(mut l: LiveDesktop, mut cache: Framebuffer, mut has_cac
         std.sys.Stdio.write_out("ok\n")?
     } else if equal(cmd, b"drag") {
         let a1 = split_ws(line, 1); let a2 = split_ws(line, 2)
-        let dx = if a1.len > 0 { parse_i32_arg(a1) } else { 28i32 }
-        let dy = if a2.len > 0 { parse_i32_arg(a2) } else { 12i32 }
+        let x = if a1.len>0 { a1 } else { b"28" }
+        let y = if a2.len>0 { a2 } else { b"12" }
+        let .Some(dx) = parse_i32_arg(x) else { std.sys.Stdio.write_out("err\n")?; return true }
+        let .Some(dy) = parse_i32_arg(y) else { std.sys.Stdio.write_out("err\n")?; return true }
         live_drag_edit(mut l, dx, dy)
         std.sys.Stdio.write_out("ok\n")?
     } else if equal(cmd, b"resize") {
@@ -164,8 +165,8 @@ fn handle_live_repl_line(mut l: LiveDesktop, mut cache: Framebuffer, mut has_cac
             else if equal(es, b"w") { EDGE_W } else if equal(es, b"e") { EDGE_E }
             else if equal(es, b"nw") { EDGE_N | EDGE_W } else if equal(es, b"ne") { EDGE_N | EDGE_E }
             else if equal(es, b"sw") { EDGE_S | EDGE_W } else { EDGE_S | EDGE_E }
-        let dx = parse_i32_arg(split_ws(line, 2))
-        let dy = parse_i32_arg(split_ws(line, 3))
+        let .Some(dx) = parse_i32_arg(split_ws(line, 2)) else { std.sys.Stdio.write_out("err\n")?; return true }
+        let .Some(dy) = parse_i32_arg(split_ws(line, 3)) else { std.sys.Stdio.write_out("err\n")?; return true }
         live_resize_edit(mut l, edge, dx, dy)
         std.sys.Stdio.write_out("ok\n")?
     } else if equal(cmd, b"max") {
@@ -189,7 +190,7 @@ fn handle_live_repl_line(mut l: LiveDesktop, mut cache: Framebuffer, mut has_cac
         live_snap_edit(mut l, side)
         std.sys.Stdio.write_out("ok\n")?
     } else if equal(cmd, b"dblclick") {
-        let t = parse_i32_arg(split_ws(line, 1))
+        let .Some(t) = parse_i32_arg(split_ws(line, 1)) else { std.sys.Stdio.write_out("err\n")?; return true }
         let hit = live_dblclick_titlebar(mut l, if t < 0 { 0u64 } else { t.to_u64() })
         std.sys.Stdio.write_out(if hit { "max_toggle\n" } else { "click\n" })?
     } else if equal(cmd, b"wmstate") {
@@ -204,9 +205,9 @@ fn handle_live_repl_line(mut l: LiveDesktop, mut cache: Framebuffer, mut has_cac
         o.push_byte(10)
         std.sys.Stdio.write_out(o.view_of())?
     } else if equal(cmd, b"pointer") {
-        let px = parse_i32_arg(split_ws(line, 1))
-        let py = parse_i32_arg(split_ws(line, 2))
-        let t = parse_i32_arg(split_ws(line, 3))
+        let .Some(px) = parse_i32_arg(split_ws(line, 1)) else { std.sys.Stdio.write_out("err\n")?; return true }
+        let .Some(py) = parse_i32_arg(split_ws(line, 2)) else { std.sys.Stdio.write_out("err\n")?; return true }
+        let .Some(t) = parse_i32_arg(split_ws(line, 3)) else { std.sys.Stdio.write_out("err\n")?; return true }
         let z = live_pointer_click(mut l, px, py, if t < 0 { 0u64 } else { t.to_u64() })
         let o = std.bytes.Bytes.new()
         o.push_str("zone="); o.push_u64(z.to_u64()); o.push_str(" focus="); o.push_u64(l.focused_win_id.to_u64()); o.push_byte(10)
@@ -217,8 +218,8 @@ fn handle_live_repl_line(mut l: LiveDesktop, mut cache: Framebuffer, mut has_cac
         o.push_str("focus="); o.push_u64(f.to_u64()); o.push_byte(10)
         std.sys.Stdio.write_out(o.view_of())?
     } else if equal(cmd, b"reclamp") {
-        let w = parse_i32_arg(split_ws(line, 1))
-        let h = parse_i32_arg(split_ws(line, 2))
+        let .Some(w) = parse_i32_arg(split_ws(line, 1)) else { std.sys.Stdio.write_out("err\n")?; return true }
+        let .Some(h) = parse_i32_arg(split_ws(line, 2)) else { std.sys.Stdio.write_out("err\n")?; return true }
         let cw = if w < 80 { 80 } else if w > 4096 { 4096 } else { w }
         let ch = if h < 70 { 70 } else if h > 4096 { 4096 } else { h }
         live_reclamp_edit(mut l, rect_new(0, 22, cw, ch))
@@ -303,6 +304,7 @@ fn run_live_repl() needs { std.sys.Stdio } fails { std.sys.IoError } {
     }
 }
 
+const UTILITY_LIMIT:u64=16777216
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
     let gate = THEME_OK.to_u8() + REGION_OK.to_u8() + LAYOUT_OK.to_u8()
         + SCENE_OK.to_u8() + FONT_OK.to_u8() + RASTER_OK.to_u8()
@@ -367,6 +369,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
                 chunk.clear()
                 let n = std.sys.Stdio.read_in(mut chunk)?
                 if n == 0 { break }
+                if n > UTILITY_LIMIT-inp.len() { return 1 }
                 inp.push_bytes(chunk.view_of())
             }
             let z = zlib_compress_btype10(inp.view_of())
@@ -383,22 +386,22 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
                 chunk.clear()
                 let n = std.sys.Stdio.read_in(mut chunk)?
                 if n == 0 { break }
+                if n > UTILITY_LIMIT-tbl.len() { return 1 }
                 tbl.push_bytes(chunk.view_of())
             }
             // Emit kerning adjustments for 4 pairs (A,V), (T,o), (W,a), (V,A) passed as 16B header!
             let tv = tbl.view_of()
-            if tv.len >= 16 {
-                let out = std.bytes.Bytes.new()
-                for pi: u64 in 0..4 {
-                    let lg = gpos_u16_be(tv, pi * 4)
-                    let rg = gpos_u16_be(tv, pi * 4 + 2)
-                    let adv = gpos_kern_x_adv(tv[16..], lg, rg)
-                    if adv < 0 { out.push_byte(45); out.push_u64((-adv.to_i32()).to_u64()) }
-                    else { out.push_u64(adv.to_u64()) }
-                    out.push_byte(10)
-                }
-                std.sys.Stdio.write_out(out.view_of())?
+            if tv.len < 16 { return 1 }
+            let out = std.bytes.Bytes.new()
+            for pi: u64 in 0..4 {
+                let lg = gpos_u16_be(tv, pi * 4)
+                let rg = gpos_u16_be(tv, pi * 4 + 2)
+                let adv = gpos_kern_x_adv(tv[16..], lg, rg)
+                if adv < 0 { out.push_byte(45); out.push_u64((-adv.to_i32()).to_u64()) }
+                else { out.push_u64(adv.to_u64()) }
+                out.push_byte(10)
             }
+            std.sys.Stdio.write_out(out.view_of())?
             true
         } catch { std.sys.IoError { .. } => false }
         return if ok { gate } else { 1 }

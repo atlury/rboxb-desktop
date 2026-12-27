@@ -107,7 +107,7 @@ fn decode_stored_png_check(png: [u8], mut out_rgba: std.bytes.Bytes) -> DecodedP
             saw_idat = true
             idat.push_bytes(body)
         } else if std.bytes.eq(tag, b"IEND") {
-            if len != 0 { return DecodedPngMeta {} }
+            if len != 0 || pos + 12 != png.len { return DecodedPngMeta {} }
             saw_iend = true
             break
         } else if saw_idat {

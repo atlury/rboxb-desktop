@@ -24,7 +24,7 @@ TARGETS = {
     "rbd-pqc-wire": (["check", "auth", "share", "pqc", "pqc_wire", "pqc_wire_main"], [".Stdio"]),
     "rbd-mldsa": (["check", "auth", "pqc", "mldsa", "mldsa_main"], [".Stdio"]),
 }
-SCOPES = ("THEME", "REGION", "LAYOUT", "SCENE", "FONT", "RASTER", "VECTOR", "WIRE", "DISPLAY", "DESKCALC", "VT500", "QUERY", "DESK", "AUTH", "SHARE", "PQC", "LINUX", "PMA", "KIT", "TILE", "ATLAS", "HVIF", "EXTRAS", "LIVE", "AUDIO", "COMP", "APPS2", "BFS", "CODEC", "LIVE24", "DEEP", "KITX", "QRYX", "GFXX", "GPOS", "DDYN", "DMN", "AAFN", "UIIC", "UIDS", "BRTK", "SBOX", "OLOL", "ENTP", "PERF", "SESSION", "TASKS", "REPLAY")
+SCOPES = ("THEME", "REGION", "LAYOUT", "SCENE", "FONT", "RASTER", "VECTOR", "WIRE", "DISPLAY", "DESKCALC", "VT500", "QUERY", "DESK", "AUTH", "SHARE", "PQC", "LINUX", "PMA", "KIT", "TILE", "ATLAS", "HVIF", "EXTRAS", "LIVE", "AUDIO", "COMP", "APPS2", "BFS", "CODEC", "LIVE24", "DEEP", "KITX", "QRYX", "GFXX", "GPOS", "DDYN", "DMN", "AAFN", "UIIC", "UIDS", "BRTK", "SBOX", "OLOL", "ENTP", "PERF", "SESSION", "TASKS", "REPLAY", "VIEW", "DRAWING", "OLOCMD", "HINTS", "KEMENC")
 FORBIDDEN_IMPORTS = {
     "_fork", "_execvp", "_execve", "_posix_spawn", "_posix_spawnp",
     "_pthread_create", "_socket", "_system", "_dlopen", "_unlinkat",

@@ -305,7 +305,7 @@ fn draw_app_doctor(mut fb: Framebuffer, r: Rect, t: UiTheme, clip: Rect) {
     let c = ui_content_rect(r, t)
     ui_menubar_items(mut fb, rect_new(c.x1, c.y1, c.x2, c.y1 + 26), b"Re-Audit", b"Restart Services", b"", b"", b"", t, clip)
     draw_icon16(mut fb, c.x1 + 14, c.y1 + 38, IC_DOCTOR, clip)
-    aa_draw_text(mut fb, c.x1 + 38, c.y1 + 40, b"0 critical, 0 problems \x80 40 gates healthy.", 13, true, t.ink, clip)
+    aa_draw_text(mut fb, c.x1 + 38, c.y1 + 40, b"Component verification overview", 13, true, t.ink, clip)
     let lst = rect_new(c.x1 + 12, c.y1 + 66, c.x2 - 12, c.y2 - 68)
     aa_fill_rrect(mut fb, lst, 3, t.surface, clip)
     aa_stroke_rrect(mut fb, lst, 3, t.border, clip)
@@ -330,7 +330,7 @@ fn draw_app_doctor(mut fb: Framebuffer, r: Rect, t: UiTheme, clip: Rect) {
     let mid = c.x1 + (c.x2 - c.x1) / 2
     ui_button(mut fb, rect_new(c.x1 + 12, by, mid - 6, by + 28), b"Check Again", false, t, clip)
     ui_button(mut fb, rect_new(mid + 6, by, c.x2 - 12, by + 28), b"One-Click Optimize", true, t, clip)
-    ui_statusbar(mut fb, rect_new(c.x1, c.y2 - 24, c.x2, c.y2), b"45 gates verified (114/114 negative)", b"0 optimizations", t, clip)
+    ui_statusbar(mut fb, rect_new(c.x1, c.y2 - 24, c.x2, c.y2), b"Component models", b"Review", t, clip)
 }
 
 fn draw_app_terminal(mut fb: Framebuffer, r: Rect, t: UiTheme, clip: Rect) {
@@ -353,7 +353,7 @@ fn draw_app_terminal(mut fb: Framebuffer, r: Rect, t: UiTheme, clip: Rect) {
     fb_fill_rect(mut fb, rect_new(c.x1 + 86, c.y1 + 57, c.x1 + 176, c.y1 + 61), clip, t.term_bg)
     aa_draw_text(mut fb, term.x1 + 10, term.y1 + 10, b"rboxb-desktop VT500 Terminal (WCAG 7:1)", 12, false, t.term_fg, clip)
     aa_draw_text(mut fb, term.x1 + 10, term.y1 + 28, b"$ rbd-core", 12, false, t.ok, clip)
-    aa_draw_text(mut fb, term.x1 + 10, term.y1 + 46, b"FULL verified (40 gates) - 0 floats - 0 .Fs", 12, false, t.term_fg, clip)
+    aa_draw_text(mut fb, term.x1 + 10, term.y1 + 46, b"See RESULTS.txt for verification logs", 12, false, t.term_fg, clip)
     aa_draw_text(mut fb, term.x1 + 10, term.y1 + 66, b"$ ", 12, true, t.accent, clip)
     fb_fill_rect(mut fb, rect_new(term.x1 + 24, term.y1 + 66, term.x1 + 31, term.y1 + 80), clip, t.accent)
     ui_scrollbar(mut fb, term.x2 - 15, term.y1 + 1, term.y2 - 1, 80, 20, t, clip)

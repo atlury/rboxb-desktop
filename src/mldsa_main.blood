@@ -2,7 +2,7 @@ namespace rbd
 
 // Standalone rbd-mldsa self-verification CLI (caps: [.Stdio], zero .Fs, zero classical crypto).
 pub fn main() -> u8 needs { std.sys.Stdio } {
-    let gate = AUTH_OK.to_u8() + PQC_OK.to_u8()
+    let gate = AUTH_OK.to_u8() + PQC_OK.to_u8() + HINTS_OK.to_u8()
     let code = mldsa_counterexample()
     if code != 0 {
         let eb = std.bytes.Bytes.new()

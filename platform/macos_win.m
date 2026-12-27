@@ -8,6 +8,8 @@
 // Run:   ./platform/rbd-macos-window [path/to/olo-screen] [--smoke]
 
 #import <AppKit/AppKit.h>
+#include <errno.h>
+#include <sys/wait.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,9 +28,17 @@
 @implementation RbdClient
 - (BOOL)startWithBinary:(NSString *)binPath {
     int inPipe[2], outPipe[2];
-    if (pipe(inPipe) != 0 || pipe(outPipe) != 0) return NO;
+    if (pipe(inPipe) != 0) return NO;
+    if (pipe(outPipe) != 0) {
+        close(inPipe[0]); close(inPipe[1]);
+        return NO;
+    }
     pid_t pid = fork();
-    if (pid < 0) return NO;
+    if (pid < 0) {
+        close(inPipe[0]); close(inPipe[1]);
+        close(outPipe[0]); close(outPipe[1]);
+        return NO;
+    }
     if (pid == 0) {
         dup2(inPipe[0], STDIN_FILENO);
         dup2(outPipe[1], STDOUT_FILENO);
@@ -42,7 +52,13 @@
     self.pid = pid;
     self.toChild = fdopen(inPipe[1], "w");
     self.fromChild = fdopen(outPipe[0], "r");
-    return self.toChild && self.fromChild;
+    if (self.toChild && self.fromChild) return YES;
+    if (self.toChild) fclose(self.toChild); else close(inPipe[1]);
+    if (self.fromChild) fclose(self.fromChild); else close(outPipe[0]);
+    self.toChild = NULL;
+    self.fromChild = NULL;
+    [self stop];
+    return NO;
 }
 
 - (NSString *)sendCmd:(NSString *)cmd {
@@ -87,7 +103,7 @@
     }
     if (self.pid > 0) {
         int st = 0;
-        waitpid(self.pid, &st, 0);
+        while (waitpid(self.pid, &st, 0) < 0 && errno == EINTR) {}
         self.pid = 0;
     }
 }

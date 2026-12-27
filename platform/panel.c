@@ -322,7 +322,12 @@ static int start_tools(void) {
     int pair[2];
     if (signal(SIGCHLD,SIG_IGN)==SIG_ERR || socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,pair)) return -1;
     pid_t owner=getpid(),pid=fork();
-    if (pid<0) return -1;
+    if (pid<0) {
+        int saved=errno;
+        close(pair[0]); close(pair[1]);
+        errno=saved;
+        return -1;
+    }
     if (pid) { close(pair[1]);tool_port=pair[0];return 0; }
     if (signal(SIGCHLD,SIG_DFL)==SIG_ERR || prctl(PR_SET_PDEATHSIG,SIGKILL) || getppid()!=owner ||
         prctl(PR_SET_NAME,"rbd-tools") || dup3(pair[1],3,O_CLOEXEC)!=3 ||

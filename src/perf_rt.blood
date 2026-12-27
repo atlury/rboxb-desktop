@@ -33,7 +33,7 @@ fn classify_scanout_path(c: ScanoutCandidate) -> u8 {
         return SCAN_DIRECT_SCANOUT
     }
     if c.has_overlay_plane && c.format == FMT_NV12 && !c.needs_rotation_or_blend
-        && c.format_modifier_ok && c.atomic_test_only_ok {
+        && c.format_modifier_ok && c.no_crtc_transform_or_gamma && c.atomic_test_only_ok {
         return SCAN_HW_OVERLAY
     }
     SCAN_COMPOSED_GPU
@@ -216,6 +216,8 @@ fn perf_counterexample() -> u64 {
     if classify_scanout_path(game) != SCAN_DIRECT_SCANOUT { return 1 }
     let vid = ScanoutCandidate { has_dmabuf: true, format: FMT_NV12, has_overlay_plane: true }
     if classify_scanout_path(vid) != SCAN_HW_OVERLAY { return 2 }
+    let transformed=vid;transformed.no_crtc_transform_or_gamma=false
+    if classify_scanout_path(transformed)!=SCAN_COMPOSED_GPU { return 23 }
     let cpu = ScanoutCandidate { fullscreen: true, opaque: true, has_dmabuf: false }
     if classify_scanout_path(cpu) != SCAN_SW_FALLBACK { return 3 }
 
@@ -225,11 +227,11 @@ fn perf_counterexample() -> u64 {
 
     // 3. Explicit timeline fence rejects future or regressed signal & gates buffer reuse!
     let f = TimelineFence {}
-    let .Some(t1) = fence_submit(mut f) else { return 19 }
-    let .Some(t2) = fence_submit(mut f) else { return 20 }
+    let .Some(t1) = fence_submit(mut f) else { return 902 }
+    let .Some(t2) = fence_submit(mut f) else { return 903 }
     let last = TimelineFence { submitted: std.u64.MAX-1 }
-    let .Some(end) = fence_submit(mut last) else { return 21 }
-    if end!=std.u64.MAX || fence_submit(mut last) is .Some(_) || !fence_signal(mut last,end) { return 22 }
+    let .Some(end) = fence_submit(mut last) else { return 904 }
+    if end!=std.u64.MAX || fence_submit(mut last) is .Some(_) || !fence_signal(mut last,end) { return 905 }
     if fence_signal(mut f, t2 + 1) { return 6 } // future signal rejected!
     if fence_is_safe_to_reuse(f, t1) { return 7 } // t1 still in flight!
     if !fence_signal(mut f, t1) || !fence_is_safe_to_reuse(f, t1) { return 8 }
@@ -258,6 +260,9 @@ fn perf_counterexample() -> u64 {
     let t_b = raster_tri_cov_tl_32(0, 0, 160, 160, 0, 160)
     if t_a + t_b != 100 || t_a == 0 || t_b == 0 { return 18 }
     if raster_tri_cov_tl_32(8,8,24,8,8,24)!=1 { return 19 }
+    if narrow_triangle([1073741824,0,0,0,0,0]) || !narrow_triangle([-1073741823,0,0,0,0,1073741823]) { return 20 }
+    if edge_sign(0,0,1,0,0,1)!= -1 || edge_sign(0,0,0,1,1,0)!=1 { return 21 }
+    if wide_triangle(8,8,24,8,8,24,true)!=1 { return 22 }
     0
 }
 
