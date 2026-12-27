@@ -1,3 +1,74 @@
+Desktop integration | 2026-12-27
+  Blood dev             11902ea066cac203fd4bf16db17514f1760ec324
+  Desktop source SHA-256 58f8ddeef7477f6a8e9cca8d59ef2d60ed9b8a0d279b138522fec2fc7d3e409e
+  Applet source         815f3f8e5f5d0c7398996a8b5704652729477817
+  Service source        5dbdfdd9460f0c7d1088f4a6e413be40591e688c
+  ARM64 cross builds      Bytes   SHA-256
+  olo-screen             210968   6d2012ac097ddca59f663de0634627f521074ed143af6ebeeb51dd3efa928405
+  rbd-audio              120856   72cfc0f954f0b57892c96cc6babf22d0cec127e05ee9a856f5832303d1efc18d
+  rbd-auth               124952   b53ea9e612133176797121abca901b67acd5895edc96a3632da92f7db0afe22b
+  rbd-core               104472   59b11b218ddd1ff8dda051bb0c0f9460cb0427366074125f27a51082656358fb
+  rbd-desk               354328   39123f63579128b01207195e318e7dd67e3a65b7329ec600f09dc38bf82f575d
+  rbd-homa               120856   4a77d5de1105e91a2910360401e10b7ce7c4d65acbb49cb71b5eb55b1ba4cf09
+  rbd-iwarp              120936   27ddefca094164b6fb98eb19111537375237e5c3845aaf8911859d245fc0f218
+  rbd-link               288792   2c791dbb8b4bb2d71d91f67a36074b620f93528654a7220c4ef91feb05098ae3
+  rbd-mldsa              170008   6290e81f48b141d545c0e866537274e7c42077f0daea0b4c0bd3f6bc5c40b352
+  rbd-pqc                104472   5f8096db2e378cb3d0e008a4b94f17fac91f27cf4e4ad2611f40ffd486f8767a
+  rbd-pqc-wire           165912   ee4c26e49d2ddfecbf7e0ffda21fda1aa78eb055290452d4ed0b1dab7ce33ca0
+  rbd-present            137240   5c3adce905021f84dce78cc5b827da4f37564acdaeb2a6ad6699d6a31fa6c6d3
+  rbd-present-ipc        137240   0fbea488fd7732a38fb3f89d3c0b33acbbead979e0f9683e8e1de5f866e6518a
+  rbd-quic               370712   f7ee134bbaa4d3f1ad76509a4b06ddd5ae9fc6a0c87147e7bbe2edd7259617f0
+  rbd-render             157720   5638cb585747359d291dca5a5dc66141df4bbca759ed09ca0c320f639f8ac1bd
+  rbd-rist               120856   e58e0713be99ef03503edc9746e61fb9860a174d6104f4ea4993a321f6a9b2bf
+  rbd-seat               157800   80873f7e551542e9ad21e4d539d462fe027c27dd6454b6e092db757d61d46555
+  rbd-services           444520   333141edb43acf9eb003bba922e2ab390a7ffbf1f6c627cc3b8c94ffffcfff0e
+  rbd-session            629200   7487869e2c8c651006017f3c60af8971a4bd5f973c62395f65339f8036706c15
+  rbd-share              133144   f2abfe708e376bc14f8b33d7dc1e050f90bac1b26f9ddd0b27a1a63a7378da96
+  rbd-stream             694376   8e99b53e217d1ad6fa65df6f6da9c0cbd2f3badc4a0a2bedd9036fe5bc4b6011
+  rbd-stream-fd          501864   bbe36b11117cc07f29aa00e87a9783c26ad65c1aeb070222ceecd6916b146200
+  rbd-time               178200   286dde7ee46a6d2111b2616690c511591487992ed0e852d5a5b8bf8923a8b173
+  rbd-view               247832   8af831e1e4e91a8bb010effffb69573dfdd61132724cf1bb5548dd56cf23b416
+  rboxb/date             186472   ae20413b83f2d8b8a2d5bb1a91b30fe23b24e8cb68a514828318c2b134a856d8
+  rboxb/id               165912   7ebbaafe52379555a5c8808f6cbc08893434eab43cb9159e80262bd70534563c
+  rboxb/ntpdig           153624   357a102c6a89043554914c6a565312b62338f063b3d1f0eb9ce74603e468e9d6
+  rboxb/rb-seal          329832   72eed77ac30bd4a9f3363dd4d00335fafad40fc3f08eb20e05b858a2b728bec9
+  rboxb/tar              563304   0eafccc0dc0ce32afe4313095a87f091032ee4afc75157d4b5108a02c2274e97
+  rboxb/uname            145512   bf2bbb20752c25995b6026d04419618e28aca1b1022e1986f223f472278f5588
+  rboxb/unzip            346216   8720f46a96e573c060454c8996363a9c9fc557f9a73e4471ca8c0a4000fe2fe0
+  rboxb/uptime           161896   451625165a5ace1d27a077219ffa8b7f335614c0b6a3dfa6b49717c47801a945
+  rboxb/whoami           141336   8fd2556206b513a87b1baca59d87d272d64c3018060cb946b1cbf0ceef97e5b7
+  rboxb/zip              440424   6f242ac3c57da68eca7ad4cc7d986c8d2ff2619e4824cd95d6fb70f850216503
+  rboxb/zpk             1742952   f58eb07be50146101a89d89160f4525928c43c94d1b904739ebbd2ae932851cc
+
+  Native session        Three independent boots ran tests/session_test.py as
+                        uid 65534 under the Pi kernel in QEMU. All 27 apps ran.
+                        19 brokers had extra kernel filters and exited with
+                        the session. The other eight apps had no broker.
+                        PTY tools, tray, pointer movement, human takeover,
+                        crash recovery, saving and external edits passed.
+                        Updates ran offline. The real HDMI test was omitted.
+  Layout                47,594,547 initial panel placements passed over all
+                        integer sizes from 800 x 600 to 2560 x 1600.
+                        With a test-only display size override, maximized
+                        Tracker kept both page controls at 800 x 600,
+                        1280 x 800, 1920 x 1080 and 2560 x 1600. At the two
+                        largest sizes all 48 nodes including the root fit.
+  Replay                Each of two 4096-byte documents matched all 4,096,000
+                        local frame bytes after replay of the 33,221 and
+                        29,822 byte snapshots with the release session.
+                        Two further boots matched the 27,603 byte workspace
+                        replay and exercised single-use tickets, resize,
+                        native IPC, simulated VC4 retirement and two live
+                        frames through the descriptor transport.
+  Sound                 Direct and separate-worker playback each presented
+                        six silent pictures, 28,800 frames of PCM, five
+                        restarts and zero skips on ALSA null.
+  Files                 Tar, ZIP and ZPK each restored the sample's exact data
+                        and 0640 mode in a disposable ARM64 guest.
+  Scope                 The table lists builds. Only the checks described
+                        above ran on ARM64. No physical display, GPU, audible
+                        sync, boot configuration or live board was used.
+
 Desktop integration | 2026-12-26
   Blood dev             11902ea066cac203fd4bf16db17514f1760ec324
   Applet source         93cb6aac28a11b6f84bed76c1a9628423f298ac3

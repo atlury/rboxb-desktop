@@ -98,6 +98,24 @@ for bad in ("(RPATH)","(RUNPATH)","(TEXTREL)","(NEEDED) [unlisted.so]"):
 launcher=Path(arm64.__file__).with_name("pi-trial.sh")
 subprocess.run(["sh","-n",launcher],check=True)
 trial=launcher.read_text()
+runner=trial[trial.index("        run() {"):trial.index("        run setpriv")]
+# Exercise the actual wait path. Only an alarm at the short deadline is success.
+for duration,elapsed,status,expected in ((18,18,142,0),(18,17,142,142),(0,20,142,142),(18,19,1,1),(0,0,0,0)):
+    result=subprocess.run(["sh","-eu","-c",runner+"""
+stopping=0 child= duration=$1
+uptime_seconds() { if test -n "$child"; then echo "$elapsed"; else echo 0; fi; }
+elapsed=$2
+run sh -c 'exit "$1"' sh "$3"
+""","trial",str(duration),str(elapsed),str(status)],stdin=subprocess.DEVNULL,timeout=5)
+    assert result.returncode==expected,(duration,elapsed,status,result)
+if sys.platform=="linux":
+    # Run the actual parent-death setup and let a real alarm expire. Skip
+    # the board setup, document volume and service manager completely.
+    timed=trial[trial.index("        uptime_seconds() {"):trial.index("        run setpriv")]
+    types=trial[trial.index("prctl=ctypes.CDLL"):trial.index("os.chdir(home)")]
+    child="import os, signal, ctypes, sys\n"+types+"signal.alarm(int(sys.argv[2]))\nsignal.pause()"
+    timed+='\nstopping=0 child= duration=1\nrun python3 -IS -c "$1" ignored "$duration" "$$"\n'
+    subprocess.run(["sh","-eu","-c",timed,"trial",child],stdin=subprocess.DEVNULL,check=True,timeout=6)
 restore=trial[trial.index("volume="):trial.index("trap restore EXIT")]
 subprocess.run(["sh","-eu","-c",restore+"""
 child=fixture
@@ -116,7 +134,7 @@ start_fixture() { starts=$((starts+1)); test "$starts" = 2; }
 restore
 test "$mounts" = 2 && test "$starts" = 2 && test -z "$volume"
 """],check=True,timeout=5)
-print("Agent framing, PTY cleanup, compiler declarations, A53 attributes and ELF gates OK")
+print("Agent framing, PTY cleanup, trial status, compiler declarations, A53 attributes and ELF gates OK")
 
 import vc4_cache
 with tempfile.TemporaryDirectory() as d:

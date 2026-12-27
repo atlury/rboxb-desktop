@@ -104,7 +104,12 @@ test "$stopping" = 0 || exit 1
 for i in $(seq 1 15); do
     test "$stopping" = 0 || exit 1
     if grep -q "^$old[[:space:]]*stopped[*][[:space:]]*-" /run/rust-init/status; then
+        uptime_seconds() {
+            read -r seconds rest </proc/uptime
+            echo "${seconds%%.*}"
+        }
         run() {
+            if test "$duration" -gt 0; then due=$(($(uptime_seconds)+duration)); fi
             # The desktop stays the direct child in both short and view modes.
             exec 8<&0
             "$@" <&8 8<&- &
@@ -116,6 +121,9 @@ for i in $(seq 1 15); do
             if test "$stopping" = 1; then
                 reap
                 rc=1
+            elif test "$duration" -gt 0 && test "$rc" = 142 && test "$(uptime_seconds)" -ge "$due"; then
+                # Linux SIGALRM is the requested completion of a timed trial.
+                rc=0
             fi
             child=
             return "$rc"
@@ -145,7 +153,10 @@ if not stat.S_ISDIR(s.st_mode) or s.st_uid!=uid or s.st_mode&0o077:
 os.setgroups(groups)
 os.setgid(groups[0])
 os.setuid(uid)
-if ctypes.CDLL(None).prctl(1,signal.SIGKILL,0,0,0) or os.getppid()!=int(sys.argv[3]):
+prctl=ctypes.CDLL(None).prctl
+prctl.argtypes=[ctypes.c_int]+[ctypes.c_ulong]*4
+prctl.restype=ctypes.c_int
+if prctl(1,signal.SIGKILL,0,0,0) or os.getppid()!=int(sys.argv[3]):
     raise SystemExit("trial parent unavailable")
 os.chdir(home)
 # Optional host UTC for display only on boards without a set clock.

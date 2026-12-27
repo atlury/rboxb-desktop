@@ -4,6 +4,8 @@ from tempfile import TemporaryDirectory
 import os, queue, select, signal, subprocess, sys, threading, time
 
 binary = Path(sys.argv[1]).resolve()
+if not __debug__:
+    raise SystemExit("Session tests require Python assertions")
 if os.getuid() == 0:
     raise SystemExit("Run as the desktop user")
 
@@ -71,6 +73,7 @@ def tree(app, version):
     while True:
         line = read()
         if line == "end":
+            assert 1 <= len(nodes) <= 48,(app,version,len(nodes))
             return nodes
         kind, x, y, w, h, name = line.split(" ", 5)
         assert kind in ("button","label") and name not in nodes
@@ -95,15 +98,12 @@ with TemporaryDirectory() as tmp:
             children[i] = int(expect(f"launch {i} pid ").split()[-1])
         assert len(set(children.values())) == 4
         assert {int(expect("frame ").split()[1]) for _ in range(4)} == {1,2,3,4}
-        for pid in children.values():
+        for i,pid in children.items():
             status = Path(f"/proc/{pid}/status").read_text().splitlines()
-            assert not absent, ("unexpected broker",pid)
             assert "NoNewPrivs:\t1" in status and "Seccomp:\t2" in status
             if inherited is not None: assert filters(status)>inherited
             assert f"PPid:\t{proc.pid}" in status
-        service(children[1])
-        service(children[2])
-        service(children[3])
+            service(pid,absent=i==4)
         buttons=tray()
         assert buttons["notifications"][2]=="No alerts"
         send("tray")
@@ -384,7 +384,7 @@ with TemporaryDirectory() as tmp:
             send({7:"tray temperature",9:"tray usb",10:"tray access"}.get(i,"open "+name))
             pid=int(expect(f"launch {i} pid ").split()[-1])
             expect(f"frame {i} 2")
-            if i!=13: service(pid)
+            service(pid,absent=i==13)
             grant=i+2
             a=tree(i,f"{grant}.2")
             assert "Content" in a,(name,a)
@@ -463,7 +463,9 @@ with TemporaryDirectory() as tmp:
         service(expander,absent=True)
         assert not (notes/"Expanded.txt").exists()
         send("open Screenshot")
+        shot=int(expect("launch 20 pid ").split()[-1])
         expect("frame 20 2")
+        service(shot,absent=True)
         send("capture")
         expect("frame 20 3")
         capture=(notes/"Capture.ppm").read_bytes()
@@ -488,7 +490,9 @@ with TemporaryDirectory() as tmp:
         expect("frame 19 5")
         assert "Content" in tree(19,"22.5")
         send("open AgentScreens")
+        agents=int(expect("launch 22 pid ").split()[-1])
         expect("frame 22 2")
+        service(agents,absent=True)
         for epoch,button in enumerate(["7","+","5","=","Switch","C"],2):
             send(f"click 23.{epoch} {button}")
             expect(f"frame 22 {epoch+1}")
@@ -554,7 +558,7 @@ with TemporaryDirectory() as tmp:
             pid=int(expect(f"launch {i} pid ").split()[-1])
             epoch=3 if i==25 else 2
             expect(f"frame {i} {epoch}")
-            if i>=26: service(pid)
+            service(pid,absent=i<26)
             a=tree(i,f"{grant}.{epoch}")
             assert "Content" in a and action in a,(name,a)
             if i==24:
@@ -569,6 +573,7 @@ with TemporaryDirectory() as tmp:
             if i==25: assert "Resume" in a
             print(name,"OK")
         assert len(service_fds)==19,len(service_fds)
+        print("All 27 applications matched the expected 19 filtered brokers and 8 broker-free clients")
         for path in notes.iterdir():
             assert path.stat().st_mode & 0o777==0o600,path
         send("return")

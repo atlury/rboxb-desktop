@@ -2,7 +2,7 @@ blood 0.0.23 (store vintage #ce5d0f30)
 Blood dev 11902ea066cac203fd4bf16db17514f1760ec324
 Compiler SHA-256 390530da6033ccaad966ceba7b4e91098318f642119475248f27b21fdd25656f
 Darwin 25.5.0 arm64
-Source SHA-256 73c76093145a60195f29808e5322c0c09d384d8c57c820071dbb877a3b140057
+Source SHA-256 58f8ddeef7477f6a8e9cca8d59ef2d60ed9b8a0d279b138522fec2fc7d3e409e
 B5 targets: rbd-core rbd-view rbd-render olo-screen rbd-desk rbd-auth rbd-share rbd-pqc rbd-pqc-wire rbd-mldsa
 Lean proofs: 9/9 passed (-DwarningAsError=true) [Lean (version 4.37.1, arm64-apple-darwin24.6.0, commit 6be762c4573d467cf3159beda61a8e74cc269a36, Release)]
 Binary run: rboxb-desktop passed 45 finite gates for theme region layout scene font raster vector wire display deskcalc vt500 query desk auth share pqc linux pma kit tile atlas hvif extras live audio comp apps2 bfs codec live24 deep kitx qryx gfxx gpos ddyn dmn aafn uiic uids brtk sbox olol entp perf
@@ -32,7 +32,7 @@ PNG desk-suite         640x400    19943B sha256:aa6856625da6a009 deterministic+v
 WM + REPL FUZZ OK: ptr_routing=ok adv=11/11 prop_steps=400/400 anchor_inv=ok olo_sync=ok
 Schedule private start, replay, scope, expiry, revocation, rollback, lock, uncertain outcome and torn record OK
 original desktop restored
-Agent framing, PTY cleanup, compiler declarations, A53 attributes and ELF gates OK
+Agent framing, PTY cleanup, trial status, compiler declarations, A53 attributes and ELF gates OK
 Private game cache reuse, version separation and directory checks OK
 360 frames match the expected stripe on every scanline
 Synthetic capture accepts the clean sweep and rejects a mixed frame and truncation
@@ -43,7 +43,7 @@ AUDIO audio.blood rejected check+build case 31
 SCENE scene.blood rejected check+build case 3
 REPLAY replay.blood rejected check+build case 2
 REPLAY replay.blood rejected check+build case 17
-THEME theme.blood rejected check+build case 461
+THEME theme.blood rejected check+build case 2000
 THEME theme.blood rejected check+build case 2
 THEME theme.blood rejected check+build case 1001
 REGION region.blood rejected check+build case 36
@@ -171,15 +171,23 @@ KIT kit.blood rejected check+build case 71
 KIT kit.blood rejected check+build case 72
 KIT kit.blood rejected check+build case 78
 KIT kit.blood rejected check+build case 82
+MEDIA media.blood rejected check+build case 4
+MEDIA media.blood rejected check+build case 5
+MIX mixer.blood rejected check+build case 3
+MIX mixer.blood rejected check+build case 4
+STREAM channel.blood rejected check+build case 1
+STREAM edge.blood rejected check+build case 5
+TASKS observations.blood rejected check+build case 4
+SESSION documents.blood rejected check+build case 1428
 FFI main.blood rejected unauthorized extern service (missing .Ffi capability)
-Rejected 135 faulty builds (134 model faults at check+build)
-olo-screen     168887  1b2f765752ac1544f54c83cd23ab26f18d97e2303d2bb4494bb4c2c56a71a32f
+Rejected 143 faulty builds (142 mutations at check+build and one FFI refusal)
+olo-screen     168887  62a62ba9c5a9bea73402449981fd6507ca11e42c7beb94c11f6ada672d883564
 rbd-auth       119061  172780f1ddfe2549b014a97ad8ad0a3ac9c931b5c410b4e9c31528db22edf0f5
 rbd-core       102245  c79e8eb9ba5547cb4b68a068730fb03b37dc0dbabb25459a5402f063be6e0cbc
-rbd-desk       284933  9d7b86ece522f9fa6c9771babe81f669451d312d6d7ec1c5c8cf884f412a45b9
+rbd-desk       284933  6749b78475bb2a81cdb5df745aa68737a4bef660677b9aadc652a97db166218c
 rbd-mldsa      135702  0feb051a6f1bab3f9a8e373cb05db18b47a5fa25ce9946b488dbb9cad34c433f
 rbd-pqc        102244  f001982a420e2ef38b8c3bcb2b50d20a761e4e5fcbff867fd324fabd2f73e5b4
 rbd-pqc-wire   135705  9b1ae64703ee6ee7f398ee42daa903b988ec4b1de85a63e2d832d741dd77b34d
-rbd-render     135639  54508a0cf276cdada9968e86bc2969507ba74db0009c4141326c70e7464a5285
+rbd-render     135639  3ca25468a894d3a1e1939bab57f489ceb80fa39f4fe6c90f27d502c5d5310770
 rbd-share      119094  0655a603f6da0c50beecb401031a2d01c6f7bd76d14b3040afb370d0eb7b1134
 rbd-view       234725  fdf6b1015de341e3109b3d9cc4e798a2576778b12d2825d38f4de56f50d38b12

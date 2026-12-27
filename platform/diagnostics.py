@@ -20,6 +20,11 @@ qemu-aarch64 -cpu cortex-a53 -L /usr/aarch64-linux-gnu "$d/probe" """
 #include <grp.h>
 #include <utmp.h>
 #include <sys/syscall.h>
+#include <sys/vfs.h>
+#include <sys/timex.h>
+_Static_assert(sizeof(struct statfs)==120 && offsetof(struct statfs,f_type)==0,"filesystem type");
+_Static_assert(sizeof(struct timex)==208 && offsetof(struct timex,time)==72 &&
+    (ADJ_SETOFFSET|ADJ_NANO)==0x2100,"clock adjustment");
 #include <linux/openat2.h>
 _Static_assert(O_NOFOLLOW==32768 && O_NONBLOCK==2048 && F_GETFD==1 && O_CLOEXEC==524288,"startup");
 _Static_assert(SYS_openat2==437 && RESOLVE_NO_SYMLINKS==4 && sizeof(struct open_how)==24 &&

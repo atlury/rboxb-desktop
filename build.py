@@ -4,6 +4,7 @@ import toolchain
 import fcntl, hashlib, os, platform, re, shutil, subprocess as sp, sys, tempfile
 
 ROOT = Path(__file__).resolve().parent
+COMPILE_TIMEOUT = 480 if platform.system()=="Linux" else 180
 CORE_MODULES = ["check", "theme", "region", "layout", "scene", "font", "raster", "drawing", "vector", "wire", "display", "deskcalc", "vt500", "query", "desk", "auth", "share", "linux_abi", "pma", "kit", "tile", "atlas", "hvif", "extras", "live", "audio", "compositor", "apps2", "bfs_wal", "codec_ext", "live24", "deep", "kit_ext", "query_ext", "gfx_ext", "font_gpos", "deflate_dyn", "daemon_core", "aa_font", "ui_theme_icons", "ui_desktop", "beos_rt", "sandbox_rt", "olo_live", "enterprise_rt", "perf_rt"]
 # UI programs import only the layers they use. Keep the complete model and
 # its independent PQC test implementation in the verification targets.
@@ -80,12 +81,12 @@ def replay(folder: Path, scope: str) -> int:
         "}\n"
     )
     sp.run([toolchain.compiler(), "build", "--release", "--opt", "z", "-o", "witness"],
-           cwd=folder, stdout=sp.DEVNULL, check=True, timeout=120)
+           cwd=folder, stdout=sp.DEVNULL, check=True, timeout=COMPILE_TIMEOUT)
     return int(sp.check_output([folder / "witness"], cwd=folder, timeout=10).decode().strip())
 
 def blood(folder: Path, *args: str):
     proc = sp.run([toolchain.compiler(), *args], cwd=folder, text=True, capture_output=True,
-                  timeout=480 if platform.system()=="Linux" else 180)
+                  timeout=COMPILE_TIMEOUT)
     msg = proc.stdout + proc.stderr
     if proc.returncode:
         print(msg, file=sys.stderr)

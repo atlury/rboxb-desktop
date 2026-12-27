@@ -56,11 +56,11 @@ python3 -B platform/session.py bin/arm64/rbd-session
 python3 -B platform/diagnostics.py bin/arm64/rboxb
 ```
 
-The session, Terminal and remote builds read [the pinned rboxb tree](https://github.com/atlury/rboxb/tree/d41953e06c826c305a54384118731c1377f06652) from the adjacent Git repository. Local edits and the currently checked out branch do not affect source selection. The compiler and host tools stay on the build machine. The five Terminal programs are installed separately for the trial.
+The session, Terminal and remote builds read [the pinned rboxb tree](https://github.com/atlury/rboxb/tree/815f3f8e5f5d0c7398996a8b5704652729477817) from the adjacent Git repository. Local edits and the currently checked out branch do not affect source selection. The compiler and host tools stay on the build machine. The five Terminal programs are installed separately for the trial.
 
 [diagnostics.py](diagnostics.py) probes the target headers, checks the ARM64 utmp layout and uses CLOCK_BOOTTIME for uptime. The build links the pinned CLI Blood stdio callback before the Blood runtime and checks that each tool reports a write error with stdout closed. It requires qemu-aarch64 in the build container. To cross-build additional read-only tools for testing, specify their names and a separate output directory. For example, run \`python3 -B platform/diagnostics.py bin/arm64/probes ps findmnt lsblk\`. Test programs outside Terminal are never added to its allowlist.
 
-For the non-display test, copy the executable, its complete sibling rboxb/ directory and the [session test](../tests/session_test.py) to an empty, trusted directory on the board. Keep rboxb/ and the five executables root-owned and unwritable by group and others. The Tracker navigation test expects multiple pages in /usr/bin and a single visible match for WHOAMI. The test uses a private temporary note. From that directory run the following as the local operator.
+For the non-display test, copy the executable, its complete sibling rboxb/ directory and the [session test](../tests/session_test.py) to an empty, trusted directory on the board. Keep rboxb/ and the five executables root-owned and unwritable by group and others. The Tracker navigation test expects multiple pages in /usr/bin and a single visible match for WHOAMI. The test uses a private temporary note. It exercises all 27 applications and checks 19 filtered brokers, eight clients without brokers and broker exit on shutdown. From that directory run the following as the local operator.
 
 ```sh
 chpst -u nobody:video setpriv --nnp timeout 80 python3 -IBu session_test.py ./rbd-session
@@ -79,7 +79,7 @@ setsid sh ./trial view </dev/null >session.log 2>&1 &
 
 A board with an unset clock can use an optional UTC estimate for display. Pass the **host's** current integer Unix time in the trial environment as `RBD_USB_UTC` just before launch. The launcher accepts it only when system time is earlier than 2020, then uses boot-relative elapsed time. Calendar and Clock label this estimate. It has transfer delay and clock drift. The Pi system clock, deadlines, file times and Terminal's `date` remain independent. The Deskbar clock wakes for minute changes only while visible.
 
-Use `short` instead of `view` for an 18-second trial. View mode stays active until explicit return, lost USB carrier, a session failure or reboot. The launcher refuses a second mount at the document store. It forwards termination to the trial and retries unmounting and restarting the previous service. Check its exit status and the mount table if recovery fails. If the launcher itself is killed, first stop the trial and use `/sbin/rust-init start mayonnaise-desktop` from the authorized recovery console. On reboot the original enabled service remains selected.
+Use `short` for an 18-second trial. Only short mode accepts a timer exit at or after its deadline as a normal stop. Earlier alarms and unrelated errors propagate. View mode stays active until explicit return, lost USB carrier, a session failure or reboot. The launcher refuses a second mount at the document store. It forwards termination to the trial and retries unmounting and restarting the previous service. Check its exit status and the mount table if recovery fails. If the launcher itself is killed, first stop the trial and use `/sbin/rust-init start mayonnaise-desktop` from the authorized recovery console. On reboot the original enabled service remains selected.
 
 ### Document storage
 

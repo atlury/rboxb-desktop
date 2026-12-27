@@ -86,11 +86,13 @@ All builds require Blood dev [`11902ea0`](https://github.com/anomalyco/blood/com
 
 ## Linux `x86_64` VM Verification (`./verify-linux.sh`)
 
-Verified inside Ubuntu 24.04 Linux `6.8.0-117-generic x86_64` (`colima` profile `rboxv`, container image `rbd-linux:24.04` with `clang-18`/`lld-18` and the compiler recorded in [RESULTS-LINUX.txt](RESULTS-LINUX.txt)):
+The verifier runs inside Ubuntu 24.04 Linux `6.8.0-117-generic x86_64` on the Colima `rboxv` profile. [verify-linux.sh](verify-linux.sh) selects the local Clang 18 image by SHA-256. [RESULTS-LINUX.txt](RESULTS-LINUX.txt) records the compiler and executable hashes.
+
+Both default verifiers test the direct and service-backed presenters. They also require the compiler to reject six stream and two session mutations in both check and release builds. Each case must replay the expected failure number.
 
 - **Real Linux header ABI check (`tests/linux_abi_check.py`):** `29` constants in `src/linux_abi.blood` verified via `_Static_assert` (caught & fixed swapped `EPOLL_CTL_DEL=2` / `EPOLL_CTL_MOD=3`!).
 - **Real Linux kernel `seccomp` BPF enforcement (`tests/linux_seccomp_live.py`):** allowed syscalls wrote `OK` (`exit 0`); forbidden `getpid` was killed by the kernel with `SIGSYS (31)`.
-- [Linux results](RESULTS-LINUX.txt) record sizes and hashes of the ten standalone executables and the tests run against them. Two Linux renderer builds differed by 32 bytes despite identical package inputs. Both matched all eight tested Mac PNGs. Byte-reproducible Linux builds remain open.
+- [Linux results](RESULTS-LINUX.txt) record sizes and hashes of the ten standalone executables and the tests run against them. Four isolated builds of the updated renderer produced identical Linux executable hashes and matched all eight tested Mac PNGs per build. This sample covers one artifact on one toolchain.
 - **Two-process `AF_UNIX` PQC wire exchange (`tests/pqc_ipc_test.py`):** separate server & client OS processes perform FIPS 203 `ML-KEM-768` handshake (`ek=1184B`, `ct=1088B`, `ss=32B`, streaming `SHAKE-128` `SampleNTT`), FIPS 204 `ML-DSA-65`-signed `SsoToken` verification (`sig=3309B`), `"RBP2"` v2 transcript-bound (`H(ek || ct)`) separate `k_enc`/`k_mac` streaming `SHAKE-256` framing, and live replay/tamper/permission rejection (`rbp2_v2=ok`).
 - **Live Blood Linux kernel harness (`tests/linux_live.blood` → `rbd-linux-live`):** `memfd_create` + `F_ADD_SEALS` (`EPERM` on write after seal), `eventfd` + `epoll_wait`, and `AF_UNIX` `socketpair` `rbd-auth`/`rbd-share` exchange (`memfd_seal=ok epoll_eventfd=ok af_unix_share=ok`).
 - **Live Linux `SCM_RIGHTS` + `timerfd` + `signalfd` + `seccomp` harness (`tests/linux_scm_live.c`):** `EINTR`-safe `write_all`/`read_all`/`waitpid_retry`, sealed `memfd` FD passed across forked OS processes via `sendmsg`/`recvmsg` `SCM_RIGHTS` (`EPERM` on write after seal), `timerfd_create`/`timerfd_settime` expiry, `signalfd` `SIGUSR1` receipt, and forked kernel `seccomp-bpf` killing forbidden `SYS_getpid` (`scm_rights_memfd=ok timerfd=ok signalfd=ok seccomp_sigsys=31`).

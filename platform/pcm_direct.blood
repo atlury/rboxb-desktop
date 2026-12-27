@@ -1,0 +1,8 @@
+namespace rb
+fn sink_name(_out:Sink)->[u8] { b"hdmi:CARD=vc4hdmi,DEV=0\0" }
+fn latency(_out:Sink)->u32 { 350000 }
+// The direct presenter reuses the stream after draining it.
+fn stop(out:Sink) needs { Pcm } fails { std.os.Errno } {
+    let rc=Pcm.drop(out.audio.ptr)
+    if (rc<0 && !interrupted(rc.to_i64())) || Pcm.prepare(out.audio.ptr)<0 { fail bad() }
+}

@@ -6,11 +6,11 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 python3 -B "$ROOT/tests/integration_packages.py" "$work"
 # The host temp directory need not be shared with the Docker VM.
-(cd "$work" && COPYFILE_DISABLE=1 tar -cf - gate-session gate-stream gate-player) |
+(cd "$work" && COPYFILE_DISABLE=1 tar -cf - gate-session gate-stream gate-player gate-direct) |
 docker run -i --rm --network=none -e BLOOD_THREADS=2 -e BLOOD_JOBS=2 \
   -v rbd-linux-blood:/cache:ro \
   -v "$ROOT:/work:ro" \
-  rbd-linux:24.04 bash -euo pipefail -c '
+  sha256:cc082a4f361a2860c78b194f7fa186546e3d09e1988b8711f970425793a1c4ed bash -euo pipefail -c '
     compiler=$(python3 -B /work/toolchain.py)
     tmp=$(mktemp -d /tmp/rbd-linux.XXXXXX)
     trap "rm -rf $tmp" EXIT
@@ -20,10 +20,12 @@ docker run -i --rm --network=none -e BLOOD_THREADS=2 -e BLOOD_JOBS=2 \
     export BLOOD_CACHE_DIR="$tmp/cache" BLOOD_STD_STORE="$compiler/std-store"
     export PATH="$compiler:$PATH"
     tar -xf - -C "$tmp"
-    test -d "$tmp/gate-session" && test -d "$tmp/gate-stream" && test -d "$tmp/gate-player" || exit 1
+    test -d "$tmp/gate-session" && test -d "$tmp/gate-stream" && test -d "$tmp/gate-player" && test -d "$tmp/gate-direct" || exit 1
     for pkg in "$tmp"/gate-*; do (cd "$pkg" && blood check && blood test); done
+    python3 -Bu /work/tests/negative.py --staged "$tmp"
     echo "=== Linux Kernel ==="
-    uname -a
+    uname -srvm
+    sha256sum "$compiler/blood"
     blood --version
     clang --version | head -1
     echo "=== Real Linux Header ABI Checks ==="
@@ -34,15 +36,18 @@ docker run -i --rm --network=none -e BLOOD_THREADS=2 -e BLOOD_JOBS=2 \
     mkdir -p "$tmp/bin"
     PYTHONPATH=/work python3 -B - "$tmp" <<BUILD
 from pathlib import Path
-import build, sys
+from concurrent.futures import ThreadPoolExecutor
+import build, hashlib, sys
 tmp = Path(sys.argv[1])
-for name in build.TARGETS:
+def compile_target(name):
     pkg, binary = tmp / ("pkg-" + name), tmp / "bin" / name
     pkg.mkdir()
     build.package(pkg, name)
     build.blood(pkg, "check")
     build.blood(pkg, "build", "--release", "--opt", "z", "-o", str(binary))
-    print(f"BUILT {name} ({binary.stat().st_size}B)", flush=True)
+    return f"BUILT {name} ({binary.stat().st_size}B) {hashlib.sha256(binary.read_bytes()).hexdigest()}"
+with ThreadPoolExecutor(max_workers=3) as pool:
+    for row in pool.map(compile_target, build.TARGETS): print(row,flush=True)
 BUILD
     echo "=== Blood Test Suite on Linux x86_64 ==="
     (cd "$tmp/pkg-rbd-core" && blood test)

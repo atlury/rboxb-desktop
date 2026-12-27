@@ -22,10 +22,8 @@ def prepare_arm(pkg,name):
             if pcm.count("Pcm,Packet")!=1:
                 raise ValueError("Review the pinned PCM clock interface")
             (pkg/"pcm.blood").write_text(pcm.replace("Pcm,Packet","Pcm,Device"))
-        (pkg/"route.blood").write_text(r'''namespace rb
-fn sink_name(_out:Sink)->[u8] { b"hdmi:CARD=vc4hdmi,DEV=0\0" }
-fn latency(_out:Sink)->u32 { 350000 }
-''')
+        src=Path(__file__).with_name("pcm_direct.blood")
+        (pkg/src.name).write_bytes(src.read_bytes())
     (pkg/"package.blood").write_text("""Package { name:"rb",entry:"rb.main",caps:[.Env,.Stdio],
         ffi:Ffi { symbols:["rbd_accept","rbd_win_back_pixels","rbd_win_publish_tree","rbd_win_commit","rbd_win_wait_release",
             "rbd_win_destroy","rbd_win_close_requested","memcpy","clock_gettime",""" + audio + "] } }\n")

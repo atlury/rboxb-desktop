@@ -1,15 +1,15 @@
 """Disposable-copy negative controls for rboxb-desktop B0+B1 (pattern R2)."""
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
-import subprocess as sp, sys, tempfile
+import shutil, subprocess as sp, sys, tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import build
 
 # (scope, filename, old_text, new_text, expected_case_id)
-# These checks also build the optional SSH subsystem from its pinned sibling
-# repositories. Run them with "python3 -B tests/negative.py --stream".
+# The default run includes the pinned stream and session packages.
+# --stream and --session isolate one group for local iteration.
 STREAM_MUTATIONS = [
     ("MEDIA", "media.blood", "len==8+w*h*4", "len==7+w*h*4", 4),
     ("MEDIA", "media.blood", "next+n>4294967295", "next+n>4294967296", 5),
@@ -33,8 +33,7 @@ MODEL_MUTATIONS = [
      "arena.nodes[i-1].depth.to_u64()+2", 3),
     ("REPLAY", "replay.blood", "r.x1==c.x1 && r.y1==c.y1", "r.y1==c.y1", 2),
     ("REPLAY", "replay.blood", "1048576u32", "393216u32", 17),
-    ("THEME", "theme.blood", "if dl <= dh { lo.to_u8() } else { hi.to_u8() }",
-     "if dl <= dh { hi.to_u8() } else { lo.to_u8() }", 461),
+    ("THEME", "theme.blood", "v * 2 > SRGB_LIN_U24[lo]", "v * 2 >= SRGB_LIN_U24[lo]", 2000),
     ("THEME", "theme.blood", "let b = 3 * y * (y + 1) + 1",
      "let b = 3 * y * (y + 1) + 2", 2),
     ("THEME", "theme.blood",
@@ -304,10 +303,12 @@ pub fn main()->u8 needs { std.sys.Stdio } {
     build.blood(pkg,"build","--release","--opt","z","-o","witness")
     return int(sp.check_output([pkg/"witness"],timeout=10))
 
-def check_mutation(scope: str, fname: str, old: str, new: str, expected_id):
+def check_mutation(scope: str, fname: str, old: str, new: str, expected_id, prepared=None):
     with tempfile.TemporaryDirectory(prefix="rbd-neg-") as d:
         pkg = Path(d)
-        if scope in {"MEDIA","MIX","STREAM"}:
+        if prepared is not None:
+            shutil.copytree(prepared,pkg,dirs_exist_ok=True)
+        elif scope in {"MEDIA","MIX","STREAM"}:
             import link
             link.prepare(pkg,"rbd-stream")
         elif scope in {"SESSION", "TASKS"}:
@@ -323,7 +324,7 @@ def check_mutation(scope: str, fname: str, old: str, new: str, expected_id):
             args = [build.toolchain.compiler(), stage]
             if stage == "build":
                 args.extend(["--release", "--opt", "z", "-o", "bad"])
-            proc = sp.run(args, cwd=pkg, text=True, capture_output=True, timeout=180)
+            proc = sp.run(args, cwd=pkg, text=True, capture_output=True, timeout=build.COMPILE_TIMEOUT)
             msg = proc.stdout + proc.stderr
             assert proc.returncode != 0, f"{scope} mutation passed {stage}: {old!r}"
             assert "invalid_const_expression" in msg, f"{scope} unexpected error on {stage}: {msg}"
@@ -346,22 +347,34 @@ def check_ffi_refusal():
             '    provide { Bad } { let _ = Bad.probe(); 0 }\n'
             '}\n'
         )
-        proc = sp.run([build.toolchain.compiler(), "check"], cwd=pkg, text=True, capture_output=True, timeout=180)
+        proc = sp.run([build.toolchain.compiler(), "check"], cwd=pkg, text=True, capture_output=True, timeout=build.COMPILE_TIMEOUT)
         msg = proc.stdout + proc.stderr
         assert proc.returncode != 0 and "service_wiring" in msg and ".Ffi" in msg, f"ffi refusal failed: {msg}"
         print("FFI main.blood rejected unauthorized extern service (missing .Ffi capability)")
 
 def main():
+    groups={"--stream":STREAM_MUTATIONS,"--session":SESSION_MUTATIONS}
+    sys.path.insert(0,str(ROOT/"platform"))
+    if sys.argv[1:2]==["--staged"] and len(sys.argv)==3:
+        # Linux verifies the same packages the host supplied to blood test.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            runs=[pool.submit(check_mutation,*row,prepared=Path(sys.argv[2])/("gate-"+key[2:]))
+                  for key,rows in groups.items() for row in rows]
+            for run in runs: print(run.result())
+        return
+    if sys.argv[1:]:
+        if len(sys.argv)!=2 or sys.argv[1] not in groups:
+            raise SystemExit("usage: negative.py [--stream|--session]")
+        for row in groups[sys.argv[1]]: print(check_mutation(*row))
+        return
     with ThreadPoolExecutor(max_workers=4) as pool:
         for result in pool.map(lambda row: check_mutation(*row), MODEL_MUTATIONS):
             print(result)
+    for row in STREAM_MUTATIONS+SESSION_MUTATIONS:
+        print(check_mutation(*row))
     check_ffi_refusal()
-    print(f"Rejected {len(MODEL_MUTATIONS) + 1} faulty builds ({len(MODEL_MUTATIONS)} model faults at check+build)")
+    count=len(MODEL_MUTATIONS)+len(STREAM_MUTATIONS)+len(SESSION_MUTATIONS)
+    print(f"Rejected {count+1} faulty builds ({count} mutations at check+build and one FFI refusal)")
 
 if __name__ == "__main__":
-    if sys.argv[1:] in (["--stream"], ["--session"]):
-        sys.path.insert(0,str(ROOT/"platform"))
-        for row in (STREAM_MUTATIONS if sys.argv[1]=="--stream" else SESSION_MUTATIONS):
-            print(check_mutation(*row))
-    else:
-        main()
+    main()
