@@ -65,15 +65,19 @@ fn paeth_predictor(a: u8, b: u8, c: u8) -> u8 {
 }
 
 // IEEE 802.3 CRC-32 (polynomial 0xedb88320, bitwise so zero extra LUT bloat).
-fn crc32_update(crc0: u32, data: [u8]) -> u32 {
-    let crc = crc0
-    for b in data {
-        crc = crc ^ b.to_u32()
-        for _: u64 in 0..8 {
-            if (crc & 1) != 0 { crc = (crc >> 1) ^ 0xedb88320 }
-            else { crc = crc >> 1 }
-        }
+fn reflected_table(poly:u32)->[u32;256] {
+    let table=[0u32;256]
+    for i:u64 in 0..256 {
+        let c=i.to_u32()
+        for _:u64 in 0..8 { c=if c&1==0 { c>>1 } else { (c>>1)^poly } }
+        table[i]=c
     }
+    table
+}
+const PNG_CRC:[u32;256]=reflected_table(0xedb88320)
+fn crc32_update(crc0: u32, data: [u8]) -> u32 {
+    let crc=crc0
+    for b in data { crc=(crc>>8)^PNG_CRC[((crc^b.to_u32())&255).to_u64()] }
     crc
 }
 
@@ -195,18 +199,37 @@ const DIST_EXTRA: [u8; 30] = [
     0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13,
 ]
 
-fn emit_match(mut bw: BitWriter, mlen: u64, dist: u64) {
-    let li = 28u64
-    for i: u64 in 0..28 {
-        if mlen < LEN_BASE[i + 1].to_u64() { li = i; break }
+// Above 256 every distance interval is aligned to 128 bytes.
+fn deflate_lengths()->[u8;259] {
+    let out=[0u8;259];let i=0u64
+    for n:u64 in 3..259 {
+        if i<28 && n==LEN_BASE[i+1].to_u64() { i+=1 }
+        out[n]=i.to_u8()
     }
+    out
+}
+fn deflate_distances()->[u8;512] {
+    let out=[0u8;512];let i=0u64
+    for n:u64 in 0..512 {
+        let dist=if n<256 { n+1 } else { (n-256)*128+1 }
+        if n==256 { i=0 }
+        while i<29 && dist>=DIST_BASE[i+1].to_u64() { i+=1 }
+        out[n]=i.to_u8()
+    }
+    out
+}
+const DEF_LENGTH:[u8;259]=deflate_lengths()
+const DEF_DISTANCE:[u8;512]=deflate_distances()
+fn deflate_distance(dist:u64)->u64 {
+    let n=dist-1
+    DEF_DISTANCE[if n<256 { n } else { 256+(n>>7) }].to_u64()
+}
+fn emit_match(mut bw: BitWriter, mlen: u64, dist: u64) {
+    let li=DEF_LENGTH[mlen].to_u64()
     emit_fixed_litlen(mut bw, 257 + li.to_u32())
     let le = LEN_EXTRA[li].to_u32()
     if le > 0 { bw_put(mut bw, (mlen - LEN_BASE[li].to_u64()).to_u32(), le) }
-    let di = 29u64
-    for i: u64 in 0..29 {
-        if dist < DIST_BASE[i + 1].to_u64() { di = i; break }
-    }
+    let di=deflate_distance(dist)
     bw_put(mut bw, REV5[di].to_u32(), 5)
     let de = DIST_EXTRA[di].to_u32()
     if de > 0 { bw_put(mut bw, (dist - DIST_BASE[di].to_u64()).to_u32(), de) }

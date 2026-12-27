@@ -23,6 +23,7 @@ extern service SessionIO {
     fn launch(id: u32, w: u32, h: u32) -> i32 = "rbd_launch"
     fn stop(id: u32) -> i32 = "rbd_stop"
     fn input(id: u32, data: [u8]) -> i32 = "rbd_input"
+    fn copy_clip(id:u32,mut data:[u8],x:i32,y:i32,l:i32,t:i32,r:i32,b:i32)->i32 = "rbd_copy_clip"
     fn copy(id: u32, mut data: [u8], x: i32, y: i32) -> i32 = "rbd_copy"
     fn screen(plan:[u8],ids:[u8]) -> i32 = "rbd_screen"
     fn tree(id: u32,kind: i32,known:[u8]) -> i32 = "rbd_tree"
@@ -138,6 +139,44 @@ fn compose_windows(mut fb:Framebuffer,m:WmManager,shelf:Shelf,tray:Tray,mouse:Se
     SessionIO.show(fb.pixels.view_of(),0,0,clip.x2,clip.y2)==0
 }
 
+// Higher client interiors remain in the committed framebuffer. For the
+// visible bands, redraw decorations over the new pixels so a translucent
+// shadow is applied exactly once. Fall back on resize or region overflow.
+fn repaint_bands(mut fb:Framebuffer,m:WmManager,t:UiTheme,id:u8)->bool needs { SessionIO } {
+    let win=m.wins[id.to_u64()-1]
+    let c=client_rect(win)
+    if !panel_active(m,win) || c.x2>fb.width.to_i32()-192 { return false }
+    let visible=region_from_rect(c)
+    let first=0u64
+    while first<m.count && m.wins[m.order[first].to_u64()].id!=id { first+=1 }
+    if first==m.count { return false }
+    first+=1
+    for i:u64 in first..m.count {
+        let w=m.wins[m.order[i].to_u64()]
+        if !panel_active(m,w) || !rect_intersects(c,client_rect(w)) { continue }
+        visible=region_subtract(visible,region_from_rect(client_rect(w)))
+        if visible.overflow { return false }
+    }
+    let focused=panel_focus(m)
+    let len=fb.pixels.len()
+    for j:u64 in 0..visible.band_len {
+        let band=visible.bands[j]
+        for k:u64 in 0..band.span_len {
+            let span=visible.spans[band.span_off+k]
+            let part=rect_new(span.x1,band.y1,span.x2,band.y2)
+            if SessionIO.copy_clip(id.to_u32(),mut fb.pixels.slice_mut(0,len),c.x1,c.y1,
+                part.x1,part.y1,part.x2,part.y2)!=1 { return false }
+            for i:u64 in first..m.count {
+                let w=m.wins[m.order[i].to_u64()]
+                if !on_desk(m,w) { continue }
+                let clip=if w.rolled { rect_intersect(part,rect_new(w.x,w.y,w.x+w.w,w.y+TAB_H)) } else { part }
+                if !rect_empty(clip) { desk_window(mut fb,panel_rect(w),window_title(w),t,w.id==focused,clip) }
+            }
+        }
+    }
+    true
+}
+
 fn session_paint(mut fb: Framebuffer,bg: [u8],m: WmManager,shelf: Shelf,tray: Tray,changed: u8,mouse: Seat,work: Rect) -> bool needs { SessionIO } {
     let t=desk_theme(shelf.night)
     let clip=fb_bounds(fb)
@@ -147,6 +186,8 @@ fn session_paint(mut fb: Framebuffer,bg: [u8],m: WmManager,shelf: Shelf,tray: Tr
         let win=m.wins[changed.to_u64()-1]
         if !panel_copy(mut fb,win,t) { return false }
         area=client_rect(win)
+    } else if changed!=0 && mouse.target==0 && repaint_bands(mut fb,m,t,changed) {
+        area=client_rect(m.wins[changed.to_u64()-1])
     } else {
         let _=under(mut fb,Rect {},0)
         fb.pixels.clear()

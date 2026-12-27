@@ -121,7 +121,33 @@ fn csr_raster_128(prims: [TilePrim], count: u64, mut out_px: [u32; 16384]) -> u6
             }
             let bx1 = tx.to_i32() * CSR_TILE
             let by1 = ty.to_i32() * CSR_TILE
+            // Coverage from a union of opaque rectangles can hide earlier
+            // fragments even if no individual rectangle fills the tile.
+            // Keep the public whole-tile skip counter unchanged.
+            let hidden=0u64;let covered=[0u64;32]
+            let back=s1
+            while back>start+1 {
+                back-=1
+                let front=prims[bins.indices[back].to_u64()]
+                if front.color.a!=255 { continue }
+                let left=(std.num.max(front.x1,bx1)-bx1).to_u64()
+                let right=(std.num.min(front.x2,bx1+CSR_TILE)-bx1).to_u64()
+                let bits=(1u64<<right)-(1u64<<left)
+                for y:i32 in std.num.max(front.y1,by1)..std.num.min(front.y2,by1+CSR_TILE) {
+                    covered[(y-by1).to_u64()]|=bits
+                }
+                let prior=prims[bins.indices[back-1].to_u64()]
+                let a=(std.num.max(prior.x1,bx1)-bx1).to_u64()
+                let b=(std.num.min(prior.x2,bx1+CSR_TILE)-bx1).to_u64()
+                let need=(1u64<<b)-(1u64<<a)
+                let full=true
+                for y:i32 in std.num.max(prior.y1,by1)..std.num.min(prior.y2,by1+CSR_TILE) {
+                    if covered[(y-by1).to_u64()]&need!=need { full=false;break }
+                }
+                if full { hidden|=1u64<<(back-1-start) }
+            }
             for idx: u64 in start..s1 {
+                if hidden&(1u64<<(idx-start))!=0 { continue }
                 let p = prims[bins.indices[idx].to_u64()]
                 let rx1 = if p.x1 > bx1 { p.x1 } else { bx1 }
                 let ry1 = if p.y1 > by1 { p.y1 } else { by1 }

@@ -52,33 +52,37 @@ fn pma_rebalance(mut p: PackedArray, lo: u64, hi: u64) {
     }
 }
 
-// Insert sorted slot into PMA using binary-search slot location + local/global rebalance.
+// Insert after equal keys, borrowing a gap in the smallest aligned window.
 fn pma_insert(mut p: PackedArray, slot: PmaSlot) -> bool {
     if p.len >= PMA_CAP || slot.arena_off == PMA_EMPTY { return false }
-    // Collect live slots + new slot in sorted order and evenly spread (exact invariant).
-    let tmp: [PmaSlot; 64] = [PmaSlot {}; 64]
-    let cnt = 0u64
-    let placed = false
-    for i: u64 in 0..PMA_CAP {
-        let cur = p.slots[i]
-        if cur.arena_off != PMA_EMPTY {
-            if !placed && pma_key_lt(slot, cur) {
-                tmp[cnt] = slot
-                cnt += 1
-                placed = true
-            }
-            tmp[cnt] = cur
-            cnt += 1
+    let at=0u64
+    for i:u64 in 0..PMA_CAP {
+        if p.slots[i].arena_off==PMA_EMPTY { continue }
+        if pma_key_lt(slot,p.slots[i]) { break }
+        at=i+1
+    }
+    let width=PMA_LEAF
+    while width<=PMA_CAP {
+        let lo=std.num.min(at,PMA_CAP-1)/width*width
+        let hi=lo+width
+        let gap=at
+        while gap<hi && p.slots[gap].arena_off!=PMA_EMPTY { gap+=1 }
+        if gap<hi {
+            while gap>at { p.slots[gap]=p.slots[gap-1];gap-=1 }
+            p.slots[at]=slot
+        } else {
+            gap=at
+            while gap>lo && p.slots[gap-1].arena_off!=PMA_EMPTY { gap-=1 }
+            if gap==lo { width*=2;continue }
+            gap-=1
+            while gap+1<at { p.slots[gap]=p.slots[gap+1];gap+=1 }
+            p.slots[gap]=slot
         }
+        p.len+=1
+        if width>PMA_LEAF { pma_rebalance(mut p,lo,hi) }
+        return true
     }
-    if !placed { tmp[cnt] = slot; cnt += 1 }
-    for i: u64 in 0..PMA_CAP { p.slots[i] = PmaSlot {} }
-    for k: u64 in 0..cnt {
-        let idx = (k * PMA_CAP) / cnt
-        p.slots[idx] = tmp[k]
-    }
-    p.len = cnt
-    true
+    false
 }
 
 // O(log N) binary search over non-empty PMA slots (returns arena_off or PMA_EMPTY).
@@ -157,6 +161,10 @@ fn two_way_find(hay: [u8], needle: [u8]) -> i64 {
     let m = needle.len
     if m == 0 { return 0 }
     if m > hay.len { return -1 }
+    if m==1 {
+        let at=hay.find_byte(0,hay.len,needle[0])
+        return if at==hay.len { -1i64 } else { at.to_i64() }
+    }
     let ms1 = two_way_max_suffix(needle, false)
     let ms2 = two_way_max_suffix(needle, true)
     let ell = if ms1.idx > ms2.idx { ms1.idx } else { ms2.idx }
@@ -224,6 +232,11 @@ fn is_word_boundary(cand: [u8], pos: u64) -> bool {
 fn gotoh_fuzzy_score(query: [u8], cand: [u8]) -> i32 {
     if query.len == 0 { return 0 }
     if query.len > cand.len || query.len > 32 || cand.len > 64 { return -10000 }
+    let folded=[0u8;64];let boundaries=0u64
+    for j:u64 in 0..cand.len {
+        folded[j]=to_lower_ascii(cand[j])
+        if is_word_boundary(cand,j) { boundaries|=1u64<<j }
+    }
     let neg_inf = -10000i32
     let m_prev: [i32; 65] = [neg_inf; 65] // match state ending at (i, j)
     let g_prev: [i32; 65] = [neg_inf; 65] // gap-in-query state
@@ -233,7 +246,7 @@ fn gotoh_fuzzy_score(query: [u8], cand: [u8]) -> i32 {
         let g_cur: [i32; 65] = [neg_inf; 65]
         let qc = to_lower_ascii(query[i - 1])
         for j: u64 in i..(cand.len + 1) {
-            let cc = to_lower_ascii(cand[j - 1])
+            let cc = folded[j-1]
             // Gap transition: extend or open gap in candidate.
             let g_open = m_cur[j - 1] - 3
             let g_ext = g_cur[j - 1] - 1
@@ -243,7 +256,7 @@ fn gotoh_fuzzy_score(query: [u8], cand: [u8]) -> i32 {
                 let best_prev = if i == 1 { 0 } else if run > g_prev[j - 1] { run } else { g_prev[j - 1] }
                 if best_prev > neg_inf / 2 {
                     let bonus = 10i32
-                    if is_word_boundary(cand, j - 1) { bonus += 6 }
+                    if boundaries&(1u64<<(j-1))!=0 { bonus += 6 }
                     if j == 1 { bonus += 8 } // start-of-string prefix bonus
                     if query[i - 1] == cand[j - 1] { bonus += 2 }
                     m_cur[j] = best_prev + bonus

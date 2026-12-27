@@ -62,16 +62,23 @@ fn view_ring(mut fb:Framebuffer,x:i32,y:i32,rad:i32,blue:u64,gold:u64,accent:Rgb
     let gs=sin_q15_u32(gold)
     let gc=sin_q15_u32(gold+1073741824)
     let inner=rad*2/3
-    for py:i32 in y-rad..y+rad {
+    let high=rad.to_i64()*256;let low=inner.to_i64()*256
+    let outside=(high+128)*(high+128)
+    let inside=if low<128 { 0i64 } else { (low-127)*(low-127) }
+    let solid_hi=(high-127)*(high-127);let solid_lo=(low+128)*(low+128)
+    for py:i32 in std.num.max(c.y1,y-rad)..std.num.min(c.y2,y+rad) {
         let dy=(py-y).to_i64()*256+128
-        for px:i32 in x-rad..x+rad {
+        for px:i32 in std.num.max(c.x1,x-rad)..std.num.min(c.x2,x+rad) {
             let dx=(px-x).to_i64()*256+128
-            let d=isqrt_u64((dx*dx+dy*dy).to_u64()).to_i64()
-            let outer=d-rad.to_i64()*256
-            let hole=inner.to_i64()*256-d
-            if hole>=128 || outer>=128 { continue }
+            let square=dx*dx+dy*dy
+            if square<inside || square>=outside { continue }
+            let coverage=255u8
+            if square<solid_lo || square>=solid_hi {
+                let d=isqrt_u64(square.to_u64()).to_i64()
+                coverage=cov_from_sdf_q8(std.num.max(d-high,low-d))
+            }
             let j=if before_cut(dx,dy,blue,bs,bc) { 0u64 } else if before_cut(dx,dy,gold,gs,gc) { 1u64 } else { 2u64 }
-            fb_blend_cov(mut fb,px,py,if j==0 { accent } else if j==1 { c_hex(0xe3a438) } else { c_hex(0x36a178) },cov_from_sdf_q8(if outer>hole { outer } else { hole }),c)
+            fb_blend_cov(mut fb,px,py,if j==0 { accent } else if j==1 { c_hex(0xe3a438) } else { c_hex(0x36a178) },coverage,c)
         }
     }
 }
@@ -80,14 +87,35 @@ const V_SKY:u8=10
 const V_SHADOW:u8=11
 const V_SLOT:u8=12
 
+@derive(Copy)
+struct SkyColumn { rim:[i32;3],top:Rgba,edge:Rgba,glow:Rgba,horizon:Rgba,start:i32 }
+@inline
+fn sky_mix(a:Rgba,b:Rgba,y:i32,lo:i32,hi:i32)->Rgba {
+    let d=std.num.max(1i32,hi-lo-1).to_u32()
+    let t=(y-lo).to_u32();let v=d-t
+    Rgba { r:((a.r.to_u32()*v+b.r.to_u32()*t+d/2)/d).to_u8(),
+        g:((a.g.to_u32()*v+b.g.to_u32()*t+d/2)/d).to_u8(),
+        b:((a.b.to_u32()*v+b.b.to_u32()*t+d/2)/d).to_u8() }
+}
 fn paint_sky(mut fb: Framebuffer,night: bool,c: Rect) {
     if fb.recording { view_op(mut fb,V_SKY,c,c,rgba_black(),if night { 1u32 } else { 0u32 },b""); return }
+    let visible=rect_intersect(c,fb_bounds(fb))
+    if rect_empty(visible) { return }
     let w=c.x2-c.x1
     let h=c.y2-c.y1
     let profile: [i32;27]=[435,472,490,472,466,425,345,300,320,
         520,575,600,581,580,537,510,488,436,
         610,664,690,706,680,643,610,632,680]
-    for x: i32 in 0..w {
+    let colors: [u32;6]=[0xb8dbffu32,0x478aef,0x82c8ff,0x1357d5,0x317ff7,0x041b6c]
+    let shade=if night { 58u32 } else { 0u32 }
+    let palette=[rgba_black();6]
+    for j:u64 in 0..3 {
+        palette[2*j]=c_mix(c_hex(colors[2*j]),c_hex(0x221744),shade)
+        palette[2*j+1]=c_mix(c_hex(colors[2*j+1]),c_hex(0x0b1031),shade)
+    }
+    let n=(visible.x2-visible.x1).to_u64()
+    let columns:Vec<SkyColumn>=Vec.with_capacity(n)
+    for x:i32 in (visible.x1-c.x1)..(visible.x2-c.x1) {
         let u=x*100/w
         let top=c_mix(c_hex(0xf9f9ff),c_hex(0x80b9fb),u.to_u32())
         let edge=c_mix(c_hex(0xffdc91),c_hex(0xb1dcff),if u<52 { (u*100/52).to_u32() } else { 100u32 })
@@ -98,24 +126,36 @@ fn paint_sky(mut fb: Framebuffer,night: bool,c: Rect) {
             let k=(9*j+8*x/w).to_u64()
             rim[j.to_u64()]=c.y1*256+(profile[k]*(256-smooth)+profile[k+1]*smooth)*h/1000
         }
-        let y=rim[0]/256
-        aa_fill_grad_v(mut fb,rect_new(c.x1+x,c.y1,c.x1+x+1,y),c,if night { c_hex(0x0c1635) } else { top },if night { c_hex(0x706192) } else { edge })
-        let gold=(w-2*x)*h/(27*w)
-        let prev=if night { c_hex(0x706192) } else { edge }
-        if gold>0 {
-            let glow=c_mix(prev,c_hex(0xffe8ae),54)
-            prev=c_mix(prev,c_hex(0xffac10),if gold<12 { (gold*8).to_u32() } else { 96u32 })
-            aa_fill_grad_v(mut fb,rect_new(c.x1+x,y-gold,c.x1+x+1,y),c,if gold<12 { prev } else { glow },prev)
+        let gold=std.num.max(0i32,(w-2*x)*h/(27*w))
+        let base=if night { c_hex(0x706192) } else { edge }
+        let horizon=if gold==0 { base } else {
+            c_mix(base,c_hex(0xffac10),if gold<12 { (gold*8).to_u32() } else { 96u32 })
         }
-        let colors: [u32;6]=[0xb8dbffu32,0x478aef,0x82c8ff,0x1357d5,0x317ff7,0x041b6c]
-        for j: u64 in 0..3 {
-            let l=rim[j]/256
-            let b=if j<2 { rim[j+1]/256 } else { c.y2 }
-            let shade=if night { 58u32 } else { 0u32 }
-            let bottom=c_mix(c_hex(colors[2*j+1]),c_hex(0x0b1031),shade)
-            aa_fill_grad_v(mut fb,rect_new(c.x1+x,l,c.x1+x+1,b),c,c_mix(c_hex(colors[2*j]),c_hex(0x221744),shade),bottom)
-            fb_blend_cov(mut fb,c.x1+x,l,prev,(rim[j]%256).to_u8(),c)
-            prev=bottom
+        columns.push(SkyColumn { rim,top:if night { c_hex(0x0c1635) } else { top },edge:base,
+            glow:if gold<12 { horizon } else { c_mix(base,c_hex(0xffe8ae),54) },horizon,start:rim[0]/256-gold })
+    }
+    // Paint in scanline order, keeping the original integer interpolation
+    // and the fractional coverage of each ridge.
+    for y:i32 in visible.y1..visible.y2 {
+        let off=(y.to_u64()*fb.width.to_u64()+visible.x1.to_u64())*4
+        for i:u64 in 0..n {
+            let col=columns[i]
+            let edge=col.rim[0]/256
+            let pixel=if y<col.start { sky_mix(col.top,col.edge,y,c.y1,edge) }
+                else if y<edge { sky_mix(col.glow,col.horizon,y,col.start,edge) }
+                else {
+                    let j=if y>=col.rim[2]/256 { 2u64 } else if y>=col.rim[1]/256 { 1u64 } else { 0u64 }
+                    let lo=col.rim[j]/256
+                    let hi=if j==2 { c.y2 } else { col.rim[j+1]/256 }
+                    let fill=sky_mix(palette[2*j],palette[2*j+1],y,lo,hi)
+                    if y==lo {
+                        let prev=if j==0 { col.horizon } else { palette[2*j-1] }
+                        prev.a=(col.rim[j]%256).to_u8()
+                        blend_over(fill,prev)
+                    } else { fill }
+                }
+            if fb.pixels.len()!=0 { fb.pixels.put_u32_le(off+4*i,opaque_word(pixel)) }
+            else { fb_span(mut fb,off+4*i,4,pixel) }
         }
     }
 }

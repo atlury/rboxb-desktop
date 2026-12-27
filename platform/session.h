@@ -15,6 +15,7 @@ int rbd_stop(unsigned id);
 int rbd_setting(unsigned id);
 int rbd_resize(unsigned id,unsigned w,unsigned h);
 int rbd_launch(unsigned id,unsigned w,unsigned h);
+int rbd_copy_clip(unsigned id,uint8_t *dst,size_t len,int x,int y,int l,int t,int r,int b);
 int rbd_copy(unsigned id,uint8_t *dst,size_t len,int x,int y);
 int rbd_screen(const uint8_t *shell,size_t len,const uint8_t *ids,size_t count);
 int rbd_tree(unsigned id,int kind,const uint8_t *known,size_t len);

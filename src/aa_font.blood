@@ -229,34 +229,23 @@ fn aa_fill_rrect(mut fb: Framebuffer, r: Rect, rad_px: i32, col: Rgba, clip: Rec
     if y2 > iy2 && ix1 < ix2 { fb_fill_rect(mut fb, rect_new(ix1, if iy2 > y1 { iy2 } else { y1 }, ix2, y2), clip, col) }
     let rad = rad_c.to_i64() << 8
     let rx1 = r.x1.to_i64(); let ry1 = r.y1.to_i64(); let rx2 = r.x2.to_i64(); let ry2 = r.y2.to_i64()
-    // Top corner rows (left & right corners only).
-    let ty2 = if iy1 < y2 { iy1 } else { y2 }
-    for y: i32 in y1..ty2 {
-        let py = (y.to_i64() << 8) + 128
-        let lx2 = if ix1 < x2 { ix1 } else { x2 }
-        for x: i32 in x1..lx2 {
-            let d = sdf_rrect_q8((x.to_i64() << 8) + 128, py, rx1, ry1, rx2, ry2, rad)
-            fb_blend_cov(mut fb, x, y, col, cov_from_sdf_q8(d), clip)
-        }
-        let rx_s = if ix2 > x1 { ix2 } else { x1 }
-        for x: i32 in rx_s..x2 {
-            let d = sdf_rrect_q8((x.to_i64() << 8) + 128, py, rx1, ry1, rx2, ry2, rad)
-            fb_blend_cov(mut fb, x, y, col, cov_from_sdf_q8(d), clip)
-        }
-    }
-    // Bottom corner rows (left & right corners only).
-    let by1 = if iy2 > y1 { iy2 } else { y1 }
-    for y: i32 in by1..y2 {
-        let py = (y.to_i64() << 8) + 128
-        let lx2 = if ix1 < x2 { ix1 } else { x2 }
-        for x: i32 in x1..lx2 {
-            let d = sdf_rrect_q8((x.to_i64() << 8) + 128, py, rx1, ry1, rx2, ry2, rad)
-            fb_blend_cov(mut fb, x, y, col, cov_from_sdf_q8(d), clip)
-        }
-        let rx_s = if ix2 > x1 { ix2 } else { x1 }
-        for x: i32 in rx_s..x2 {
-            let d = sdf_rrect_q8((x.to_i64() << 8) + 128, py, rx1, ry1, rx2, ry2, rad)
-            fb_blend_cov(mut fb, x, y, col, cov_from_sdf_q8(d), clip)
+    // Mirror the pixel centers. When only a sliver intersects the clip,
+    // visit just the corresponding ranges in the top-left quadrant.
+    let xlo=std.num.max(0i32,std.num.min(x1-r.x1,r.x2-x2))
+    let xhi=std.num.min(rad_c,std.num.max(x2-r.x1,r.x2-x1))
+    let ylo=std.num.max(0i32,std.num.min(y1-r.y1,r.y2-y2))
+    let yhi=std.num.min(rad_c,std.num.max(y2-r.y1,r.y2-y1))
+    for j:i32 in ylo..yhi {
+        let y=r.y1+j;let yy=r.y2-1-j
+        let py=(y.to_i64()<<8)+128
+        for i:i32 in xlo..xhi {
+            let x=r.x1+i;let xx=r.x2-1-i
+            let cov=cov_from_sdf_q8(sdf_rrect_q8((x.to_i64()<<8)+128,py,rx1,ry1,rx2,ry2,rad))
+            if cov==0 { continue }
+            fb_blend_cov(mut fb,x,y,col,cov,clip)
+            fb_blend_cov(mut fb,xx,y,col,cov,clip)
+            fb_blend_cov(mut fb,x,yy,col,cov,clip)
+            fb_blend_cov(mut fb,xx,yy,col,cov,clip)
         }
     }
 }
@@ -435,7 +424,19 @@ fn aa_fb_line_q8(mut fb: Framebuffer, ax: i64, ay: i64, bx: i64, by: i64, rad_q8
     let hi_y = if ay < by { by } else { ay }
     for y: i32 in y1..y2 {
         let py = (y.to_i64() << 8) + 128
-        for x: i32 in x1..x2 {
+        // Limit the search to the segment crossing this row's expanded
+        // vertical slab. Keep a full pixel of rounding allowance.
+        let left=x1;let right=x2
+        if abx!=0 && aby!=0 {
+            let pad=max_d+256
+            let t0=std.num.max(lo_y,py-pad)
+            let t1=std.num.min(hi_y,py+pad)
+            if t0>t1 { continue }
+            let xa=ax+abx*(t0-ay)/aby;let xb=ax+abx*(t1-ay)/aby
+            left=std.num.max(left,((std.num.min(xa,xb)-pad)>>8).to_i32())
+            right=std.num.min(right,((std.num.max(xa,xb)+pad+255)>>8).to_i32())
+        }
+        for x:i32 in left..right {
             let px = (x.to_i64() << 8) + 128
             let d2 = if len2 == 0 {
                 (px - ax) * (px - ax) + (py - ay) * (py - ay)

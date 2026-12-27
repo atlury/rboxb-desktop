@@ -11,6 +11,24 @@ fn on_desk(m: WmManager,w: WmWindow) -> bool {
     w.desk==m.desk && wm_is_visible(w)
 }
 
+// The directory filter is already folded. Skip impossible starts using
+// the two case variants of the first byte, including opaque non-ASCII names.
+fn contains_folded(name:[u8],q:[u8])->bool {
+    if q.len==0 { return true }
+    if q.len>name.len { return false }
+    let end=name.len-q.len+1
+    let i=0u64
+    while i<end {
+        let a=name.find_byte(i,end,q[0])
+        i=if q[0]>=97 && q[0]<=122 { name.find_byte(i,a,q[0]-32) } else { a }
+        if i==end { break }
+        let j=1u64
+        while j<q.len && to_lower_ascii(name[i+j])==q[j] { j+=1 }
+        if j==q.len { return true }
+        i+=1
+    }
+    false
+}
 fn search_rank(name: [u8],q: [u8]) -> u8 {
     if q.len>name.len { return 2 }
     for i: u64 in 0..name.len-q.len+1 {

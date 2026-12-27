@@ -119,15 +119,11 @@ const WAL_OP_BEGIN: u8 = 4
 const WAL_OP_COMMIT: u8 = 5
 
 // CRC-32C (Castagnoli, poly 0x82f63b78 — ext4/Btrfs/RocksDB burst-error detection).
+const WAL_CRC:[u32;256]=reflected_table(0x82f63b78)
 fn crc32c_castagnoli(data: [u8]) -> u32 {
-    let crc = 0xffffffffu32
-    for i: u64 in 0..data.len {
-        crc = crc ^ data[i].to_u32()
-        for _: u64 in 0..8 {
-            crc = if (crc & 1) != 0 { (crc >> 1) ^ 0x82f63b78u32 } else { crc >> 1 }
-        }
-    }
-    crc ^ 0xffffffffu32
+    let crc=0xffffffffu32
+    for b in data { crc=(crc>>8)^WAL_CRC[((crc^b.to_u32())&255).to_u64()] }
+    crc^0xffffffffu32
 }
 
 fn wal_v2_init(mut log: std.bytes.Bytes) {

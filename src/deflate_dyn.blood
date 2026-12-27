@@ -8,30 +8,19 @@ namespace rbd
 const HCLEN_ORDER: [u8; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
 
 fn ddyn_len_sym(len: u32, mut extra: u32, mut ebits: u32) -> u32 {
-    for i: u64 in 0..28 {
-        let base = LEN_BASE[i].to_u32()
-        let eb = LEN_EXTRA[i].to_u32()
-        if len >= base && len < LEN_BASE[i+1].to_u32() {
-            extra = len - base
-            ebits = eb
-            return 257 + i.to_u32()
-        }
-    }
-    extra = 0; ebits = 0; 285
+    if len<3 || len>258 { extra=0;ebits=0;return 285 }
+    let i=DEF_LENGTH[len.to_u64()].to_u64()
+    extra=len-LEN_BASE[i].to_u32()
+    ebits=LEN_EXTRA[i].to_u32()
+    257+i.to_u32()
 }
 
 fn ddyn_dist_sym(dist: u32, mut extra: u32, mut ebits: u32) -> u32 {
-    for i: u64 in 0..30 {
-        let base = DIST_BASE[i].to_u32()
-        let eb = DIST_EXTRA[i].to_u32()
-        let max_v = base + (1u32 << eb) - 1
-        if dist >= base && dist <= max_v {
-            extra = dist - base
-            ebits = eb
-            return i.to_u32()
-        }
-    }
-    extra = 0; ebits = 0; 0
+    if dist==0 || dist>32768 { extra=0;ebits=0;return 0 }
+    let i=deflate_distance(dist.to_u64())
+    extra=dist-DIST_BASE[i].to_u32()
+    ebits=DIST_EXTRA[i].to_u32()
+    i.to_u32()
 }
 
 // Larmore & Hirschberg (JACM 1990) optimal length-limited Package-Merge (O(nL), max 15b).

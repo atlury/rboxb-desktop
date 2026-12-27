@@ -91,11 +91,13 @@ fn blit_preview(mut fb: Framebuffer,src: [u8],app: PanelState,c: Rect) {
     for y: i32 in top..c.y2-24 {
         let sy=(y-top)/scale+app.pan_y
         if sy>=180 { break }
-        for x: i32 in left..c.x2 {
-            let sx=(x-left)/scale+app.pan_x
-            if sx>=320 { break }
+        let x=left
+        for sx:i32 in app.pan_x..320 {
+            if x>=c.x2 { break }
             let i=((sy*320+sx)*3).to_u64()
-            fb_put_px(mut fb,x,y,c_rgb(src[i],src[i+1],src[i+2]))
+            let right=std.num.min(x+scale,c.x2)
+            fb_fill_rect(mut fb,rect_new(x,y,right,y+1),c,c_rgb(src[i],src[i+1],src[i+2]))
+            x=right
         }
     }
 }

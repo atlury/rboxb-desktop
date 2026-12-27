@@ -4,6 +4,28 @@ namespace rbd
 // same six entries that Tracker shows. No renderer supplies a path to open.
 const PLACES:[str;6]=["/","/usr","/usr/bin","/etc","/home","/lib"]
 
+// Keep the first (page+1)*64 names in a max heap, plus the total count
+// for the continuation bit. A shallow page never retains the full directory.
+fn place_earlier(a:[u8;64],b:[u8;64])->bool { std.bytes.cmp(a[..62],b[..62]) is .Less }
+fn place_select(mut rows:Vec<[u8;64]>,row:[u8;64],limit:u64) {
+    let i=rows.len()
+    if i<limit {
+        rows.push(row)
+        while i!=0 && place_earlier(rows[(i-1)/2],row) {
+            rows[i]=rows[(i-1)/2];i=(i-1)/2
+        }
+    } else {
+        if !place_earlier(row,rows[0]) { return }
+        i=0
+        while 2*i+1<limit {
+            let child=2*i+1
+            if child+1<limit && place_earlier(rows[child],rows[child+1]) { child+=1 }
+            if !place_earlier(row,rows[child]) { break }
+            rows[i]=rows[child];i=child
+        }
+    }
+    rows[i]=row
+}
 fn place_page(path:[u8],filter:[u8],page:u64,mut out:[u8]) -> i32 needs { std.os.Libc } fails { std.os.Errno } {
     let allowed=false
     for item in PLACES { if std.bytes.eq(path,item) { allowed=true } }
@@ -12,26 +34,31 @@ fn place_page(path:[u8],filter:[u8],page:u64,mut out:[u8]) -> i32 needs { std.os
     defer std.os.DirFd.close(move dir)?
     let cur=std.os.DirCursor.new()
     let buf=std.bytes.Bytes.new()
+    let skip=64*page
+    let limit=std.num.min(skip+64,65536u64)
     let rows:Vec<[u8;64]>=Vec.new()
+    let total=0u64
+    let query=[0u8;128]
+    for i:u64 in 0..filter.len { query[i]=to_lower_ascii(filter[i]) }
     let flags=0i32
     while rb.next_name(mut cur,dir,mut buf,false,true)? is .Some(e) {
         let s=buf.view_range(e.name_off,e.name_off+e.name_len)
-        if search_rank(s,filter)==2 { continue }
+        if !contains_folded(s,query[..filter.len]) { continue }
         let visible=s.len<=61
         for j:u64 in 0..s.len { if s[j]<32 || s[j]>126 { visible=false } }
         if !visible { flags=512; continue }
-        if rows.len()==65536 { return -1 }
+        if total==65536 { return -1 }
+        total+=1
         let row=[0u8;64]
         for j:u64 in 0..s.len { row[j]=s[j] }
         row[62]=s.len.to_u8()
         row[63]=if e.dtype==4 { 1u8 } else if e.dtype==10 { 2u8 } else if e.dtype==8 { 3u8 } else { 0u8 }
-        rows.push(row)
+        place_select(mut rows,row,limit)
     }
-    let skip=64*page
     if skip>=rows.len() { return flags }
     rows.sort_by(|a:[u8;64],b:[u8;64]| -> std.Ordering { std.bytes.cmp(a[..62],b[..62]) })
     let n=rows.len()-skip
-    if n>64 { flags+=256; n=64 }
+    if total>skip+64 { flags+=256 }
     for i:u64 in 0..n { for j:u64 in 0..64 { out[i*64+j]=rows[skip+i][j] } }
     flags+n.to_i32()
 }
@@ -103,6 +130,33 @@ fn task_frame(data:[u8]) -> bool {
 
 // Report totals across all readable tasks. Emit the largest resident sets
 // first so any extra words displace only the smallest rows.
+// Heap of stable slot indices. Equal RSS evicts the same lowest slot
+// as the scan, leaving the original tie order for task_pack.
+fn task_before(rows:Vec<rb.TaskStatus>,a:u64,b:u64)->bool {
+    rows[a].rss<rows[b].rss || (rows[a].rss==rows[b].rss && a<b)
+}
+fn task_select(mut rows:Vec<rb.TaskStatus>,mut heap:[u64;127],t:rb.TaskStatus) {
+    let i=rows.len()
+    if i<127 {
+        let slot=i
+        rows.push(t)
+        while i!=0 && task_before(rows,slot,heap[(i-1)/2]) {
+            heap[i]=heap[(i-1)/2];i=(i-1)/2
+        }
+        heap[i]=slot
+    } else {
+        let slot=heap[0]
+        if rows[slot].rss>=t.rss { return }
+        rows[slot]=t;i=0
+        while i*2+1<127 {
+            let child=i*2+1
+            if child+1<127 && task_before(rows,heap[child+1],heap[child]) { child+=1 }
+            if !task_before(rows,heap[child],slot) { break }
+            heap[i]=heap[child];i=child
+        }
+        heap[i]=slot
+    }
+}
 fn task_report(mut out:[u8]) -> i32 needs { std.os.Libc } fails { std.os.Errno } {
     let _=TASKS_OK
     if out.len!=4096 { return -1 }
@@ -110,7 +164,8 @@ fn task_report(mut out:[u8]) -> i32 needs { std.os.Libc } fails { std.os.Errno }
     defer std.os.DirFd.close(move dir)?
     let cur=std.os.DirCursor.new()
     let buf=std.bytes.Bytes.new()
-    let rows:Vec<rb.TaskStatus>=Vec.new()
+    let rows:Vec<rb.TaskStatus>=Vec.with_capacity(127)
+    let heap=[0u64;127]
     let seen=0u64; let missed=0u64; let threads=0u64
     while rb.next_name(mut cur,dir,mut buf,false,true)? is .Some(e) {
         let name=buf.view_range(e.name_off,e.name_off+e.name_len)
@@ -121,10 +176,7 @@ fn task_report(mut out:[u8]) -> i32 needs { std.os.Libc } fails { std.os.Errno }
         if t.rss>4294967295 || t.anon>4294967295 { missed+=1; continue }
         if t.threads>std.u64.MAX-threads { return -1 }
         seen+=1; threads+=t.threads
-        if rows.len()<127 { rows.push(t); continue }
-        let slot=0u64
-        for j:u64 in 1..127 { if rows[j].rss<rows[slot].rss { slot=j } }
-        if rows[slot].rss<t.rss { rows[slot]=t }
+        task_select(mut rows,mut heap,t)
     }
     task_pack(mut out,mut rows,seen,missed,threads)
 }

@@ -146,10 +146,15 @@ fn fb_span(mut fb: Framebuffer, off: u64, bytes: u64, color: Rgba) {
     if fb.pixels.len()!=0 {
         let row=fb.pixels.slice_mut(off,off+bytes)
         let p=0u64
+        if color.a==255 {
+            let word=opaque_word(color)
+            let pair=word.to_u64() | (word.to_u64()<<32)
+            while p+8<=bytes { std.bytes.store_u64_le_slice(mut row,p,pair);p+=8 }
+            if p<bytes { std.bytes.store_u32_le_slice(mut row,p,word) }
+            return
+        }
         while p<bytes {
-            let c=if color.a==255 { color } else {
-                blend_over(Rgba { r:row[p],g:row[p+1],b:row[p+2] },color)
-            }
+            let c=blend_over(Rgba { r:row[p],g:row[p+1],b:row[p+2] },color)
             row[p]=c.r; row[p+1]=c.g; row[p+2]=c.b; row[p+3]=255
             p+=4
         }

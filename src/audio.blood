@@ -52,7 +52,12 @@ fn osc_coupled_next(mut o: CoupledOsc) -> i16 {
     let ny = (o.s_q15 * o.x + o.c_q15 * o.y) / 32768
     // Periodically/cheaply pull radius back to target_r using integer isqrt (zero long-term drift!).
     let r2 = (nx * nx + ny * ny).to_u64()
-    let r = isqrt_u64_a(r2).to_i64()
+    // Exact fast path for the common one-unit rounding error after rotation.
+    let goal=o.target_r
+    let r=if goal>1 && goal<=32767 && r2>=((goal-1)*(goal-1)).to_u64() && r2<((goal+1)*(goal+1)).to_u64() {
+        if r2<(goal*goal).to_u64() { goal-1 } else { goal }
+    } else { isqrt_u64_a(r2).to_i64() }
+    if r>0 && r==goal { o.x=nx;o.y=ny;return clamp_i16(ny) }
     if r > 0 {
         nx = (nx * o.target_r) / r
         ny = (ny * o.target_r) / r

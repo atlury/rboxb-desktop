@@ -238,32 +238,24 @@ fn region_op(a: Region, b: Region, op: u8) -> Region {
     if a.overflow || b.overflow || a.band_len > MAX_REG_BANDS || b.band_len > MAX_REG_BANDS {
         return region_overflow(a.extents,b.extents,op)
     }
-    // Collect sorted distinct Y breakpoints from both regions.
-    let ys: [i32; 64] = [0i32; 64]
-    let y_len = 0u64
-    for i: u64 in 0..a.band_len {
-        ys[y_len] = a.bands[i].y1; y_len += 1
-        ys[y_len] = a.bands[i].y2; y_len += 1
-    }
-    for i: u64 in 0..b.band_len {
-        ys[y_len] = b.bands[i].y1; y_len += 1
-        ys[y_len] = b.bands[i].y2; y_len += 1
-    }
-    if y_len == 0 { return out }
-    // Insertion sort Y breakpoints (y_len <= 64).
-    for i: u64 in 1..y_len {
-        let v = ys[i]
-        let j = i
-        while j > 0 && ys[j - 1] > v { ys[j] = ys[j - 1]; j -= 1 }
-        ys[j] = v
-    }
-    // Sweep each elementary slab [y1, y2).
-    for idx: u64 in 0..(y_len - 1) {
-        let y1 = ys[idx]
-        let y2 = ys[idx + 1]
-        if y1 >= y2 { continue }
-        let ai = find_band_at(a, y1)
-        let bi = find_band_at(b, y1)
+    // Merge the two sorted band boundary streams. Advance past all
+    // coincident starts and ends before evaluating the next slab.
+    let pa_y=0u64;let pb_y=0u64
+    let y2=0i32
+    while pa_y<2*a.band_len || pb_y<2*b.band_len {
+        let y1=y2
+        let ya=if pa_y==2*a.band_len { 2147483647i32 } else if pa_y%2==0 {
+            a.bands[pa_y/2].y1
+        } else { a.bands[pa_y/2].y2 }
+        let yb=if pb_y==2*b.band_len { 2147483647i32 } else if pb_y%2==0 {
+            b.bands[pb_y/2].y1
+        } else { b.bands[pb_y/2].y2 }
+        y2=if ya<yb { ya } else { yb }
+        let ai=if pa_y%2!=0 { pa_y/2 } else { a.band_len }
+        let bi=if pb_y%2!=0 { pb_y/2 } else { b.band_len }
+        if ya==y2 && pa_y<2*a.band_len { pa_y+=1 }
+        if yb==y2 && pb_y<2*b.band_len { pb_y+=1 }
+        if y1>=y2 || (ai==a.band_len && bi==b.band_len) { continue }
         let row: [Span; 64] = [Span {}; 64]
         let row_len = 0u64
         let row_ovf = false

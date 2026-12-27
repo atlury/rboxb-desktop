@@ -356,6 +356,8 @@ fn ttf_glyph_range(font: [u8], head: TtfHead, glyph_id: u16) -> GlyfRange {
 // Format 4 BMP cmap lookup (returns glyph_id or 0).
 fn ttf_cmap_format4(cmap_sub: [u8], codepoint: u16) -> u16 {
     if cmap_sub.len < 16 || ttf_u16_be(cmap_sub, 0) != 4 { return 0 }
+    let length=ttf_u16_be(cmap_sub,2).to_u64()
+    if length<16 || length>cmap_sub.len { return 0 }
     let seg_count_x2 = ttf_u16_be(cmap_sub, 6).to_u64()
     if (seg_count_x2 & 1) != 0 { return 0 }
     let seg_count = seg_count_x2 / 2
@@ -363,8 +365,14 @@ fn ttf_cmap_format4(cmap_sub: [u8], codepoint: u16) -> u16 {
     let start_off = end_off + seg_count_x2 + 2
     let delta_off = start_off + seg_count_x2
     let range_off = delta_off + seg_count_x2
-    if range_off + seg_count_x2 > cmap_sub.len { return 0 }
-    for i: u64 in 0..seg_count {
+    if range_off + seg_count_x2 > length { return 0 }
+    let lo=0u64;let hi=seg_count
+    while lo<hi {
+        let mid=(lo+hi)/2
+        if ttf_u16_be(cmap_sub,end_off+mid*2)<codepoint { lo=mid+1 } else { hi=mid }
+    }
+    if lo<seg_count {
+        let i=lo
         let end_c = ttf_u16_be(cmap_sub, end_off + i * 2)
         if codepoint <= end_c {
             let start_c = ttf_u16_be(cmap_sub, start_off + i * 2)
@@ -376,7 +384,7 @@ fn ttf_cmap_format4(cmap_sub: [u8], codepoint: u16) -> u16 {
                 return ((codepoint.to_i32() + id_delta) & 0xffff).to_u16()
             }
             let gpos = ro_pos + id_range + (codepoint - start_c).to_u64() * 2
-            if gpos + 1 >= cmap_sub.len { return 0 }
+            if gpos + 1 >= length { return 0 }
             let gid = ttf_u16_be(cmap_sub, gpos)
             if gid == 0 { return 0 }
             return ((gid.to_i32() + id_delta) & 0xffff).to_u16()

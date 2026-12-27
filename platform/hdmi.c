@@ -266,13 +266,7 @@ static int submit(drmModeAtomicReq *req,unsigned flags) {
     return 0;
 }
 
-static void present(const uint8_t *rgba, struct area d) {
-    // Each back buffer is two commits old. Restore both generations of damage.
-    static struct area last;
-    if (submitted) { errno=EBUSY; fail("page in flight"); }
-    struct area a=scanning?cover(d,last):d;
-    last=d;
-    struct page *p=scanning==pages?pages+1:pages;
+static void copy_damage(struct page *p,const uint8_t *rgba,struct area a) {
     for (unsigned y=a.y;y<a.b;y++) {
         uint8_t *row=p->data+(size_t)y*p->pitch;
         if (!dimmed && format==DRM_FORMAT_XBGR8888) memcpy(row+4*a.x,rgba+4*(W*y+a.x),4*(a.r-a.x));
@@ -282,6 +276,21 @@ static void present(const uint8_t *rgba, struct area d) {
             ((uint32_t *)row)[x/4]=output_rgb(rgb);
         }
     }
+}
+
+static void present(const uint8_t *rgba, struct area d) {
+    // Each page is two commits old. Copy the two rectangles separately
+    // when their bounding box would move more pixels.
+    static struct area last;
+    if (submitted) { errno=EBUSY; fail("page in flight"); }
+    struct page *p=scanning==pages?pages+1:pages;
+    struct area a=scanning?cover(d,last):d;
+    if (scanning && (size_t)(a.r-a.x)*(a.b-a.y)>
+            (size_t)(last.r-last.x)*(last.b-last.y)+(size_t)(d.r-d.x)*(d.b-d.y)) {
+        copy_damage(p,rgba,last);
+        copy_damage(p,rgba,d);
+    } else copy_damage(p,rgba,a);
+    last=d;
     draw_cursor(p);
     drmModeAtomicReq *req=drmModeAtomicAlloc();
     if (!req || drmModeAtomicAddProperty(req,plane,fb_prop,p->fb)<0) fail("framebuffer");
@@ -674,7 +683,7 @@ int rbd_launch(unsigned id,unsigned w,unsigned h) {
     return 0;
 }
 
-int rbd_copy(unsigned id,uint8_t *dst,size_t len,int x,int y) {
+int rbd_copy_clip(unsigned id,uint8_t *dst,size_t len,int x,int y,int l,int t,int r,int b) {
     if (id<APP_TRACKER || id>CLIENTS || !clients[id].front || len!=(virtual_view?0:4*W*H)) return -1;
     struct client *c=clients+id;
     RbdClientWin *w=&c->panel.win;
@@ -683,9 +692,16 @@ int rbd_copy(unsigned id,uint8_t *dst,size_t len,int x,int y) {
     c->x=x; c->y=y;
     if (w->epoch==1) return 0;
     if (virtual_view) return 1;
-    for (unsigned j=0;j<w->height;j++)
-        memcpy(dst+4*((j+y)*W+x),c->front+4*j*w->width,4*w->width);
+    if (l<x || t<y || r<=l || b<=t || r-x>(int)w->width || b-y>(int)w->height) return -1;
+    for (int j=t;j<b;j++)
+        memcpy(dst+4*((size_t)j*W+l),c->front+4*((size_t)(j-y)*w->width+(l-x)),4u*(r-l));
     return 1;
+}
+
+int rbd_copy(unsigned id,uint8_t *dst,size_t len,int x,int y) {
+    if (id<APP_TRACKER || id>CLIENTS || x<0 || y<0 || x>(int)W || y>(int)H) return -1;
+    RbdClientWin *w=&clients[id].panel.win;
+    return rbd_copy_clip(id,dst,len,x,y,x,y,x+(int)w->width,y+(int)w->height);
 }
 
 // A freshness check for the private local controller, never an access credential.
