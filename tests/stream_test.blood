@@ -25,6 +25,24 @@ test "all pairs of binary rows through width six, literal and repeated final row
     }
 }
 
+test "BP1 round trips cross-row prediction and literal/run boundaries" {
+    assert planes_counterexample()==0
+    for width:u64 in [31u64,127,128,129,3840] {
+        let src=std.bytes.Bytes.new();let old=std.bytes.Bytes.new()
+        for y:u64 in 0..3 {
+            for x:u64 in 0..width*4 {
+                let b=((x*x+7*x+y*11)&255).to_u8()
+                old.push_byte(b)
+                src.push_byte(if y==2 { b^42 } else { ((x+y*7)&255).to_u8() })
+            }
+        }
+        let wire=std.bytes.Bytes.new()
+        compress_rows(src.view_of(),old.view_of(),width*4,true,mut wire)
+        let got=decompress_rows(wire.view_of(),old.view_of(),width*4,3,true)?
+        assert equal(got.view_of(),src.view_of())
+    }
+}
+
 test "no truncated commit, invalid backreferences, overrun, zero tokens, or ignored tail" {
     let old=std.bytes.Bytes.new()
     let src=std.bytes.Bytes.new()
@@ -138,13 +156,20 @@ test "stereo saturation, all neutral samples, partial frames and clock continuit
     m.b.data[1]=100;m.b.data[3]=140
     m.a.data[4]=23;m.a.data[5]=42;m.a.data[6]=3
     mix(mut m,mut t)
-    assert t.next==QUANTUM && audio_size(t.audio.view_of(),0)==t.audio.len()
+    assert t.next==240 && t.audio.len()==972 && audio_size(t.audio.view_of(),0)==t.audio.len()
     assert equal(t.audio.view_of()[12..20],b"\xff\x7f\0\x80\0\0\0\0")
     assert m.a.used==3 && m.b.used==0
     m.a.data[3]=7;m.a.used=4
     mix(mut m,mut t)
-    assert audio_size(t.audio.view_of(),QUANTUM)==t.audio.len()
+    assert t.next==480 && audio_size(t.audio.view_of(),240)==t.audio.len()
     assert equal(t.audio.view_of()[12..16],b"\x17\x2a\x03\x07")
+    for frames:u64 in [480u64,1920] {
+        let before=t.next
+        m.b.used=frames*4
+        assert mix(mut m,mut t)==frames*1000000000/RATE
+        assert t.next==before+frames && m.b.used==0
+        assert audio_size(t.audio.view_of(),before)==12+frames*4
+    }
 }
 
 test "status coalescing preserves a fragmented line and bounds the residual" {

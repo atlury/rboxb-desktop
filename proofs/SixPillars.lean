@@ -138,23 +138,14 @@ theorem ring_pop_preserves {r r' : RingIdx} (h : ringInv r) (hp : ringPop r = so
 
 -- 4. Top-left fill rule (D3D11/Vulkan / Pineda 1988): every non-degenerate shared edge
 --    with opposite orientation (-dx, -dy) belongs to EXACTLY ONE adjacent triangle!
-def isTopLeft (dx dy : Int) : Bool := (dy == 0 && dx > 0) || (dy < 0)
+def isTopLeft (dx dy : Int) : Bool := decide (dy > 0 ∨ (dy = 0 ∧ dx < 0))
 
 theorem top_left_partition (dx dy : Int) (hne : dx ≠ 0 ∨ dy ≠ 0) :
     isTopLeft dx dy ≠ isTopLeft (-dx) (-dy) := by
-  unfold isTopLeft
-  by_cases hlt : dy < 0
-  · have h1 : ¬(-dy = 0) := by omega
-    simp [hlt, h1]; omega
-  · by_cases hgt : dy > 0
-    · have h1 : ¬(dy = 0) := by omega
-      simp [hlt, h1, hgt]
-    · have hdz : dy = 0 := by omega
-      subst hdz
-      have hdx : dx ≠ 0 := by cases hne with | inl h => exact h | inr h => contradiction
-      by_cases hp : dx > 0
-      · simp [hp]; omega
-      · simp [hp]; omega
+  intro eq
+  have same := Bool.eq_iff_iff.mp eq
+  simp [isTopLeft] at same
+  omega
 
 -- 5. Window age predicate only. Duplicate rejection is a separate check.
 def rfc6479TooOld (W lastSeq seq : Nat) : Bool := decide (seq + W ≤ lastSeq)
@@ -168,7 +159,7 @@ theorem rfc6479_in_window_not_too_old (W lastSeq seq : Nat) (h : lastSeq < seq +
   unfold rfc6479TooOld; simp; omega
 
 -- Compare endpoints directly, even for opposite i32 endpoints.
-def edge (ax ay bx endY : Int) := decide (endY < ay ∨ (endY = ay ∧ bx > ax))
+def edge (ax ay bx endY : Int) := decide (endY > ay ∨ (endY = ay ∧ bx < ax))
 
 theorem compare_is_top_left (ax ay bx endY : Int) :
     edge ax ay bx endY = isTopLeft (bx-ax) (endY-ay) := by

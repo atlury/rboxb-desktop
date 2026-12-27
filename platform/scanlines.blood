@@ -210,6 +210,39 @@ fn decompress_rows(wire:[u8],prev:[u8],stride:u64,h:u64,planes:bool)->std.bytes.
     out
 }
 
+// Force both BP1 encodings and check negotiation and per-plane limits.
+fn planes_counterexample()->u64 {
+    let row=[0u8;128];let old=[0u8;128]
+    let wire=std.bytes.Bytes.new()
+    for i:u64 in 0..128 { row[i]=i.to_u8() }
+    compress_rows(row,b"",128,true,mut wire)
+    if wire.len()<4 || wire.len()>=130 || wire.view_of()[2]!=0 || wire.view_of()[3]!=192 { return 9 }
+    let spatial=try {
+        let decoded=decompress_rows(wire.view_of(),b"",128,1,true)?
+        equal(decoded.view_of(),row)
+    } catch { _=>false }
+    if !spatial { return 10 }
+    let legacy_accepts=try { let _=decompress_rows(wire.view_of(),b"",128,1,false)?;true } catch { _=>false }
+    if legacy_accepts { return 11 }
+    wire.clear()
+    for i:u64 in 0..128 {
+        old[i]=((i*i*13+i*7)&255).to_u8()
+        row[i]=old[i]^42
+    }
+    compress_rows(row,old,128,true,mut wire)
+    if wire.len()!=12 || wire.view_of()[2]!=1 || wire.view_of()[3]!=192 { return 12 }
+    let temporal=try {
+        let decoded=decompress_rows(wire.view_of(),old,128,1,true)?
+        equal(decoded.view_of(),row)
+    } catch { _=>false }
+    if !temporal { return 13 }
+    let without_prior=try { let _=decompress_rows(wire.view_of(),b"",128,1,true)?;true } catch { _=>false }
+    if without_prior { return 14 }
+    let overrun=try { let _=decompress_rows(b"\x04\0\0\xc0\xa0\x01",b"",128,1,true)?;true } catch { _=>false }
+    if overrun { return 15 }
+    0
+}
+
 // Checked when compiling either the host or the endpoint.
 type StreamProof = u64 where self == 0
 fn stream_counterexample() -> u64 {
@@ -251,6 +284,6 @@ fn stream_counterexample() -> u64 {
     for i:i32 in 0..256 {
         if detail(i,-255)!=0 || detail(i,-i)!=0 || detail(i,0)!=0 || detail(i,i)!= -detail(-i,-i) || detail(i,i)>i { return 5 }
     }
-    0
+    planes_counterexample()
 }
 const STREAM_OK:StreamProof=StreamProof(stream_counterexample())

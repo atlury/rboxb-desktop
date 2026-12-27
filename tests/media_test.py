@@ -123,7 +123,7 @@ def workspace():
 def live(pair):
     drawing,image=workspace()
     pcm=struct.pack('<hh',32767,-32768) if pair else struct.pack('<hh',24000,-30000)
-    want=image+media(0,pcm+bytes(7676),b'')
+    want=image+media(0,pcm+bytes(240*4-len(pcm)),b'')
     with socket.socket() as s:
         s.bind(('127.0.0.1',0))
         port=str(s.getsockname()[1])
@@ -310,6 +310,12 @@ if __name__=='__main__':
         out,log=connection(source)
         assert out==source and b'mode=hold' in log
         assert connection(raw,False,False)[0]==raw
+        # A predictable gradient followed by a constant XOR over a noisy frame.
+        pixels=bytes((i*i*13+i*7)&255 for i in range(256))
+        rows=(bytes(range(256)),pixels,bytes(x^42 for x in pixels))
+        planes=b''.join(pack(b'RBA1'+struct.pack('<HH',64,1)+row) for row in rows)
+        out,log=connection(planes,False,False,policy='planes')
+        assert out==planes and log.count(b'mode=rows')>=2,log
         handed_off(raw)
         handed_off(raw,True)
         handed_off(raw,kind=socket.SOCK_DGRAM)

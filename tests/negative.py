@@ -16,6 +16,8 @@ STREAM_MUTATIONS = [
     ("MIX", "mixer.blood", "if v< -32768", "if v< -32768 && v> -65536", 3),
     ("MIX", "mixer.blood", "if net { NET_EVENT }", "if due { AUDIO_EVENT } else if net { NET_EVENT }", 4),
     ("STREAM", "channel.blood", "WINDOW:u32=268435456", "WINDOW:u32=33200000", 1),
+    ("STREAM", "scanlines.blood", "values[x]=row[i]^old[i]", "values[x]=row[i]^old[i]^1", 13),
+    ("STREAM", "scanlines.blood", "prediction(left,above,nw).to_u32()", "prediction(left,above,nw).to_u32()+1", 10),
     ("STREAM", "edge.blood", "if a*b<=0", "if a*b==0", 5),
 ]
 PLAYER_MUTATIONS = [
