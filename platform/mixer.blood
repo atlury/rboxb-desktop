@@ -57,19 +57,21 @@ fn finish_block(mut f:Feed) {
     f.used-=full
     for i:u64 in 0..f.used { f.data[i]=f.data[full+i] }
 }
-fn mix(mut m:Mixer,mut sound:Track) {
+fn mix(mut m:Mixer,mut sound:Track)->u64 {
+    let frames=std.num.max(RATE/200,std.num.max(m.a.used,m.b.used)/4)
     sound.audio.clear()
     sound.audio.reserve(AUDIO_HEADER+BLOCK)
     sound.audio.push_bytes(b"RBM1")
     sound.audio.push_u32_le(sound.next.to_u32())
-    sound.audio.push_u32_le(QUANTUM.to_u32())
-    for i:u64 in 0..QUANTUM*2 {
+    sound.audio.push_u32_le(frames.to_u32())
+    for i:u64 in 0..frames*2 {
         let a=if i/2<m.a.used/4 { std.bytes.load_u16_le(m.a.data,i*2) } else { 0u16 }
         let b=if i/2<m.b.used/4 { std.bytes.load_u16_le(m.b.data,i*2) } else { 0u16 }
         sound.audio.push_u16_le(mix16(a,b))
     }
     finish_block(mut m.a);finish_block(mut m.b)
-    sound.next+=QUANTUM
+    sound.next+=frames
+    frames*1000000000/RATE
 }
 
 const LOCAL_EVENT:u8=0
@@ -105,8 +107,8 @@ fn live_event(net:i32,mut m:Mixer,mut sound:Track,snapshot:bool)->u8
         if buffered && (m.due==0 || (idle && now>=m.due)) { m.due=now+8000000 }
         let event=live_action(p.items[0].revents!=0,p.items[1].revents!=0,buffered && now>=m.due)
         if event==AUDIO_EVENT {
-            mix(mut m,mut sound)
-            m.due=if now>m.due+PERIOD { now+PERIOD } else { m.due+PERIOD }
+            let period=mix(mut m,mut sound)
+            m.due=if now>m.due+period { now+period } else { m.due+period }
         }
         if event!=WAIT_EVENT { return event }
         if snapshot { return LOCAL_EVENT }

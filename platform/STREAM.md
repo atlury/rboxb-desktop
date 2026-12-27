@@ -11,7 +11,7 @@ does not start a listener. The existing Linux desktop still uses its OS adapters
 
 For host, view, desk or drive, substitute **fd 7** for the IP address and port to use a connected, ordered SOCK_STREAM provided by a trusted local launcher. Keep the identity on 3, the pinned peer key on 4 and any live media feeds on 5 and 6. Hand off a dedicated socket and close the launcher's copy. The program sets nonblocking mode. It rejects datagram sockets and other descriptor numbers. Both parties still complete the same pinned SSH handshake and negotiate the desktop subsystem. A wrong pin or interrupted stream ends the session. There is no unencrypted fallback.
 
-Use the --stream --fd-only build of platform/link.py to produce **rbd-stream-fd** for supervised deployments. It accepts only the socket handoff. The ordinary build also offers direct TCP through the shared service endpoint. For the fd 7 path, the [optional Blood transport workers](https://github.com/atlury/rboxb-services/blob/c39f78a4864c4d266cb7c6aafb9330cf07bcf971/NETWORK.md) implement a single-stream QUIC v1 profile, an RTP/RTCP RIST profile with private delivery credit, Linux Homa RPCs and software iWARP Send. These are experimental profiles for provisioned endpoints. The desktop has no provider discovery or automatic protocol downgrade.
+Use the --stream --fd-only build of platform/link.py to produce **rbd-stream-fd** for supervised deployments. It accepts only the socket handoff. The ordinary build also offers direct TCP through the shared service endpoint. For the fd 7 path, the [optional Blood transport workers](https://github.com/atlury/rboxb-services/blob/92a9e2a4a8b27543f99c9d4eb85fa5fc636507be/NETWORK.md) implement a single-stream QUIC v1 profile, an RTP/RTCP RIST profile with private delivery credit, Linux Homa RPCs and software iWARP Send. These are experimental profiles for provisioned endpoints. The desktop has no provider discovery or automatic protocol downgrade.
 
 A trusted launcher creates a private Unix stream pair. Give one end to rbd-stream on 7 and the other to the chosen worker on 3. The worker also needs its own network socket on 4. Use the linked per-worker contract for descriptor 5. QUIC requires a separate pinned ML-DSA identity for TLS. Keep the inner SSH channel and its own identity in every case. Supervise both processes, close redundant descriptors and terminate the pair on errors. The standard Pi trial starts no network worker.
 
@@ -37,6 +37,15 @@ An ordinary user launches rbd-audio with the fixed route **hdmi** or **null**. A
 Choose **private** when the source drawing must remain on the server.
 A shared drawing can reveal text and objects that are clipped or covered on
 screen. A private stream still shows everything visible on the desktop.
+**planes** requests exact pixels with an optional lossless byte-plane codec.
+Use it only with a matching host. The client sends `BP1` in place of the
+one-byte policy. A host that does not recognize it rejects the request.
+Rows may use a median edge predictor (`0xc000`) or XOR with the previous
+frame (`0xc001`). Each RGBA plane encodes runs of 1–128 bytes. The high
+bit selects a repeated byte and the low seven bits store the count minus
+one. The encoder keeps the shortest representation. The original modes
+retain the original row grammar.
+
 **exact** is the conservative choice for measurements, text and design work.
 The sender never applies the lossy path to a drawing record. A raw RGBA stream
 cannot distinguish text from video, so use exact when the distinction matters.
@@ -234,9 +243,10 @@ rbd-stream drive "$IP" 9028 draw --live 3<seed 4<peer.pub 2>controls.jsonl |
 ```
 
 The [mixer](mixer.blood) adds corresponding left and right samples separately
-with saturation. It collects up to 1,920 stereo frames per pipe in each 40 ms
-interval. It allows 8 ms for initial alignment, pads a short input with silence
-and carries incomplete stereo frames to the next interval. An incomplete
+with saturation. It allows 8 ms for initial alignment. Each packet uses the larger
+available input, bounded to 240–1,920 stereo frames (5–40 ms). Only missing
+samples within that interval are silent. Incomplete stereo frames carry
+over to the next packet. An incomplete
 sample frame at EOF stops the session. There is no resampling or drift
 correction. Use producers sharing the same clock when relative timing matters.
 

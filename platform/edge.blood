@@ -51,13 +51,18 @@ fn half_frame(src:[u8],w:u64,h:u64) -> std.bytes.Bytes {
     let out=std.bytes.Bytes.new()
     out.resize(w*h,0)
     let dst=out.slice_mut(0,w*h)
+    // Four 16-bit lanes hold the exact sums of four 8-bit components.
+    let mask=0x00ff00ff00ff00ffu64
     for y:u64 in 0..(h/2) {
         for x:u64 in 0..(w/2) {
-            for k:u64 in 0..4 {
-                let p=y*8*w+x*8+k
-                dst[(y*w/2+x)*4+k]=((src[p].to_u32()+src[p+4].to_u32()+
-                    src[p+4*w].to_u32()+src[p+4*w+4].to_u32()+2)/4).to_u8()
-            }
+            let p=y*8*w+x*8
+            let a=std.bytes.load_u64_le(src,p)
+            let b=std.bytes.load_u64_le(src,p+4*w)
+            let even=(a&mask)+(b&mask)
+            let odd=((a>>8)&mask)+((b>>8)&mask)
+            let rb=(((even&0xffffffff)+(even>>32)+0x00020002)>>2)&0x00ff00ff
+            let ga=(((odd&0xffffffff)+(odd>>32)+0x00020002)>>2)&0x00ff00ff
+            std.bytes.store_u32_le_slice(mut dst,(y*w/2+x)*4,(rb|(ga<<8)).to_u32())
         }
     }
     out

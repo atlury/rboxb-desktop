@@ -128,7 +128,9 @@ fn half_allowed(request:u8,w:u64,h:u64,drawing:bool,slow:bool) -> bool {
 fn patch_list(a:[u8],b:[u8],mut out:std.bytes.Bytes) {
     let n=if a.len<b.len { a.len } else { b.len }
     let left=0u64;let right=0u64
+    while left+8<=n && std.bytes.load_u64_le(a,left)==std.bytes.load_u64_le(b,left) { left+=8 }
     while left<n && a[left]==b[left] { left+=1 }
+    while right+8<=n-left && std.bytes.load_u64_le(a,a.len-right-8)==std.bytes.load_u64_le(b,b.len-right-8) { right+=8 }
     while right<n-left && a[a.len-right-1]==b[b.len-right-1] { right+=1 }
     out.push_u32_le(left.to_u32());out.push_u32_le(right.to_u32())
     out.push_bytes(b[left..b.len-right])
@@ -175,8 +177,9 @@ fn broadcast(mut t:Transport,grant:bool,stats:bool,desk:bool,av:bool,pair:bool) 
     let seat=Seat { tree:std.bytes.Bytes.new(),partial:std.bytes.Bytes.new() }
     let hello=receive(mut t)?
     let options=payload(hello.view_of())?
-    if options.len!=1 || options[0]>EDGE { fail invalid() }
-    let policy=options[0]
+    let planes=equal(options,b"BP1")
+    if !planes && (options.len!=1 || options[0]>EDGE) { fail invalid() }
+    let policy=if planes { EXACT } else { options[0] }
     let prev=blank()
     let sound=track(av)
     let pace=Pace {}
@@ -214,7 +217,7 @@ fn broadcast(mut t:Transport,grant:bool,stats:bool,desk:bool,av:bool,pair:bool) 
         let diff=std.bytes.Bytes.new()
         let base:[u8]=if matches_size(prev,f) { prev.bytes.view_of() } else { prev.bytes.view_of()[..0] }
         if f.drawing { patch_list(base,f.bytes.view_of(),mut diff) }
-        else if f.w!=0 { compress(f.bytes.view_of(),base,f.w*4,mut diff) }
+        else if f.w!=0 { compress_rows(f.bytes.view_of(),base,f.w*4,planes,mut diff) }
         let smaller=diff.len()<f.bytes.len()
         let kind=if f.w==0 { HOLD } else if f.drawing { if smaller { PATCH } else { LIST } } else if smaller { PACKED } else { RAW }
         let body=if smaller { diff.view_of() } else { f.bytes.view_of() }
@@ -255,9 +258,9 @@ fn broadcast(mut t:Transport,grant:bool,stats:bool,desk:bool,av:bool,pair:bool) 
     send_packet(mut t,CLOSE)?
     expect(mut t,CLOSE)?
 }
-fn subscribe(mut t:Transport,policy:u8,desk:bool,av:bool) needs { Stream,KeyOS,std.os.Libc } fails { std.os.Errno } {
+fn subscribe(mut t:Transport,policy:u8,desk:bool,av:bool,planes:bool) needs { Stream,KeyOS,std.os.Libc } fails { std.os.Errno } {
     let choice:[u8;1]=[policy]
-    data_packet(mut t,choice)?
+    if planes { data_packet(mut t,b"BP1")? } else { data_packet(mut t,choice)? }
     let id=0u32;let total=0u64
     let prev=blank()
     let next=0u64
@@ -330,7 +333,7 @@ fn subscribe(mut t:Transport,policy:u8,desk:bool,av:bool) needs { Stream,KeyOS,s
             buf.push_bytes(part)
         }
         let base:[u8]=if matches_size(prev,f) { prev.bytes.view_of() } else { prev.bytes.view_of()[..0] }
-        if kind==PACKED { f.bytes=decompress(buf.view_of(),base,f.w*4,f.h)? }
+        if kind==PACKED { f.bytes=decompress_rows(buf.view_of(),base,f.w*4,f.h,planes)? }
         else if kind==PATCH { f.bytes=apply_patch(base,buf.view_of())? }
         else { f.bytes=buf }
         if f.drawing {
@@ -423,7 +426,7 @@ fn native(args:Vec<std.bytes.Bytes>) needs { Stream,KeyOS,Limits,std.os.Libc } f
     defer restore_pipe(1,changed)
     if equal(mode,b"--help") {
         if !DIRECT_TCP { stream_write(1,b"Descriptor-only build. Replace IP PORT with fd 7 in every command below.\n",stream_time()?+FRAME_LIMIT)? }
-        stream_write(1,b"rbd-stream identity 3>NEW-SEED >NEW-PUBLIC\nrbd-stream mux FPS 5<PCM <FRAMES >MEDIA\nUse fd 7 instead of IP PORT for a connected stream.\nrbd-stream host|desk IP PORT private|share [--stats] [--av (host only)] 3<SEED 4<PEER\nrbd-stream view|drive IP PORT exact|draw|auto|edge [--av (view only)] 3<SEED 4<PEER\nrbd-stream desk IP PORT private|share [--stats] --live 5<PIPE or --mix 5<PIPE 6<PIPE\nrbd-stream drive IP PORT exact|draw --live\nrbd-stream local|half|upscale [--av] <FRAMES >FRAMES\n",stream_time()?+FRAME_LIMIT)?
+        stream_write(1,b"rbd-stream identity 3>NEW-SEED >NEW-PUBLIC\nrbd-stream mux FPS 5<PCM <FRAMES >MEDIA\nUse fd 7 instead of IP PORT for a connected stream.\nrbd-stream host|desk IP PORT private|share [--stats] [--av (host only)] 3<SEED 4<PEER\nrbd-stream view|drive IP PORT exact|planes|draw|auto|edge [--av (view only)] 3<SEED 4<PEER\nrbd-stream desk IP PORT private|share [--stats] --live 5<PIPE or --mix 5<PIPE 6<PIPE\nrbd-stream drive IP PORT exact|planes|draw --live\nrbd-stream local|half|upscale [--av] <FRAMES >FRAMES\n",stream_time()?+FRAME_LIMIT)?
         return
     }
     if args.len()==2 && equal(mode,b"mux") { mux(args[1].view_of())?;return }
@@ -461,12 +464,13 @@ fn native(args:Vec<std.bytes.Bytes>) needs { Stream,KeyOS,Limits,std.os.Libc } f
     if (av && desk) || (count!=4 && !(host && stats)) || (!host && !desk && !equal(mode,b"view")) { fail invalid() }
     let request=args[3].view_of()
     let grant=equal(request,b"share")
+    let planes=equal(request,b"planes")
     let policy=EXACT
     if host { if !grant && !equal(request,b"private") { fail invalid() } }
     else if equal(request,b"draw") { policy=DRAW }
     else if equal(request,b"auto") { policy=AUTO }
     else if equal(request,b"edge") { policy=EDGE }
-    else if !equal(request,b"exact") { fail invalid() }
+    else if !planes && !equal(request,b"exact") { fail invalid() }
     let errors=bounded_pipe(2)?
     defer restore_pipe(2,errors)
     key_file(3,32)?;key_file(4,1952)?
@@ -495,7 +499,7 @@ fn native(args:Vec<std.bytes.Bytes>) needs { Stream,KeyOS,Limits,std.os.Libc } f
     else if desk { negotiate(mut t,host,b"rbd-seat-v1")? }
     else { negotiate(mut t,host,b"rbd-stream-v1")? }
     if host { broadcast(mut t,grant,stats,desk,av || live,pair)? }
-    else { subscribe(mut t,policy,desk,av || live)? }
+    else { subscribe(mut t,policy,desk,av || live,planes)? }
 }
 pub fn main() -> u8 needs { std.sys.Env,std.os.Libc } {
     let args=std.os.args_bytes()

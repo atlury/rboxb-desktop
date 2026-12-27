@@ -63,6 +63,8 @@ fn picture(mut out:Sink,slot:u64,b:[u8])->u64 fails { std.os.Errno } {
     let end=(slot+1)*SURFACE
     if out.pixels.len()<end { out.pixels.resize(end,0) }
     let dy=(HEIGHT-dh)/2;let dx=(WIDTH-dw)/2
+    let offsets=[0u64;640]
+    for i:u64 in 0..dw { offsets[dx+i]=4*(i*w/dw) }
     for y:u64 in 0..HEIGHT {
         let row=out.pixels.slice_mut(slot*SURFACE+y*WIDTH*4,slot*SURFACE+(y+1)*WIDTH*4)
         if y<dy || y>=dy+dh {
@@ -72,7 +74,7 @@ fn picture(mut out:Sink,slot:u64,b:[u8])->u64 fails { std.os.Errno } {
         let src=8+((y-dy)*h/dh)*w*4
         for x:u64 in 0..WIDTH {
             let pixel=if x<dx || x>=dx+dw { 0xff000000u32 }
-                else { std.bytes.load_u32_le(b,src+4*((x-dx)*w/dw))|0xff000000 }
+                else { std.bytes.load_u32_le(b,src+offsets[x])|0xff000000 }
             std.bytes.store_u32_le_slice(mut row,4*x,pixel)
         }
     }

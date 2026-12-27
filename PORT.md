@@ -43,7 +43,7 @@ The session hosts Deskbar and the switch palette. Each of the other 22 families 
 
 ### Connecting rboxb
 
-The [applet suite](https://github.com/atlury/rboxb/tree/91ee2e4835a4f55e6bb4a029824142d73f5f8e43) owns the reusable Blood sources. The native session and SSH adapters take the files named in its [component list](https://github.com/atlury/rboxb/tree/91ee2e4835a4f55e6bb4a029824142d73f5f8e43/linux/components.py) at [one pinned revision](platform/rboxb.py). The desktop owns framing of window data, selection, drawing and interaction. Each service retains its existing permissions. No shared daemon or general command runner is needed.
+The [applet suite](https://github.com/atlury/rboxb/tree/8cc21ab380ca89975f23a5aca1f500889ab2210f) owns the reusable Blood sources. The native session and SSH adapters take the files named in its [component list](https://github.com/atlury/rboxb/tree/8cc21ab380ca89975f23a5aca1f500889ab2210f/linux/components.py) at [one pinned revision](platform/rboxb.py). The desktop owns framing of window data, selection, drawing and interaction. Each service retains its existing permissions. No shared daemon or general command runner is needed.
 
 * Tracker and the Tasks reader use the same directory cursor as ls. Tracker accepts only the six displayed locations, filters before sorting, then pages the result. Tasks reads process status using the ps parser. It shows up to 127 rows and never requests arguments or environments.
 * Drive Setup and Disk Usage use df's checked block counts. The platform adapter collects the mount records. The renderer distinguishes used, reserved and available space.
