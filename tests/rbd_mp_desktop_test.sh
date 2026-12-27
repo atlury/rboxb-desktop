@@ -5,7 +5,8 @@ source "$(dirname "$0")/peers.sh"
 [[ $# == 1 ]] || fail_build "Usage: $0 DESKTOP_PEER"
 if [[ $1 != --attached ]]; then
     prepare_peers mp "$1"
-    bounded 35 "$work/pairs" mp "$suite/rbd_mp_desktop_test.sh"
+    # Occupy the launcher's target slots. The fixture must remap its own FDs.
+    bounded 35 "$work/pairs" mp "$suite/rbd_mp_desktop_test.sh" 3</dev/null 4</dev/null 5</dev/null 6</dev/null 7</dev/null
     exit
 fi
 attached_peers mp

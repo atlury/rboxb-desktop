@@ -6,6 +6,7 @@
 #if defined(__aarch64__)
 #define RBD_ARCH AUDIT_ARCH_AARCH64
 #elif defined(__x86_64__) && !defined(__ILP32__)
+#include <asm/prctl.h>
 #define RBD_ARCH AUDIT_ARCH_X86_64
 #else
 #error unsupported desktop ABI
@@ -115,7 +116,9 @@ static int restrict_panel(int broker) {
         BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,SYS_clone3,0,1),
         BPF_STMT(BPF_RET|BPF_K,SECCOMP_RET_ERRNO|ENOSYS),
 #ifdef __x86_64__
-        STD(poll),CASE(dup2,ARG(1),MATCH(0,term),MATCH(1,term),MATCH(2,term)),RULE(alarm,term),RULE(arch_prctl,term),
+        STD(poll),CASE(dup2,ARG(1),MATCH(0,term),MATCH(1,term),MATCH(2,term)),RULE(alarm,term),
+        // The trusted ELF loader installs the TLS base after exec.
+        CASE(arch_prctl,ARG(0),MATCH(ARCH_SET_FS,runtime)),
         RULE(access,runtime),RULE(readlink,runtime),RULE(stat,runtime),RULE(lstat,runtime),
 #endif
         CASE(openat,ARG(2),MASK(~(O_CLOEXEC|O_NONBLOCK|O_DIRECTORY|O_LARGEFILE|O_NOCTTY)),

@@ -6,7 +6,8 @@ extern service Ipc {
     fn pair(domain:i32,kind:i32,protocol:i32,mut pair:Pair)->i32 = "socketpair"
     fn memory(name:std.ffi.CStr,flags:u32)->i32 = "memfd_create"
     fn flags(fd:i32,cmd:i32,...value:i32)->i32 = "fcntl"
-    fn launch(path:std.ffi.CStr,...name:std.ffi.CStr,script:std.ffi.CStr,arg:std.ffi.CStr,end:u64)->i32 = "execl"
+    fn dup(fd:i32,target:i32)->i32 = "dup2"
+    fn launch(path:std.ffi.CStr,@ptr argv:[u64])->i32 = "execv"
 }
 pub fn main()->u8 needs { std.sys.Env } {
     let a=std.os.args_bytes()
@@ -17,14 +18,27 @@ pub fn main()->u8 needs { std.sys.Env } {
         let script=try { std.ffi.CStr.from_bytes(a[1].view_of())? } catch { _=>return 1 }
         let first=Pair {}
         let second=Pair {}
-        if Ipc.pair(1,1,0,mut first)!=0 || first.a!=3 || first.b!=4 { return 1 }
+        // Originals and staging copies are close-on-exec. Preserve all sources
+        // above the target slots before replacing inherited descriptors.
+        if Ipc.pair(1,0x80001,0,mut first)!=0 { return 1 } // SOCK_CLOEXEC | SOCK_STREAM
+        let memory= -1i32
         if multiple {
-            if Ipc.pair(1,1,0,mut second)!=0 || second.a!=5 || second.b!=6 { return 1 }
-            // Create with MFD_ALLOW_SEALING | MFD_CLOEXEC. Explicitly pass
-            // fd 7 to the launcher for the daemon and client only.
-            if Ipc.memory(c"rbd-mp-win10",3)!=7 || Ipc.flags(7,2,0)!=0 { return 1 }
+            if Ipc.pair(1,0x80001,0,mut second)!=0 { return 1 }
+            memory=Ipc.memory(c"rbd-mp-win10",3) // MFD_ALLOW_SEALING | MFD_CLOEXEC
+            if memory<0 { return 1 }
         }
-        let _=Ipc.launch(c"/bin/bash",c"bash",script,c"--attached",0)
+        let count=if multiple { 5u64 } else { 2u64 }
+        let fds=[first.a,first.b,second.a,second.b,memory]
+        for i:u64 in 0..count {
+            fds[i]=Ipc.flags(fds[i],1030,8) // F_DUPFD_CLOEXEC
+            if fds[i]<0 { return 1 }
+        }
+        for i:u64 in 0..count {
+            let target=3+i.to_i32()
+            if Ipc.dup(fds[i],target)!=target { return 1 }
+        }
+        let argv=[c"bash".as_ptr(),script.as_ptr(),c"--attached".as_ptr(),0u64]
+        let _=Ipc.launch(c"/bin/bash",argv)
         1
     }
 }

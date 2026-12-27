@@ -154,7 +154,6 @@ fn wal_compact_valid_prefix_ex(raw: [u8], mut out: std.bytes.Bytes) -> WalCompac
     let vlens: [u64; 16] = [0u64; 16]
     let nkeys = 0u64
     let pos = 0u64
-    let overflow = false
     let clean_eof = true
     while pos < raw.len {
         if pos + 10 > raw.len { clean_eof = false; break }
@@ -184,8 +183,9 @@ fn wal_compact_valid_prefix_ex(raw: [u8], mut out: std.bytes.Bytes) -> WalCompac
             vlens[nkeys] = vlen
             nkeys += 1
         } else {
-            overflow = true
-            break
+            // An unrepresentable live key is not a torn tail. Do not emit
+            // a partial journal through either the detailed or count API.
+            return WalCompactRes { overflow:true }
         }
         pos = rec_end
     }
@@ -193,7 +193,7 @@ fn wal_compact_valid_prefix_ex(raw: [u8], mut out: std.bytes.Bytes) -> WalCompac
     for k: u64 in 0..nkeys {
         if wal_append_xattr(mut out, names[k][..nlens[k]], vals[k][..vlens[k]]) { written += 1 }
     }
-    WalCompactRes { written, overflow, complete: clean_eof && !overflow }
+    WalCompactRes { written, complete:clean_eof }
 }
 
 fn wal_compact_valid_prefix(raw: [u8], mut out: std.bytes.Bytes) -> u64 {
@@ -348,6 +348,18 @@ fn qryx_counterexample() -> u64 {
     let v2c = std.bytes.Bytes.new()
     let vr = wal_v2_compact(v2.view_of(), mut v2c)
     if vr.written != 1 || vr.complete || wal_v2_replay_atomic(v2c.view_of()).torn_tail { return 46 }
+    let full=std.bytes.Bytes.new()
+    for i:u64 in 0..16 {
+        if !wal_append_xattr(mut full,[(65+i).to_u8()],b"value") { return 47 }
+    }
+    let fit=std.bytes.Bytes.new()
+    if wal_compact_valid_prefix(full.view_of(),mut fit)!=16 ||
+       !std.bytes.eq(full.view_of(),fit.view_of()) || !wal_append_xattr(mut full,b"Q",b"x") { return 48 }
+    let prior=std.bytes.Bytes.new()
+    prior.push_bytes(b"keep")
+    let over=wal_compact_valid_prefix_ex(full.view_of(),mut prior)
+    if !over.overflow || over.complete || over.written!=0 || !std.bytes.eq(prior.view_of(),b"keep") { return 49 }
+    if wal_compact_valid_prefix(full.view_of(),mut prior)!=0 || !std.bytes.eq(prior.view_of(),b"keep") { return 50 }
     0
 }
 

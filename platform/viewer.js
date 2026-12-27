@@ -12,10 +12,13 @@ const session=new AbortController();
 let queued=0, pendingPoint=null, control=false, kind=0, closed=false, queue=Promise.resolve(), frame=0, held=false;
 let focused={};
 let audio=null, schedule=0, index=0, remote=false, base=0, localURL=null;
+const pendingMedia=[];
+let paintId=0, creditTimer=0;
 function check(b) { if (!b) throw Error("Invalid session"); }
 function finish() {
     if (closed) return;
     closed=true; focused={}; session.abort(); control=false; state.textContent="Disconnected";
+    cancelAnimationFrame(paintId);clearTimeout(creditTimer);pendingMedia.length=0;
     $("#apps").disabled=$("#play").disabled=true;
     $("#nodes").replaceChildren();$("#title").textContent="";
     ctx.clearRect(0,0,1280,800);
@@ -118,7 +121,7 @@ $("#file").onchange=e=>{
 };
 $("#dismiss").onclick=()=>{
     closeLocal();media.hidden=true;
-    if(remote) event("S");
+    if(remote) {event("S");drainMedia();}
     if(audio){audio.close();audio=null;}
 };
 $("#play").onclick=async()=>{
@@ -135,7 +138,7 @@ function videoFrame(tag,data) {
     const offset=tag==="M"?19204:4;
     check(data.length===offset+172800);
     let clock=()=>performance.now()/1000;
-    if(media.hidden){requestAnimationFrame(()=>ack("J",i));return;}
+    if(media.hidden){ack("J",i);return;}
     if(tag==="M"){
         // 4800 stereo samples per frame. Schedule audio independently of paints.
         const block=audio.createBuffer(2,4800,48000);
@@ -144,15 +147,29 @@ function videoFrame(tag,data) {
             const out=block.getChannelData(channel);
             for(let j=0;j<4800;j++) out[j]=pcm.getInt16(j*4+channel*2,true)/32768;
         }
-        clock=()=>audio.currentTime;
+        const context=audio;
+        clock=()=>context.currentTime;
         if(schedule<=clock()) schedule=clock()+0.09;
         const source=audio.createBufferSource();source.buffer=block;source.connect(audio.destination);source.start(schedule);
     } else schedule=Math.max(schedule,clock());
     const when=schedule;schedule+=0.1;
-    const paint=()=>{
-        if(closed) return;
-        if(!media.hidden && clock()<when) {requestAnimationFrame(paint);return;}
-        if(!media.hidden && clock()-when<0.1){
+    check(pendingMedia.length<3);
+    pendingMedia.push({i,data,offset,clock,when,until:performance.now()+1000});
+    if(pendingMedia.length===1) drainMedia();
+}
+// Credits must be returned once, in issue order, even if animation callbacks
+// are suspended. Keep playback paced and discard late or hidden pictures.
+function drainMedia() {
+    cancelAnimationFrame(paintId);clearTimeout(creditTimer);
+    while(!closed && pendingMedia.length){
+        const {i,data,offset,clock,when,until}=pendingMedia[0];
+        const age=clock()-when;
+        if(!media.hidden && age<0 && performance.now()<until){
+            if(!document.hidden) paintId=requestAnimationFrame(drainMedia);
+            creditTimer=setTimeout(drainMedia,Math.max(10,Math.min(200,Math.ceil(-age*1000))));
+            return;
+        }
+        if(!media.hidden && !document.hidden && age>=0 && age<0.1){
             const image=new ImageData(320,180);
             for(let a=offset,b=0;a<data.length;a+=3,b+=4) {
                 image.data[b]=data[a];image.data[b+1]=data[a+1];image.data[b+2]=data[a+2];image.data[b+3]=255;
@@ -160,10 +177,11 @@ function videoFrame(tag,data) {
             film.getContext("2d").putImageData(image,0,0);
             film.dataset.frame=String(i-base+1);
         }
+        pendingMedia.shift();
         ack("J",i);
-    };
-    requestAnimationFrame(paint);
+    }
 }
+document.addEventListener("visibilitychange",drainMedia);
 function display(tag,data) {
     if(tag==="H"){
         control=Boolean(data[0]);kind=data[1];

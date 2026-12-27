@@ -26,6 +26,7 @@ mutate() {
         HINTS) target=rbd-mldsa ;;
         KEMENC) target=rbd-pqc-wire ;;
     esac
+    if [[ $scope == MEDIA && ${6:-} == player ]]; then gate=player; fi
     local dir=$work/pkg
     mkdir "$dir"
     if [[ -n $stage ]]; then cp -R "$stage/gate-$gate/." "$dir/"
@@ -72,6 +73,8 @@ stream_cases() {
     mutate STREAM edge.blood 'if a*b<=0' 'if a*b==0' 5
 }
 player_cases() {
+    # The player shares the media model and has its own entry and other gates.
+    mutate MEDIA media.blood 'len==8+w*h*4' 'len==7+w*h*4' 4 player
     mutate PLAYER player.blood '(head+offset)%4' '(head+offset)%3' 2
     mutate PLAYER player.blood 'pts[player_slot(head,1)]<=heard' 'pts[player_slot(head,1)]<heard' 3
     mutate LETTERBOX pi_present.blood 'h*WIDTH/w }' 'h*WIDTH/(w+1) }' 2
@@ -178,6 +181,8 @@ model_cases() {
     mutate KITX kit_ext.blood 'mul_div_u64_safe(avail_px, first, max_first)' 'mul_div_u64_safe(avail_px, first, max_first+1)' 22
     mutate QRYX query_ext.blood 'if a[i] == b[j] { out[w] = a[i];' 'if a[i] == b[j] { out[w] = i;' 10
     mutate QRYX query_ext.blood 'if a[i] != b[i] { return a[i] < b[i] }' 'if a[i] != b[i] { return a[i] > b[i] }' 20
+    mutate QRYX query_ext.blood 'return WalCompactRes { overflow:true }' 'break' 49
+    mutate LIVE live.blood 'if is_utf8_cont(ch) { continue }' 'if false { continue }' 13
     mutate GFXX gfx_ext.blood 'region_union(d.cur, d.prev)' 'region_union(d.cur, d.cur)' 2
     mutate GFXX gfx_ext.blood 'bw_put(mut bw, 2, 2)' 'bw_put(mut bw, 1, 2)' 40
     mutate GPOS font_gpos.blood 'let lkup_off = gpos_u16_be(tbl, 8)' 'let lkup_off = gpos_u16_be(tbl, 6)' 1

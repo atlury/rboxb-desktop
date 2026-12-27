@@ -202,7 +202,7 @@ fn fb_paint_span(mut fb:Framebuffer,off:u64,bytes:u64,color:Rgba,coverage:[u8]) 
                 }
                 if c.a!=255 {
                     let v=pin.load_u32_le(p)
-                    c=blend_over(Rgba { r:(v&255).to_u8(),g:((v>>8)&255).to_u8(),b:((v>>16)&255).to_u8() },color)
+                    c=blend_over(Rgba { r:(v&255).to_u8(),g:((v>>8)&255).to_u8(),b:((v>>16)&255).to_u8() },c)
                 }
                 if !pin.store_u32_le(p,opaque_word(c)) { fb.failed=true; break }
                 p+=4

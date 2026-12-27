@@ -5,7 +5,7 @@ use_host
 olo=$(cd "$(dirname "$1")" && pwd -P)/${1##*/}
 daemon=$desktop/platform/olo_daemon.sh
 socket_session() (
-    local dir socket server= slow=
+    local dir socket server= slow= target=$olo
     dir=$(mktemp -d /tmp/rbd-olo.XXXXXXXX)
     socket=$dir/agent
     cleanup_agent() {
@@ -15,16 +15,43 @@ socket_session() (
     }
     trap cleanup_agent EXIT
     mkfifo "$dir/ready" "$dir/connected" "$dir/hold"
-    bash "$daemon" serve "$olo" "$socket" >"$dir/ready" &
+    if [[ ${1:-} == busy ]]; then
+        target=$dir/blocked
+        cat >"$target" <<'BLOCKED'
+#!/bin/bash
+set -eu
+while IFS= read -r request; do
+    if [[ $request == hold ]]; then
+        printf 'connected\n' >"${0%/*}/connected"
+        IFS= read -r -t 5 release <"${0%/*}/hold"
+    fi
+    printf 'done\nEND\n'
+done
+BLOCKED
+        chmod 700 "$target"
+    fi
+    bash "$daemon" serve "$target" "$socket" >"$dir/ready" &
     server=$!
     IFS= read -r -t 10 line <"$dir/ready"
     [[ $line == *listening* ]]
     exec 9<>"$dir/hold"
+    send() { bounded 10 bash "$daemon" send "$socket" "$@"; }
+    if [[ ${1:-} == busy ]]; then
+        exec 8<>"$dir/connected"
+        "$RBD_HOST" agent-send "$socket" hold 8>&- 9>&- >"$dir/reply" &
+        slow=$!
+        IFS= read -r -t 5 line <&8
+        [[ $line == connected && $(send tree) == 'err busy' ]]
+        printf 'release\n' >&9
+        wait "$slow"
+        slow=
+        [[ $(cat "$dir/reply") == done && $(send tree) == done ]]
+        return
+    fi
     "$RBD_HOST" agent-partial "$socket" tree <&9 9>&- >"$dir/connected" &
     slow=$!
     IFS= read -r -t 10 line <"$dir/connected"
     [[ $line == connected ]]
-    send() { bounded 10 bash "$daemon" send "$socket" "$@"; }
     [[ $(send set 1 '7+5=') == *display=12* ]]
     [[ $(send look 0) == *denied:agent-scope* ]]
     [[ $(send give 1) == *denied:agent-scope* ]]
@@ -44,6 +71,7 @@ socket_session() (
     echo 'Private agent socket OK (partial client, isolation, persistent state, shutdown)'
 )
 socket_session
+socket_session busy
 bounded 15 "$olo" >"$work/out"
 [[ $(head -n 1 "$work/out") == 'start screen=1 controller=agent size=640x400' ]]
 grep '^node screen=1 ' "$work/out" >"$work/nodes"

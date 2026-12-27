@@ -1,0 +1,41 @@
+namespace rbd
+
+// Match the Linux panel's size-sealed shared memory and test the pin path
+// separately from fb_new's private Bytes. Leave sentinel pixels on both ends.
+extern service SurfaceFixture {
+    fn memory(name:std.ffi.CStr,flags:u32)->i32 fails { std.os.Errno } = "memfd_create"
+    fn size(fd:i32,len:i64)->i32 fails { std.os.Errno } = "ftruncate"
+}
+fn check_surface()->bool needs { SurfaceFixture,std.os.Libc,std.sys.Fs } fails { std.os.Errno,std.sys.IoError } {
+    let raw=SurfaceFixture.memory(c"rbd-coverage",3)?
+    let fd=std.os.from_raw(raw)
+    defer std.os.close(move fd)?
+    let _=SurfaceFixture.size(raw,48)?
+    let _=std.os.Libc.fcntl(raw,1033,7)? // F_ADD_SEALS, SEAL | SHRINK | GROW
+    let map=std.sys.mmap_shm_rw_fd(fd)?
+    defer std.SharedReadWriteMap.close(move map)?
+    let fb=Framebuffer { width:6,height:2,pixels:std.bytes.Bytes.new(),surface:map.handle() }
+    let clip=fb_bounds(fb)
+    let bg=Rgba { r:11,g:33,b:55 }
+    let coverage=[0u8,64u8,128u8,255u8]
+    for a:u8 in [0u8,64u8,128u8,255u8] {
+        fb_fill_rect(mut fb,clip,clip,bg)
+        fb_coverage_row(mut fb,1,1,Rgba {r:211,g:168,b:232,a},coverage)
+        if fb.failed { return false }
+        let .Some(pin)=fb.surface.try_pin() else { return false }
+        let ok=true
+        for i:u64 in 0..12 {
+            let weight=if i>=7 && i<11 { coverage[i-7].to_u32() } else { 0u32 }
+            let ink=Rgba {r:211,g:168,b:232,a:((a.to_u32()*weight+127)/255).to_u8()}
+            if pin.load_u32_le(4*i)!=opaque_word(blend_over(bg,ink)) { ok=false }
+        }
+        std.SharedRwPin.release(move pin)
+        if !ok { return false }
+    }
+    true
+}
+pub fn main()->u8 needs { std.os.Libc,std.sys.Fs } {
+    provide { SurfaceFixture } {
+        try { if check_surface()? { 0u8 } else { 1u8 } } catch { _=>1u8 }
+    }
+}

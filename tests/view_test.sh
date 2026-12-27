@@ -56,7 +56,7 @@ shot() {
     [[ $who == "$app" && $fmt == "$expected" && -z $extra ]]
     if [[ -n $cached ]]; then [[ $version == "$cached" && $n == 0 ]]; return; fi
     ((n>0))
-    head -c "$n" <&6 >"$work/frame"
+    "$RBD_HOST" exact "$n" <&6 >"$work/frame"
     [[ $(length "$work/frame") == "$n" ]]
     if [[ $fmt == rgba ]]; then
         ((n==w*h*4))
@@ -96,7 +96,7 @@ capture() {
     until_row 'screen '
     read -r tag fmt n extra <<<"$line"
     [[ $fmt == "$screen" && -z $extra ]]
-    head -c "$n" <&6 >"$work/frame"
+    "$RBD_HOST" exact "$n" <&6 >"$work/frame"
     [[ $(length "$work/frame") == "$n" ]]
     w=1280; h=800; emit_view desktop
     app=4; name=DeskCalc

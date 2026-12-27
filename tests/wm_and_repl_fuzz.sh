@@ -106,10 +106,16 @@ for ((step=0;step<400;step++)); do
 done
 send quit bye
 exec 6>&- 7<&-
-(sleep 10; kill -KILL "$pid" 2>/dev/null || :) & timer=$!
-wait "$pid"
-kill "$timer" 2>/dev/null || :
+# Keep the timeout in this shell so no watchdog or sleeper survives the REPL.
+deadline=$((SECONDS+10))
+while kill -0 "$pid" 2>/dev/null; do
+    ((SECONDS<deadline)) || fail_build 'Timed out waiting for the REPL to exit'
+    sleep .02
+done
+status=0
+wait "$pid" || status=$?
 trap 'rm -rf -- "$work"' EXIT
+((status==0)) || fail_build "REPL exited $status"
 wire=
 if [[ $# -ge 2 ]]; then
     bash "$suite/peers.sh" bad "$2"

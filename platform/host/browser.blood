@@ -59,17 +59,32 @@ fn clients(n:u64) -> Vec<Client> {
     for i:u64 in 0..n { v.push(Client {}) };v
 }
 fn drop_client(mut c:Client) needs { std.os.Libc } { close(c.fd);c=Client {} }
-fn accept_one(listener:std.os.Fd,mut list:Vec<Client>,ms:u64) needs { Host,std.os.Libc } fails { std.os.Errno } {
-    let fd=std.os.accept(listener)?
-    let c=Client { fd:std.os.into_raw(move fd),end:now()?+ms }
+fn best_effort(fd:i32,msg:[u8]) needs { std.os.Libc } {
+    if msg.len>0 { let _=(try std.os.Libc.write(fd,msg)).ok() }
+}
+fn accept_one(listener:std.os.Fd,mut list:Vec<Client>,ms:u64,busy:[u8]) needs { Host,std.os.Libc } fails { std.os.Errno } {
+    let end=now()?+ms
+    let fd=try { std.os.accept(listener)? } catch {
+        std.os.Errno { code }=>{
+            // Return to poll so deadlines and existing connections still run.
+            if code==std.os.EINTR || code==std.os.EAGAIN || code==std.os.ECONNABORTED ||
+                code==std.os.ECONNRESET || code==std.os.EPROTO || code==std.os.ENOPROTOOPT ||
+                code==std.os.ENETUNREACH || code==std.os.EHOSTUNREACH { return }
+            fail std.os.Errno { code }
+        },
+    }
+    let raw=std.os.into_raw(move fd)
+    let keep=false
+    defer { if !keep { close(raw) } }
+    std.os.fcntl_nonblocking(raw,true)?
     for i:u64 in 0..list.len() {
         if list[i].fd<0 {
-            list[i]=c
-            std.os.fcntl_nonblocking(list[i].fd,true)?
+            list[i]=Client { fd:raw,end }
+            keep=true
             return
         }
     }
-    close(c.fd)
+    best_effort(raw,busy)
 }
 fn response(fd:i32,extra:str) needs { Host,std.os.Libc } fails { std.os.Errno } {
     let b=bytes(b"HTTP/1.1 200 OK\r\nConnection: close\r\nCache-Control: no-store\r\n")
@@ -143,6 +158,7 @@ fn browser(cfg:Config,link:Child) needs { Host,std.os.Libc,std.sys.Env } fails {
     let auth=std.text.concat("Bearer ",token)
     let listener=std.os.tcp_listen(0x7f000001,0,12)?
     defer std.os.close_quiet(move listener)
+    std.os.set_nonblocking(listener)?
     let host=std.text.concat("127.0.0.1:",decimal(std.os.port_of(listener)?.to_u64()))
     let url=bytes(b"http://");url.push_str(host);url.push_bytes(b"/#");url.push_str(token);url.push_byte(10)
     output(1,url.view_of())?
@@ -162,7 +178,7 @@ fn browser(cfg:Config,link:Child) needs { Host,std.os.Libc,std.sys.Env } fails {
         let _=poll(mut f,14,end)?
         let t=now()?
         if deadline!=0 && t>=deadline { fail expired() }
-        if f.items[0].revents!=0 { accept_one(listener,mut list,5000)? }
+        if f.items[0].revents!=0 { accept_one(listener,mut list,5000,b"")? }
         for i:u64 in 0..12 {
             if list[i].fd<0 { continue }
             let input=f.items[i+2].revents!=0

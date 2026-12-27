@@ -41,6 +41,16 @@ docker run -i --rm --network=none -e BLOOD_THREADS=2 -e BLOOD_JOBS=2 \
     (cd "$tmp/pkg-rbd-core" && blood test)
     (cd "$tmp/pkg-rbd-pqc-wire" && blood test)
     (cd "$tmp/pkg-rbd-mldsa" && blood test)
+    echo "=== Shared surface alpha and coverage ==="
+    surface="$tmp/pkg-shared-surface"
+    mkdir "$surface"
+    cp "$tmp/pkg-rbd-render"/*.blood "$surface/"
+    cp /work/tests/shared_surface.blood "$surface/render_main.blood"
+    cat > "$surface/package.blood" <<EOF
+Package { name:"rbd",entry:"rbd.main",caps:[.Fs],ffi:Ffi { symbols:["memfd_create","ftruncate"] } }
+EOF
+    (cd "$surface" && blood check && blood build --release --opt z -o "$tmp/bin/shared-surface")
+    "$tmp/bin/shared-surface"
     echo "=== Runtime Suites ==="
     export RBD_HOST="$tmp/bin/rbd-host" RBD_ORACLE="$tmp/fixture"
     bash /work/platform/host.sh "$RBD_HOST"

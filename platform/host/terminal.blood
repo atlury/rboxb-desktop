@@ -39,6 +39,14 @@ fn pty_check() needs { Host,std.os.Libc,std.sys.Env } fails { std.os.Errno } {
     refuse_pty(["/bin/bash","-c","printf '%070000d' 0"],5000,std.os.EFBIG)?
     refuse_pty(["/nonexistent/desktop-test"],5000,std.os.ENOENT)?
     refuse_pty(["/bin/bash","-c","exec sleep 5"],100,std.os.ETIMEDOUT)?
+    // An exited leader must not leave a descendant holding a writer.
+    let f=pipe()?
+    defer both(f)
+    let p=spawn(["/bin/bash","-c","trap '' HUP TERM; sleep 5 & exit 0"],[0,f.wr,2],"",[],true)?
+    defer stop(mut p)?
+    close(f.wr);f.wr= -1
+    require(wait_for(mut p,now()?+2000)?==0)?
+    require(read_limit(f.rd,1,now()?+1000)?.len()==0)?
 }
 
 fn cache(root:str,name:str) needs { Host,std.os.Libc } fails { std.os.Errno } {

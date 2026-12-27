@@ -207,6 +207,10 @@ fn reaped(mut p:Child) -> bool needs { Host } fails { std.os.Errno } {
         std.os.Errno { code }=>{ if code==std.os.EINTR { return false };fail std.os.Errno { code } },
     }
     if n==0 { return false }
+    // A SETSID child can exit before the PTY reader or before stop(). Its
+    // descendants can still hold the slave or another inherited writer.
+    // Finish this private group immediately, before discarding its ID.
+    if p.group && n>1 { let _=Host.kill(-n,9) }
     p.pid=0
     p.code=if word.n&127==0 { (word.n>>8)&255 } else { 128+(word.n&127) }
     true
@@ -220,18 +224,24 @@ fn stop(mut p:Child) needs { Host,std.os.Libc } fails { std.os.Errno } {
     defer { close(p.out);p.out= -1 }
     if reaped(mut p)? { return }
     // Drain a potentially full pipe while reaping, then escalate within 2s.
-    let _=Host.kill(if p.group { -p.pid } else { p.pid },if p.group { 9 } else { 15 })
+    let target=if p.group && p.pid>1 { -p.pid } else { p.pid }
+    let _=Host.kill(target,15)
     let end=now()?+2000
     let buf:[u8;8192]=[0u8;8192]
     while !reaped(mut p)? {
         if now()?>=end {
-            let _=Host.kill(p.pid,9)
+            let _=Host.kill(target,9)
             let _=wait_for(mut p,now()?+3000)?
             break
         }
         if p.out<0 { pause(2)?;continue }
         if ready(p.out,1,now()?+10)? {
-            let n=try { std.os.Libc.read(p.out,mut buf)? } catch { _=>0i64 }
+            let n=try { std.os.Libc.read(p.out,mut buf)? } catch {
+                std.os.Errno { code }=>{
+                    if code==std.os.EINTR || code==std.os.EAGAIN { continue }
+                    0i64
+                },
+            }
             if n==0 { close(p.out);p.out= -1 }
         }
     }

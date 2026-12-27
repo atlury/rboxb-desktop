@@ -4,7 +4,7 @@ source "$(dirname "$0")/peers.sh"
 [[ $# == 1 ]] || fail_build "Usage: $0 WIRE_PEER"
 if [[ $1 != --attached ]]; then
     prepare_peers pair "$1"
-    bounded 35 "$work/pairs" pair "$suite/pqc_ipc_test.sh"
+    bounded 35 "$work/pairs" pair "$suite/pqc_ipc_test.sh" 3</dev/null 4</dev/null
     exit
 fi
 attached_peers pair

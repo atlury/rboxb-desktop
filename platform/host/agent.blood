@@ -65,6 +65,7 @@ fn serve_agent(exe:str,path:str,parent:str) needs { Host,std.os.Libc,std.sys.Env
     defer std.os.close_quiet(move listener)
     let ino=std.sys.stat_ino(std.os.lstat(path)?)
     defer cleanup_socket(path,ino)
+    std.os.set_nonblocking(listener)?
     let p=child([exe.clone(),"--agent-repl"],[],"",[])?
     defer stop(mut p)?
     let blocked=Signals {};let prior=Signals {}
@@ -89,7 +90,7 @@ fn serve_agent(exe:str,path:str,parent:str) needs { Host,std.os.Libc,std.sys.Env
         }
         let _=poll(mut f,10,end)?
         let t=now()?
-        if f.items[0].revents!=0 { accept_one(listener,mut list,2000)? }
+        if f.items[0].revents!=0 { accept_one(listener,mut list,2000,b"err busy\n")? }
         for i:u64 in 0..8 {
             if list[i].fd<0 || i==owner { continue }
             if t>=list[i].end { drop_client(mut list[i]);continue }
@@ -97,7 +98,7 @@ fn serve_agent(exe:str,path:str,parent:str) needs { Host,std.os.Libc,std.sys.Env
             let complete=try { line_from(mut list[i])? } catch { _=>{ drop_client(mut list[i]);continue } }
             if !complete { continue }
             if owner<8 {
-                let _=(try write_all(list[i].fd,b"err busy\n",now()?+2000)).ok()
+                best_effort(list[i].fd,b"err busy\n")
                 drop_client(mut list[i]);continue
             }
             owner=i;list[i].end=now()?+5000;response=Exchange {}

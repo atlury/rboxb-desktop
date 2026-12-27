@@ -147,10 +147,13 @@ if [[ $# == 1 && $1 == --session ]]; then
     done
     evaluate 'return rbdDesktop.tree().controls[0].value==="12" && !rbdDesktop.click("0.0","7")'
     if visible '#play'; then
+        # Simulate an inactive tab whose animation callbacks stop arriving.
+        evaluate 'window.savedPaint=window.requestAnimationFrame;window.requestAnimationFrame=()=>0;return true'
         click '#play'
         wait_visible '#film[data-frame]'
         click '#dismiss'
         expect_text '#source' equals Finished 3
+        evaluate 'window.requestAnimationFrame=window.savedPaint;delete window.savedPaint;return true'
         expect_text '#state' includes Live
         echo 'Media stop with continued desktop access OK'
     fi

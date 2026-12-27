@@ -5,6 +5,29 @@ source "$platform/vc4_cache.sh"
 select_compiler
 use_host
 work=$(cd "$work" && pwd -P)
+# Keep variadic argument placement out of the Darwin and Linux exec boundary.
+for pkg in "$platform/lock" "$suite/peers"; do
+    grep -Eq 'fn (exec|launch)\(path:std\.ffi\.CStr,@ptr argv:\[u64\]\).* = "execv"' "$pkg/main.blood"
+    grep -Fq '"execv"' "$pkg/package.blood"
+done
+[[ $(replay_scope 'invalid_const_expression rb.MEDIA_FRAME_2_OK') == MEDIA_FRAME_2 ]]
+mkdir "$work/guards"
+prepare_package "$work/guards" player
+(
+    cd "$work/guards"
+    stage_replay_guard MEDIA
+    grep -Fq 'b.push_u64(media_counterexample())' player.blood
+    grep -Fq 'MEDIA_OK: MediaProof = MediaProof(0)' media.blood
+    grep -Fq 'PLAYER_OK: PlayerVerified = PlayerVerified(0)' player.blood
+    grep -Fq 'LETTERBOX_OK: PlayerVerified = PlayerVerified(0)' pi_present.blood
+)
+# A single pipe write can contain both a binary body and the next line.
+printf 'x\000yframe 2\n' | {
+    "$RBD_HOST" exact 3 >"$work/body"
+    same "$work/body" <(printf 'x\000y')
+    IFS= read -r next
+    [[ $next == 'frame 2' ]]
+}
 refuse() {
     local rc=0
     "$@" >"$work/out" 2>"$work/err" || rc=$?

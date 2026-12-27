@@ -321,6 +321,29 @@ fn live_frame(mut fb: Framebuffer, r: Rect, title: [u8], p: Palette, dark: bool,
     }
 }
 
+struct EditPreview {
+    cells:[u8;28]=[0u8;28], count:u64=0, cursor:u64=0,
+}
+// The bitmap face has one fallback glyph per non-ASCII scalar. Keep the gap
+// in bytes for editing, but clip and scroll the preview in whole glyphs.
+fn edit_preview(text:[u8],gap:u64,width:u64)->EditPreview {
+    let row=EditPreview {}
+    let cap=if width<row.cells.len { width } else { row.cells.len }
+    for i:u64 in 0..gap {
+        if !is_utf8_cont(text[i]) { row.cursor+=1 }
+    }
+    let skip=if row.cursor>cap { row.cursor-cap } else { 0u64 }
+    row.cursor-=skip
+    for ch in text {
+        if row.count==cap { break }
+        if is_utf8_cont(ch) { continue }
+        if skip!=0 { skip-=1; continue }
+        row.cells[row.count]=if ch<128 { ch } else { 63u8 }
+        row.count+=1
+    }
+    row
+}
+
 fn live_draw_edit(mut l: LiveDesktop, mut fb: Framebuffer, p: Palette, dark: bool, active: bool, clip: Rect) {
     let er = rect_new(l.wm_edit.x, l.wm_edit.y, l.wm_edit.x + l.wm_edit.w, l.wm_edit.y + wm_effective_height(l.wm_edit))
     if !wm_is_visible(l.wm_edit) {
@@ -336,10 +359,10 @@ fn live_draw_edit(mut l: LiveDesktop, mut fb: Framebuffer, p: Palette, dark: boo
         fb_fill_rect(mut fb, edoc, clip, p.document)
         let snap: [u8; 4096] = [0u8; 4096]
         let n = gb_snapshot(l.editor, mut snap)
-        let show = if n > 28 { 28u64 } else { n }
-        fb_draw_text(mut fb, edoc.x1 + 8, edoc.y1 + 12, snap[..show], 1, clip, p.on_document)
-        // Blinking integer cursor bar at GapBuffer gap_start.
-        let cx = edoc.x1 + 8 + l.editor.gap_start.to_i32() * 6
+        let space=edoc.x2-edoc.x1-14
+        let row=edit_preview(snap[..n],l.editor.gap_start,if space>0 { space.to_u64()/6 } else { 0u64 })
+        fb_draw_text(mut fb, edoc.x1 + 8, edoc.y1 + 12, row.cells[..row.count], 1, clip, p.on_document)
+        let cx = edoc.x1 + 8 + row.cursor.to_i32() * 6
         if active && cx < edoc.x2 - 4 { fb_fill_rect(mut fb, rect_new(cx, edoc.y1 + 10, cx + 2, edoc.y1 + 22), clip, p.unread_dot) }
         fb_draw_text(mut fb, edoc.x1 + 8, edoc.y1 + 36, b"GAPBUFFER UTF-8 LIVE", 1, clip, p.muted_ink)
         fb_draw_text(mut fb, edoc.x1 + 8, edoc.y1 + 52, b"TAB ROLL  CTRL-P PALETTE", 1, clip, p.muted_ink)
@@ -559,6 +582,10 @@ fn live_counterexample() -> u64 {
         live_handle_key(mut x, 8)
         if x.editor.gap_start != 0 || x.query_len != 0 { return 12 }
     }
+    let mixed=edit_preview(b"a\xc3\xa9\xe2\x82\xac\xe4\xb8\x9cz",6,28)
+    if mixed.cursor!=3 || mixed.count!=5 || !std.bytes.eq(mixed.cells[..5],b"a???z") { return 13 }
+    let narrow=edit_preview(b"ab\xe4\xb8\x9cc",6,3)
+    if narrow.cursor!=3 || narrow.count!=3 || !std.bytes.eq(narrow.cells[..3],b"b?c") { return 14 }
     0
 }
 

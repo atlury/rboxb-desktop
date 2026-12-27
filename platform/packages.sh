@@ -155,37 +155,41 @@ prepare_package() {
         *) desktop_package "$@" ;;
     esac
 }
-# Only invoke this function inside a private, discarded copy.
-replay_guard() {
-    local scope=$1 call= model= entry= file match
-    local guard='^const ([A-Za-z0-9_]+)_OK:[[:blank:]]*Verified[[:blank:]]*=[[:blank:]]*Verified\(([a-zA-Z0-9_]+_counterexample\(\))\)'
-    case $scope in
-        MEDIA) model=media ;;
-        MIX) model=mixer ;;
-        STREAM) model=scanlines ;;
-        PLAYER) model=player; entry=player.blood ;;
-        LETTERBOX) model=pi_present; entry=player.blood ;;
-    esac
-    if [[ -n $model ]]; then
-        call=$(printf '%s' "$scope" | tr A-Z a-z)_counterexample'()'
-        entry=${entry:-stream.blood}
-        replace_once "$model.blood" "($call)" '(0)'
-    else
-        for file in *.blood; do
-            if grep -Fq 'pub fn main()' "$file"; then entry=$file; fi
-            if grep -Eq "$guard" "$file"; then
-                match=$(sed -nE "s/$guard.*/\\1 \\2/p" "$file" | sed -n "s/^$scope //p")
-                if [[ -n $match ]]; then call=$match; fi
-                sed -E "s/$guard/const \\1_OK: Verified = Verified(0)/" "$file" >guard.tmp
-                mv guard.tmp "$file"
+# Only invoke this function inside a private, discarded package. Diagnostic
+# replays must neutralize every co-resident gate before evaluating one witness.
+stage_replay_guard() {
+    local scope=$1 call= entry= model= file match ns owner
+    local type='(Verified|MediaProof|PlayerVerified|StreamProof)'
+    local guard="^const ([A-Za-z0-9_]+)_OK:[[:blank:]]*$type[[:blank:]]*=[[:blank:]]*$type"'\(([a-zA-Z0-9_]+_counterexample\(\))\)'
+    [[ $scope =~ ^[A-Z0-9_]+$ ]] || fail_build 'Invalid replay scope'
+    for file in *.blood; do
+        if grep -Eq '^pub fn main\(' "$file"; then
+            [[ -z $entry ]] || fail_build 'Multiple replay entry points'
+            entry=$file
+        fi
+        if grep -Eq "$guard" "$file"; then
+            match=$(sed -nE "s/$guard.*/\\1 \\4/p" "$file" | sed -n "s/^$scope //p")
+            if [[ -n $match ]]; then
+                [[ -z $call && $match != *$'\n'* ]] || fail_build "Ambiguous replay guard $scope"
+                call=$match; model=$file
             fi
-        done
-    fi
+            sed -E "s/$guard/const \\1_OK: \\2 = \\2(0)/" "$file" >guard.tmp
+            mv guard.tmp "$file"
+        fi
+    done
     [[ -n $entry && -n $call ]] || fail_build "Missing replay entry for $scope"
     if ! grep -Fq .Stdio package.blood; then
-        replace_once package.blood 'caps: [' 'caps: [.Stdio, '
+        sed -E 's/(caps:[[:blank:]]*\[)/\1.Stdio, /' package.blood >guard.tmp
+        grep -Fq .Stdio guard.tmp || fail_build 'Missing package capabilities'
+        mv guard.tmp package.blood
     fi
-    sed '/pub fn main()/,$d' "$entry" >main.tmp
+    ns=$(sed -n 's/^namespace //p' "$entry")
+    owner=$(sed -n 's/^namespace //p' "$model")
+    if [[ $owner != "$ns" ]]; then
+        printf '\npub fn replay_guard_value() -> u64 { %s }\n' "$call" >>"$model"
+        call="$owner.replay_guard_value()"
+    fi
+    sed '/^pub fn main(/,$d' "$entry" >main.tmp
     cat >>main.tmp <<BLOOD
 pub fn main() -> u8 needs { std.sys.Stdio } {
     let b=std.bytes.Bytes.new()
@@ -194,8 +198,16 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
 }
 BLOOD
     mv main.tmp "$entry"
+}
+replay_guard() {
+    stage_replay_guard "$1"
     bounded "$compile_time" "$compiler" build --release --opt z -o witness >/dev/null
     bounded 10 ./witness
+}
+replay_scope() {
+    local re='([A-Z][A-Z0-9_]*)_OK'
+    [[ $1 =~ $re ]] || return 1
+    printf '%s\n' "${BASH_REMATCH[1]}"
 }
 blood_in() (
     local dir=$1 output scope
@@ -204,9 +216,7 @@ blood_in() (
     if ! output=$(bounded "$compile_time" "$compiler" "$@" 2>&1); then
         printf '%s\n' "$output" >&2
         if [[ $output == *invalid_const_expression* ]]; then
-            local re='([A-Z0-9]+)_OK'
-            if [[ $output =~ $re ]]; then
-                scope=${BASH_REMATCH[1]}
+            if scope=$(replay_scope "$output"); then
                 printf 'Counterexample %s ' "$scope" >&2
                 replay_guard "$scope" >&2
                 echo >&2
