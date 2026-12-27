@@ -3,7 +3,7 @@ set -eu
 umask 077
 cd "$(dirname "$0")"
 [ "$(uname -sm)" = "Darwin arm64" ] || { echo "Requires macOS arm64" >&2; exit 1; }
-compiler=$(python3 -B toolchain.py)
+compiler=$(bash toolchain.sh)
 RBD_LEAN=$(ELAN_TOOLCHAIN=leanprover/lean4:v4.37.1 elan which lean)
 export RBD_LEAN
 work=$(mktemp -d "${TMPDIR:-/tmp}/rbd-verify.XXXXXXXX")
@@ -13,6 +13,6 @@ export HOME="$work" XDG_CACHE_HOME="$work/.cache" BLOOD_TOOLCHAIN=local BLOOD_TO
 unset BLOOD_STD_SNAPSHOT BLOOD_DB
 export BLOOD_CACHE_DIR="$work/cache" BLOOD_STD_STORE="$compiler/std-store"
 export PATH="$compiler:$PATH"
-python3 -B tests/integration_packages.py "$work"
+bash tests/integration_packages.sh "$work"
 for pkg in "$work"/gate-*; do (cd "$pkg" && blood check && blood test && blood build --release --emit ir -o ir); done
-python3 -B -u build.py
+bash build.sh

@@ -1,0 +1,21 @@
+namespace buildlock
+// Lock the release directory itself. Carry the descriptor through exec so
+// the lock covers the last rename and is released even after a signal.
+extern service Guard {
+    fn open(path:std.ffi.CStr,flags:i32,...mode:i32)->i32 = "open"
+    fn acquire(fd:i32,op:i32)->i32 = "flock"
+    fn exec(path:std.ffi.CStr,...name:std.ffi.CStr,file:std.ffi.CStr,mode:std.ffi.CStr,end:u64)->i32 = "execl"
+}
+fn run(dir:[u8],script:[u8])->u8 needs { Guard,std.mem.Arena } {
+    let target=try { std.ffi.CStr.from_bytes(dir)? } catch { _=>return 1 }
+    let file=try { std.ffi.CStr.from_bytes(script)? } catch { _=>return 1 }
+    let fd=Guard.open(target,1048832,0) // Darwin O_DIRECTORY|O_NOFOLLOW
+    if fd<0 || Guard.acquire(fd,6)!=0 { return 1 }
+    let _=Guard.exec(c"/bin/bash",c"bash",file,c"--locked",0)
+    1
+}
+pub fn main()->u8 needs { std.sys.Env } {
+    let args=std.os.args_bytes()
+    if args.len()!=2 { return 2 }
+    provide { Guard,std.mem.Arena } { run(args[0].view_of(),args[1].view_of()) }
+}

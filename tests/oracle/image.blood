@@ -1,0 +1,132 @@
+namespace oracle
+
+fn big(mut b:std.bytes.Bytes,n:u64) {
+    for i:u64 in 0..4 { b.push_byte(((n>>(24-8*i))&255).to_u8()) }
+}
+fn chunk(mut out:std.bytes.Bytes,name:[u8],payload:[u8]) {
+    big(mut out,payload.len)
+    let start=out.len()
+    out.push_bytes(name)
+    out.push_bytes(payload)
+    let check=crc(out.view_of()[start..])
+    big(mut out,check)
+}
+fn stored(x:[u8])->std.bytes.Bytes {
+    let out=std.bytes.Bytes.new()
+    out.push_bytes(b"\x78\x01")
+    let i=0u64
+    loop {
+        let n=std.num.min(65535u64,x.len-i)
+        out.push_byte(if i+n==x.len { 1u8 } else { 0u8 })
+        out.push_byte((n&255).to_u8())
+        out.push_byte((n>>8).to_u8())
+        out.push_byte(((65535-n)&255).to_u8())
+        out.push_byte(((65535-n)>>8).to_u8())
+        out.push_bytes(x[i..i+n])
+        i+=n
+        if i==x.len { break }
+    }
+    big(mut out,adler(x))
+    out
+}
+fn rgb_png(data:[u8],mut out:std.bytes.Bytes)->bool {
+    if data.len!=1280*800*3 { return false }
+    let rows=std.bytes.Bytes.new()
+    for y:u64 in 0..800 {
+        rows.push_byte(0)
+        rows.push_bytes(data[3840*y..3840*(y+1)])
+    }
+    out.push_bytes(b"\x89PNG\r\n\x1a\n")
+    chunk(mut out,b"IHDR",b"\0\0\x05\0\0\0\x03\x20\x08\x02\0\0\0")
+    let blocks=stored(rows.view_of())
+    chunk(mut out,b"IDAT",blocks.view_of())
+    chunk(mut out,b"IEND",b"")
+    true
+}
+fn crop(data:[u8],mut out:std.bytes.Bytes,primary:bool)->bool {
+    let pos=0u64
+    let values=[0u64;4]
+    for i:u64 in 0..4 {
+        while pos<data.len && data[pos]<=32 { pos+=1 }
+        let start=pos
+        while pos<data.len && data[pos]>32 { pos+=1 }
+        if pos==start || pos==data.len { return false }
+        if i==0 && !std.bytes.eq(data[start..pos],b"P6") { return false }
+        values[i]=number(data[start..pos])
+    }
+    let w=values[1]
+    let h=values[2]
+    if w<1280 || w>8192 || h<800 || h>8192 || values[3]!=255 { return false }
+    if primary && (w!=1280 || h!=800) { return false }
+    let rgb=data[pos+1..]
+    if rgb.len!=w*h*3 { return false }
+    let light=0u64
+    let k=0u64
+    while k<rgb.len { if rgb[k]>40 { light+=1 }; k+=97 }
+    if light<=500 { return false }
+    for y:u64 in 0..800 {
+        let start=3*(((h-800)/2+y)*w+(w-1280)/2)
+        out.push_bytes(rgb[start..start+3840])
+    }
+    true
+}
+
+fn scale(x:[u8],mut out:std.bytes.Bytes)->bool {
+    if x.len!=640*400*4 { return false }
+    for y:u64 in 0..400 {
+        for j:u64 in 0..2 {
+            for i:u64 in 0..640 {
+                let p=(y*640+i)*4
+                out.push_bytes(x[p..p+4])
+                out.push_bytes(x[p..p+4])
+            }
+        }
+    }
+    true
+}
+fn stripe_ok(x:[u8],frame:u64)->bool {
+    if x.len!=1920*1080 || frame>=360 { return false }
+    let left=frame*1888/359
+    for i:u64 in 0..x.len {
+        let pos=i%1920
+        if (x[i]>=216)!=(pos>=left && pos<left+32) { return false }
+    }
+    true
+}
+fn sweep(synthetic:bool)->u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let chunk=std.bytes.Bytes.new()
+    let frame=std.bytes.Bytes.new()
+    let size=1920u64*1080
+    let count=0u64
+    while count<360 {
+        if synthetic {
+            let left=count*1888/359
+            let row=std.bytes.Bytes.new()
+            row.resize(left,96)
+            row.resize(left+32,232)
+            row.resize(1920,144)
+            for j:u64 in 0..1080 { frame.push_bytes(row.view_of()) }
+            std.sys.Stdio.write_out(frame.view_of())?
+            count+=1
+            frame.clear()
+            continue
+        }
+        chunk.clear()
+        let n=std.sys.Stdio.read_in(mut chunk)?
+        if n==0 { return 1 }
+        let i=0u64
+        while i<n {
+            let take=std.num.min(size-frame.len(),n-i)
+            frame.push_bytes(chunk.view_of()[i..i+take])
+            i+=take
+            if frame.len()==size {
+                if !stripe_ok(frame.view_of(),count) { return 1 }
+                count+=1
+                frame.clear()
+            }
+        }
+    }
+    chunk.clear()
+    if !synthetic && (frame.len()!=0 || std.sys.Stdio.read_in(mut chunk)?!=0) { return 1 }
+    0
+}

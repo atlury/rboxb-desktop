@@ -16,20 +16,30 @@ flock -n 9 || exit 1
 running() { grep -q "^$old[[:space:]]*running[[:space:]]" /run/rust-init/status; }
 running
 # Toybox lacks --strict. Reject malformed, extra and missing records first.
-python3 -IS -c '
-import os, re, stat
-names=set("rbd-session trial rboxb/uname rboxb/date rboxb/id rboxb/uptime rboxb/whoami".split())
-if os.path.lexists("rbd-audio"):
-    a=os.lstat("rbd-audio")
-    if not stat.S_ISREG(a.st_mode) or a.st_uid or a.st_nlink!=1 or stat.S_IMODE(a.st_mode)!=0o755:
-        raise SystemExit("invalid audio worker")
-    names.add("rbd-audio")
-for line in open("SHA256SUMS",encoding="ascii"):
-    m=re.fullmatch(r"[a-f0-9]{64}  (\S+)\n?",line)
-    if not m or m[1] not in names: raise SystemExit("invalid trial manifest")
-    names.remove(m[1])
-if names: raise SystemExit("incomplete trial manifest")
-'
+export LC_ALL=C
+must='rbd-session trial rboxb/uname rboxb/date rboxb/id rboxb/uptime rboxb/whoami'
+if test -e rbd-audio || test -L rbd-audio; then
+    test -f rbd-audio && test ! -L rbd-audio || exit 1
+    test "$(stat -c '%u:%h:%a' rbd-audio)" = 0:1:755
+    must="$must rbd-audio"
+fi
+test -f SHA256SUMS && test ! -L SHA256SUMS || exit 1
+# Reject NULs before the shell reads individual records.
+test "$(wc -c <SHA256SUMS)" -eq "$(tr -d '\000' <SHA256SUMS | wc -c)"
+seen=' '
+while IFS= read -r row || test -n "$row"; do
+    hash=${row%% *}
+    test "${#hash}" -eq 64
+    case $hash in *[!0-9a-f]*) exit 1 ;; esac
+    file=${row#"$hash  "}
+    case $file in ''|*' '*) exit 1 ;; esac
+    case " $must " in *" $file "*) ;; *) exit 1 ;; esac
+    case $seen in *" $file "*) exit 1 ;; esac
+    seen="$seen$file "
+done <SHA256SUMS
+for file in $must; do
+    case $seen in *" $file "*) ;; *) exit 1 ;; esac
+done
 sha256sum -c SHA256SUMS
 for tool in uname date id uptime whoami; do
     test "$(stat -c '%u:%a' "rboxb/$tool")" = 0:755
@@ -128,47 +138,34 @@ for i in $(seq 1 15); do
             child=
             return "$rc"
         }
-        run setpriv --nnp /usr/bin/python3 -IS -c '
-import ctypes, os, pwd, grp, signal, stat, sys, time
-uid=pwd.getpwnam("nobody").pw_uid
-groups=[grp.getgrnam(g).gr_gid for g in ("video","input","audio")]
-home=sys.argv[1]
-app=os.getcwd()+"/rbd-session"
-try:
-    os.mkdir(home,0o700)
-    os.chmod(home,0o755)
-except FileExistsError:
-    pass
-s=os.lstat(home)
-if not stat.S_ISDIR(s.st_mode) or s.st_uid or s.st_mode&0o022:
-    raise SystemExit("invalid document root")
-try:
-    os.mkdir(home+"/notes",0o700)
-    os.chown(home+"/notes",uid,groups[0])
-except FileExistsError:
-    pass
-s=os.lstat(home+"/notes")
-if not stat.S_ISDIR(s.st_mode) or s.st_uid!=uid or s.st_mode&0o077:
-    raise SystemExit("invalid notes directory")
-os.setgroups(groups)
-os.setgid(groups[0])
-os.setuid(uid)
-prctl=ctypes.CDLL(None).prctl
-prctl.argtypes=[ctypes.c_int]+[ctypes.c_ulong]*4
-prctl.restype=ctypes.c_int
-if prctl(1,signal.SIGKILL,0,0,0) or os.getppid()!=int(sys.argv[3]):
-    raise SystemExit("trial parent unavailable")
-os.chdir(home)
-# Optional host UTC for display only on boards without a set clock.
-stamp=os.environ.pop("RBD_USB_UTC","")
-os.environ.pop("RBD_TIME_BASE",None)
-if time.time()<1577836800 and stamp.isdecimal() and len(stamp)==10 and 1577836800<=int(stamp)<4102444800:
-    os.environ["RBD_TIME_BASE"]=str(int(stamp)-int(time.clock_gettime(time.CLOCK_BOOTTIME)))
-if int(sys.argv[2]):
-    signal.signal(signal.SIGALRM,signal.SIG_DFL)
-    signal.alarm(int(sys.argv[2]))
-os.execv(app,["rbd-session","--trial"])
-' "$home" "$duration" "$$" 9>&- <>private/control
+        uid=$(id -u nobody)
+        test "$uid" -ne 0
+        if ! test -e "$home"; then mkdir -m 700 "$home"; chmod 755 "$home"; fi
+        test -d "$home" && test ! -L "$home" || exit 1
+        test "$(stat -c %u "$home")" = 0
+        test $((0$(stat -c %a "$home") & 022)) = 0
+        if ! test -e "$home/notes"; then
+            mkdir -m 700 "$home/notes"
+            chown nobody:video "$home/notes"
+        fi
+        test -d "$home/notes" && test ! -L "$home/notes" || exit 1
+        test "$(stat -c %u "$home/notes")" = "$uid"
+        test $((0$(stat -c %a "$home/notes") & 077)) = 0
+        stamp=${RBD_USB_UTC:-}
+        unset RBD_USB_UTC RBD_TIME_BASE
+        case $stamp in
+            *[!0-9]*) ;;
+            ??????????)
+                if test "$(date +%s)" -lt 1577836800 && test "$stamp" -ge 1577836800 &&
+                   test "$stamp" -lt 4102444800; then
+                    export RBD_TIME_BASE=$((stamp-$(uptime_seconds)))
+                fi ;;
+        esac
+        # Each launcher execs its successor. Arm the parent-death guard
+        # in the unprivileged session after the last UID change.
+        run setpriv --nnp chpst -u nobody:video:input:audio sh -c \
+            'cd "$1" && exec "$2" --trial "$3" "$4"' trial \
+            "$home" "$PWD/rbd-session" "$" "$duration" 9>&- <>private/control
         exit 0
     fi
     sleep 1

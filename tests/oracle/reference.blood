@@ -1,0 +1,163 @@
+namespace oracle
+
+// Independent functional reference for the five deterministic FIPS 203
+// comparisons in the CLI suite. Uses the Blood standard library for FIPS 202.
+const Q:u64=3329
+@derive(Copy)
+struct Poly { c:[u64;256]=[0u64;256] }
+fn factor(index:u64,odd:bool)->u64 {
+    let e=0u64
+    for j:u64 in 0..7 { e=e*2+((index>>j)&1) }
+    if odd { e=e*2+1 }
+    let v=1u64
+    for i:u64 in 0..e { v=v*17%Q }
+    v
+}
+fn transform(f:Poly,inverse:bool)->Poly {
+    let a=f
+    let k=if inverse { 127u64 } else { 1u64 }
+    let n=if inverse { 2u64 } else { 128u64 }
+    for round:u64 in 0..7 {
+        let start=0u64
+        while start<256 {
+            let z=factor(k,false)
+            if inverse { k-=1 } else { k+=1 }
+            for j:u64 in start..start+n {
+                let x=a.c[j]
+                let y=a.c[j+n]
+                if inverse {
+                    a.c[j]=(x+y)%Q
+                    a.c[j+n]=(z*(Q+y-x))%Q
+                } else {
+                    let t=z*y%Q
+                    a.c[j+n]=(x+Q-t)%Q
+                    a.c[j]=(x+t)%Q
+                }
+            }
+            start+=2*n
+        }
+        if inverse { n*=2 } else { n/=2 }
+    }
+    if inverse { for i:u64 in 0..256 { a.c[i]=a.c[i]*3303%Q } }
+    a
+}
+fn accumulate(mut acc:Poly,a:Poly,b:Poly) {
+    for i:u64 in 0..128 {
+        let j=i*2
+        acc.c[j]=(acc.c[j]+a.c[j]*b.c[j]+a.c[j+1]*b.c[j+1]*factor(i,true))%Q
+        acc.c[j+1]=(acc.c[j+1]+a.c[j]*b.c[j+1]+a.c[j+1]*b.c[j])%Q
+    }
+}
+fn extended(x:[u8],byte:u64)->std.bytes.Bytes {
+    let b=std.bytes.Bytes.new()
+    b.push_bytes(x); b.push_byte(byte.to_u8())
+    b
+}
+fn sample(rho:[u8],i:u64,j:u64)->Poly {
+    let seed=extended(rho,j)
+    seed.push_byte(i.to_u8())
+    let raw=std.crypto.shake128(seed.view_of(),840)
+    let a=Poly {}
+    let p=0u64
+    let n=0u64
+    while n<256 {
+        let l=raw[p].to_u64()|((raw[p+1].to_u64()&15)<<8)
+        let h=(raw[p+1].to_u64()>>4)|(raw[p+2].to_u64()<<4)
+        if l<Q { a.c[n]=l; n+=1 }
+        if h<Q && n<256 { a.c[n]=h; n+=1 }
+        p+=3
+    }
+    a
+}
+
+fn cbd(seed:[u8],index:u64)->Poly {
+    let b=extended(seed,index)
+    let h=std.crypto.shake256(b.view_of(),128)
+    let a=Poly {}
+    for i:u64 in 0..256 {
+        let n=h[i/2].to_u64()>>(4*(i%2))
+        a.c[i]=(Q+(n&1)+((n>>1)&1)-((n>>2)&1)-((n>>3)&1))%Q
+    }
+    a
+}
+fn add(a:Poly,b:Poly)->Poly {
+    let out=Poly {}
+    for i:u64 in 0..256 { out.c[i]=(a.c[i]+b.c[i])%Q }
+    out
+}
+fn encode(mut out:std.bytes.Bytes,a:Poly,d:u64) {
+    let value=0u64
+    let n=0u64
+    for x in a.c {
+        let c=if d==12 { x } else { ((x<<d)+Q/2)/Q }
+        for i:u64 in 0..d {
+            value=value|(((c>>i)&1)<<n)
+            n+=1
+            if n==8 { out.push_byte(value.to_u8()); n=0; value=0 }
+        }
+    }
+}
+fn decode(x:[u8],d:u64)->Poly {
+    let a=Poly {}
+    for i:u64 in 0..256 {
+        for j:u64 in 0..d {
+            let p=i*d+j
+            a.c[i]=a.c[i]|(((x[p/8].to_u64()>>(p%8))&1)<<j)
+        }
+    }
+    a
+}
+fn hex_line(mut out:std.bytes.Bytes,x:[u8]) {
+    let hex=b"0123456789abcdef"
+    for c in x {
+        out.push_byte(hex[c.to_u64()/16])
+        out.push_byte(hex[c.to_u64()%16])
+    }
+    out.push_byte(10)
+}
+fn reference(data:[u8],mut out:std.bytes.Bytes) {
+    let seed=extended(data[0..32],3)
+    let g=std.crypto.sha3_512(seed.view_of())
+    let rho=g[0..32]
+    let ek=std.bytes.Bytes.new()
+    let dk=std.bytes.Bytes.new()
+    let s=[Poly {};3]
+    for i:u64 in 0..3 {
+        s[i]=transform(cbd(g[32..64],i),false)
+        encode(mut dk,s[i],12)
+    }
+    for i:u64 in 0..3 {
+        let acc=Poly {}
+        for j:u64 in 0..3 { accumulate(mut acc,sample(rho,i,j),s[j]) }
+        let e=transform(cbd(g[32..64],3+i),false)
+        encode(mut ek,add(acc,e),12)
+    }
+    ek.push_bytes(rho)
+    dk.push_bytes(ek.view_of())
+    let h=std.crypto.sha3_256(ek.view_of())
+    dk.push_bytes(h[0..32]); dk.push_bytes(data[32..64])
+    let message=data[64..96]
+    let buf=std.bytes.Bytes.new()
+    buf.push_bytes(message); buf.push_bytes(h[0..32])
+    let kr=std.crypto.sha3_512(buf.view_of())
+    let r=kr[32..64]
+    let y=[Poly {};3]
+    for i:u64 in 0..3 { y[i]=transform(cbd(r,i),false) }
+    let ct=std.bytes.Bytes.new()
+    let v=Poly {}
+    for i:u64 in 0..3 {
+        let acc=Poly {}
+        for j:u64 in 0..3 { accumulate(mut acc,sample(rho,j,i),y[j]) }
+        encode(mut ct,add(transform(acc,true),cbd(r,3+i)),10)
+        accumulate(mut v,decode(ek.view_of()[384*i..384*i+384],12),y[i])
+    }
+    let mu=decode(message,1)
+    for i:u64 in 0..256 { mu.c[i]=(mu.c[i]*Q+1)/2 }
+    encode(mut ct,add(add(transform(v,true),cbd(r,6)),mu),4)
+    hex_line(mut out,ek.view_of()); hex_line(mut out,dk.view_of())
+    hex_line(mut out,ct.view_of()); hex_line(mut out,kr[0..32]); hex_line(mut out,kr[0..32])
+    buf.clear(); buf.push_bytes(data[32..64])
+    buf.push_byte(ct.view_of()[0]^1); buf.push_bytes(ct.view_of()[1..])
+    let reject=std.crypto.shake256(buf.view_of(),32)
+    hex_line(mut out,reject[0..32])
+}

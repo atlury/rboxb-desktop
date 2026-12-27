@@ -1,7 +1,7 @@
 namespace rbd
 
 // Three-process pure Blood desktop IPC peer (rbd-mp-peer, caps: [.Stdio, .Env, .Fs]).
-// Launched as 3 separate real Linux OS processes by tests/rbd_mp_desktop_test.py:
+// Launched as 3 separate real Linux OS processes by tests/peers.sh:
 //   - "daemon":      cli_fd, agt_fd, mem_fd (passed explicitly on argv)
 //   - "desk-client": cli_fd, mem_fd
 //   - "olo-agent":   agt_fd

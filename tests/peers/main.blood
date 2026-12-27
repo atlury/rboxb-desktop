@@ -1,0 +1,26 @@
+namespace peers
+// Linux only. Pass only the descriptors we just opened to the test launcher.
+@repr(C)
+struct Pair { a:i32=-1,b:i32=-1 }
+extern service Ipc {
+    fn pair(domain:i32,kind:i32,protocol:i32,mut pair:Pair)->i32 = "socketpair"
+    fn memory(name:std.ffi.CStr,flags:u32)->i32 = "memfd_create"
+    fn launch(path:std.ffi.CStr,...name:std.ffi.CStr,arg:std.ffi.CStr,script:std.ffi.CStr,end:u64)->i32 = "execl"
+}
+pub fn main()->u8 needs { std.sys.Env } {
+    let a=std.os.args_bytes()
+    if a.len()!=1 { return 2 }
+    let multiple=std.bytes.eq(a[0].view_of(),b"mp")
+    provide { Ipc } {
+        let first=Pair {}
+        let second=Pair {}
+        if Ipc.pair(1,1,0,mut first)!=0 || first.a!=3 || first.b!=4 { return 1 }
+        if multiple {
+            if Ipc.pair(1,1,0,mut second)!=0 || second.a!=5 || second.b!=6 { return 1 }
+            // FD 7 is shared with exactly the daemon and desktop client.
+            if Ipc.memory(c"rbd-mp-win10",2)!=7 { return 1 }
+        }
+        let _=Ipc.launch(c"/bin/bash",c"bash",c"-c",c"exec bash \"\x24RBD_PEERS\" --attached",0)
+        1
+    }
+}

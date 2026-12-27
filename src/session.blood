@@ -756,11 +756,39 @@ fn session_counterexample() -> u64 {
 
 const SESSION_OK: Verified = Verified(session_counterexample())
 
+// The board launcher has already dropped all privileges. Keep the session
+// as its direct child and catch parent exit even during that transition.
+extern service Trial {
+    fn parent() -> i32 = "getppid"
+    fn uid() -> u32 = "getuid"
+    fn guard(op:i32,...sig:u64,a:u64,b:u64,c:u64) -> i32 = "prctl"
+    fn reset(sig:i32,handler:u64) -> u64 = "signal"
+    fn timer(seconds:u32) -> u32 = "alarm"
+}
+fn arm_trial(parent:[u8],duration:[u8]) -> bool needs { Trial } {
+    if parent.len==0 || parent.len>10 || Trial.uid()==0 { return false }
+    let pid=0u64
+    for c in parent {
+        if c<48 || c>57 { return false }
+        pid=pid*10+(c-48).to_u64()
+    }
+    if pid<=1 || pid>2147483647 || Trial.guard(1,9,0,0,0)!=0 || Trial.parent()!=pid.to_i32() { return false }
+    if std.bytes.eq(duration,b"0") { return true }
+    if !std.bytes.eq(duration,b"18") || Trial.reset(14,0)==std.u64.MAX { return false }
+    let _=Trial.timer(18)
+    true
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.os.Libc, std.sys.Fs } {
     let _=SESSION_OK
     let args=std.os.args_bytes()
-    if args.len()!=1 { return 2 }
+    if args.len()!=1 && args.len()!=3 { return 2 }
     let mode=args[0].view_of()
+    if args.len()==3 {
+        if !std.bytes.eq(mode,b"--trial") { return 2 }
+        let armed=provide { Trial } { arm_trial(args[1].view_of(),args[2].view_of()) }
+        if !armed { return 1 }
+    }
     if std.bytes.eq(mode,b"--panel") { return provide { PanelIO } { run_panel() } }
     let action: i32=if std.bytes.eq(mode,b"--probe") { 0 } else if std.bytes.eq(mode,b"--trial") { 1 }
         else if std.bytes.eq(mode,b"--headless") { 2 }

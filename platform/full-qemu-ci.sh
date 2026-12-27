@@ -52,7 +52,7 @@ docker run --rm \
   -v "$ROOT:/work:ro" \
   -v "$WORK:/out" \
   sha256:cc082a4f361a2860c78b194f7fa186546e3d09e1988b8711f970425793a1c4ed bash -euo pipefail -c '
-    compiler=$(python3 -B /work/toolchain.py)
+    compiler=$(bash /work/toolchain.sh)
     tmp=$(mktemp -d /tmp/rbd-ci.XXXXXX)
     export HOME="$tmp" XDG_CACHE_HOME="$tmp/.cache"
     unset BLOOD_STD_SNAPSHOT BLOOD_DB
@@ -60,7 +60,7 @@ docker run --rm \
     export BLOOD_CACHE_DIR="$tmp/cache" BLOOD_STD_STORE="$compiler/std-store"
     export PATH="$compiler:$PATH"
     mkdir -p "$tmp/pkg" /out/initrd/bin /out/initrd/lib/x86_64-linux-gnu /out/initrd/lib64
-    PYTHONPATH=/work python3 -B -c "import build,sys;build.package(build.Path(sys.argv[1]), \"rbd-desk\")" "$tmp/pkg"
+    bash /work/platform/packages.sh "$tmp/pkg" rbd-desk
     (cd "$tmp/pkg" && blood build --release --opt z -o /out/initrd/bin/rbd-desk >/dev/null)
     gcc -O2 -static /work/platform/kms_ci_init.c -o /out/initrd/init
     chmod +x /out/initrd/init /out/initrd/bin/rbd-desk
@@ -70,28 +70,7 @@ docker run --rm \
       base=$(basename "$lib")
       [ -f "/out/initrd/lib/x86_64-linux-gnu/$base" ] || cp "$lib" "/out/initrd/lib/x86_64-linux-gnu/$base"
     done
-    python3 -B - <<PYCPIO
-import gzip, os, stat
-root = "/out/initrd"; out = bytearray(); ino = 1
-def pad4(n): return (4 - (n % 4)) % 4
-def add(path, name):
-    global ino
-    st = os.lstat(path); nb = name.encode() + b"\x00"; data = b""
-    if stat.S_ISREG(st.st_mode): data = open(path, "rb").read()
-    elif stat.S_ISLNK(st.st_mode): data = os.readlink(path).encode()
-    hdr = (f"070701{ino:08x}{st.st_mode:08x}{0:08x}{0:08x}{st.st_nlink:08x}{0:08x}"
-           f"{len(data):08x}{0:08x}{0:08x}{0:08x}{0:08x}{len(nb):08x}{0:08x}").encode()
-    ino += 1
-    out.extend(hdr + nb + b"\x00" * pad4(len(hdr) + len(nb)) + data + b"\x00" * pad4(len(data)))
-for dp, dns, fns in os.walk(root):
-    dns.sort(); fns.sort(); rel = os.path.relpath(dp, root)
-    if rel != ".": add(dp, rel)
-    for fn in fns: add(os.path.join(dp, fn), os.path.relpath(os.path.join(dp, fn), root))
-nb = b"TRAILER!!!\x00"
-hdr = f"070701{0:08x}{0:08x}{0:08x}{0:08x}{1:08x}{0:08x}{0:08x}{0:08x}{0:08x}{0:08x}{0:08x}{len(nb):08x}{0:08x}".encode()
-out.extend(hdr + nb + b"\x00" * pad4(len(hdr) + len(nb)))
-open("/out/initramfs.cpio.gz", "wb").write(gzip.compress(bytes(out), 9, mtime=0))
-PYCPIO
+    bash /work/platform/initramfs.sh /out/initrd /out/initramfs.cpio.gz
     rm -rf "$tmp"
   '
 
@@ -106,23 +85,18 @@ run_boot() {
     -kernel "$KCACHE/vmlinuz-virt" -initrd "$WORK/initramfs.cpio.gz" \
     -append "console=ttyS0 loglevel=3" </dev/null >"$log" 2>&1 &
   qpid=$!
-  python3 -B - "$log" <<'PY'
-import os, sys, time
-log = sys.argv[1]; deadline = time.time() + 60.0
-while time.time() < deadline:
-    if os.path.exists(log):
-        txt = open(log, errors="replace").read()
-        if "[RBD-CI-DONE]" in txt or "[RBD-CI-FAIL]" in txt:
-            for ln in txt.splitlines():
-                if "[RBD-CI-" in ln: print(" ", ln)
-            if "[RBD-CI-FAIL]" in txt: raise SystemExit(1)
-            raise SystemExit(0)
-    time.sleep(0.15)
-print(open(log, errors="replace").read()[-2000:], file=sys.stderr)
-raise SystemExit("Boot timed out")
-PY
+  status=1
+  for attempt in $(seq 1 400); do
+    if grep -Eq '\[RBD-CI-(DONE|FAIL)\]' "$log" 2>/dev/null; then
+      grep -F '[RBD-CI-' "$log"
+      if ! grep -Fq '[RBD-CI-FAIL]' "$log"; then status=0; fi
+      break
+    fi
+    sleep 0.15
+  done
   kill "$qpid" 2>/dev/null || true
   wait "$qpid" 2>/dev/null || true
+  if [ "$status" -ne 0 ]; then tail -c 2000 "$log" >&2; return 1; fi
 }
 
 run_boot "3/4 Boot #1" "$WORK/b1.log"

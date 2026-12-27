@@ -1,0 +1,27 @@
+#!/bin/bash
+# Invoke the release driver under a nonblocking directory flock.
+build_locked() (
+    local repo=$1 pkg=$2 out=$3 script=$4 tmp
+    [[ $(uname -sm) == 'Darwin arm64' ]]
+    [[ ! -L $out ]]
+    mkdir -p "$out"
+    tmp=$(mktemp -d)
+    trap 'rm -rf -- "$tmp"' EXIT
+    cp "$pkg"/*.blood "$tmp/"
+    (unset BLOOD_CC; cd "$tmp" && bounded 120 "$compiler" build --release --opt z -o lock)
+    cd "$repo"
+    "$tmp/lock" "$out" "$script"
+)
+# Fingerprint raw bytes and relative file names, including new drivers and data.
+fingerprint() (
+    local file
+    for file do
+        [[ -f $file && ! -L $file ]] || fail_build "Expected plain file $file"
+        printf '%s\0' "$file"
+    done | {
+        while IFS= read -r -d '' file; do
+            printf '%s' "$file"
+            sha256sum <"$file" | cut -c1-64 | xxd -r -p
+        done
+    } | sha256sum | cut -d' ' -f1
+)

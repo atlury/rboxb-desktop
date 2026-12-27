@@ -1,0 +1,49 @@
+namespace oracle
+
+// MT19937 with a single 32-bit seed word. Use the same initialization,
+// high-bit extraction and rejection sampling as the recorded fixture seeds.
+struct Rand { state:[u32;624]=[0u32;624], at:u64=624 }
+@overflow(wrap)
+fn rng(seed:u32)->Rand {
+    let r=Rand {}
+    r.state[0]=19650218
+    for j:u64 in 1..624 {
+        let n=r.state[j-1]
+        r.state[j]=1812433253u32 * (n ^ (n>>30)) + j.to_u32()
+    }
+    let i=1u64
+    for j:u64 in 0..1247 {
+        let n=r.state[i-1]
+        let m=if j<624 { 1664525u32 } else { 1566083941u32 }
+        let x=r.state[i] ^ ((n ^ (n>>30)) * m)
+        r.state[i]=if j<624 { x + seed } else { x - i.to_u32() }
+        i+=1
+        if i==624 { r.state[0]=r.state[623]; i=1 }
+    }
+    r.state[0]=2147483648
+    r
+}
+fn word(mut r:Rand)->u32 {
+    if r.at==624 {
+        for i:u64 in 0..624 {
+            let v=(r.state[i]&2147483648)|(r.state[(i+1)%624]&2147483647)
+            r.state[i]=r.state[(i+397)%624] ^ (v>>1) ^ (if (v&1)==1 { 2567483615u32 } else { 0u32 })
+        }
+        r.at=0
+    }
+    let n=r.state[r.at]
+    r.at+=1
+    n=n^(n>>11)
+    n=n^((n<<7)&2636928640)
+    n=n^((n<<15)&4022730752)
+    n^(n>>18)
+}
+fn noise(mut r:Rand,mut out:std.bytes.Bytes,size:u64) {
+    let left=size
+    while left>0 {
+        let n=std.num.min(4u64,left)
+        let v=word(mut r) >> (32-8*n).to_u32()
+        for i:u64 in 0..n { out.push_byte((v&255).to_u8()); v=v>>8 }
+        left-=n
+    }
+}

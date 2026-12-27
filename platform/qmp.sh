@@ -1,0 +1,92 @@
+#!/bin/bash
+# QEMU monitor exercises for the disposable dual-head KMS image.
+source "$(dirname "$0")/../tests/fixtures.sh"
+socket=$1 log=$2 ppm0=$3 ppm1=$4 out0=$5 out1=$6
+pin=$(bash "$desktop/toolchain.sh")
+export PATH="$pin:$PATH" BLOOD_STD_STORE="$pin/std-store"
+for ((i=0;i<400;i++)); do
+    if [[ -f $log ]]; then
+        if grep -Fq '[RBD-KMS-FAIL]' "$log"; then tail -c 2000 "$log" >&2; exit 1; fi
+        if grep -Fq '[RBD-KMS-SCANOUT-READY]' "$log"; then break; fi
+    fi
+    sleep 0.15
+done
+if ! grep -F '[RBD-KMS-SCANOUT-READY]' "$log" | grep -Fq 'heads=2'; then tail -c 3000 "$log" >&2; exit 1; fi
+grep -F '[RBD-' "$log"
+sleep 0.4
+mkfifo "$work/request" "$work/reply"
+nc -U "$socket" <"$work/request" >"$work/reply" &
+monitor=$!
+trap 'kill "$monitor" 2>/dev/null || :; wait "$monitor" || :; rm -rf "$work"' EXIT
+exec 7>"$work/request" 8<"$work/reply"
+IFS= read -r -t 10 greeting <&8
+[[ $greeting == *'"QMP"'* ]]
+qmp() {
+    local line
+    printf '{"execute":"%s"%s}\n' "$1" "${2:-}" >&7
+    while IFS= read -r -t 10 line <&8; do
+        if [[ $line == *'"error"'* ]]; then fail_build "$line"; fi
+        if [[ $line == *'"return"'* ]]; then return; fi
+    done
+    [[ $1 == quit ]]
+}
+capture() {
+    local head=$1 path=$2 dst=$3
+    [[ $path != *'"'* && $path != *'\'* && $path != *$'\n'* ]]
+    qmp screendump ",\"arguments\":{\"filename\":\"$path\",\"device\":\"gpu0\",\"head\":$head}"
+    fixture ppm "$head" <"$path" >"$dst"
+    if [[ $head == 0 ]]; then
+        fixture rgb <"$dst" >"$4"
+        printf '  head 0 captured: %s (1280x800, %dB)\n' "$4" "$(size "$4")"
+    fi
+}
+press() {
+    local keys= sep= k
+    for k do keys+="$sep{\"type\":\"qcode\",\"data\":\"$k\"}"; sep=,; done
+    qmp send-key ",\"arguments\":{\"keys\":[$keys],\"hold-time\":40}"
+    sleep 0.15
+}
+frames() {
+    local end=$((SECONDS+8)) n
+    while ((SECONDS<end)); do
+        if grep -Fq '[RBD-KMS-FAIL]' "$log"; then exit 1; fi
+        n=$(grep -Fc '[RBD-KMS-REDRAW]' "$log" || :)
+        if [[ $n == "$1" ]]; then return; fi
+        sleep 0.05
+    done
+    tail -c 700 "$log" >&2; return 1
+}
+qmp qmp_capabilities
+capture 0 "$ppm0" "$work/before" "$out0"
+capture 1 "$ppm1" "$work/mirror"
+same "$work/before" "$work/mirror"
+press esc; frames 0
+press ctrl p; frames 1
+capture 0 "$ppm1" "$work/after" "$out1"
+capture 1 "$ppm0" "$work/mirror"
+same "$work/after" "$work/mirror"
+rc=0
+cmp -l "$work/before" "$work/after" >"$work/delta" || rc=$?
+delta=$(wc -l <"$work/delta")
+((rc==1 && delta>50000))
+printf '  LIVE EVDEV->BLOOD->KMS CRTC PIXEL DELTA: %d subpixels updated!\n' "$delta"
+press f12; press a; frames 2
+capture 0 "$ppm0" "$work/survivor" "$ppm0.png"
+different "$work/survivor" "$work/after"
+press esc; press alt tab; frames 4
+capture 0 "$ppm0" "$work/inactive" "$ppm0.png"
+press x; press alt tab; press x; frames 6
+capture 0 "$ppm0" "$work/active" "$ppm0.png"
+for name in before inactive active; do
+    for ((y=100;y<114;y++)); do
+        dd if="$work/$name" bs=3 skip=$((1280*y+204)) count=8 2>/dev/null
+    done >"$work/$name.text"
+done
+same "$work/before.text" "$work/inactive.text"
+different "$work/before.text" "$work/active.text"
+qmp quit
+exec 7>&- 8<&-
+grep -Fq '[RBD-KMS-HOTUNPLUG]' "$log"
+if grep -Fq '[RBD-KMS-FAIL]' "$log"; then exit 1; fi
+[[ $(grep -Fc '[RBD-KMS-REDRAW]' "$log") == 6 ]]
+grep -E '\[RBD-KMS-(EVDEV-ACT|REDRAW|HOTUNPLUG)\]' "$log"

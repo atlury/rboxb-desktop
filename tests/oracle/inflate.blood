@@ -1,0 +1,160 @@
+namespace oracle
+
+// Test-only reference reader, independent of the desktop compressor and
+// image loader. Read RFC 1951 fields low bit first and codewords high bit first.
+struct Cursor { bit:u64=0, bad:bool=false }
+struct Codes { count:[u16;16]=[0u16;16], order:[u16;288]=[0u16;288] }
+fn bits(mut c:Cursor,x:[u8],width:u64)->u64 {
+    if c.bit+width>x.len*8 { c.bad=true; return 0 }
+    let n=0u64
+    for j:u64 in 0..width {
+        let byte=x[c.bit/8].to_u64()
+        n=n|(((byte>>(c.bit%8))&1)<<j)
+        c.bit+=1
+    }
+    n
+}
+fn table(mut t:Codes,lens:[u8],max:u64,allow_one:bool)->bool {
+    if lens.len>288 { return false }
+    for b in lens {
+        if b.to_u64()>max { return false }
+        t.count[b.to_u64()]+=1
+    }
+    let available=1u64
+    let next=[0u64;16]
+    let n=0u64
+    for i:u64 in 1..max+1 {
+        available*=2
+        let count=t.count[i].to_u64()
+        if count>available { return false }
+        available-=count
+        next[i]=n
+        n+=count
+    }
+    if available!=0 && !(allow_one && (n==0 || (n==1 && t.count[1]==1))) { return false }
+    for i:u64 in 0..lens.len {
+        let k=lens[i].to_u64()
+        if k>0 { t.order[next[k]]=i.to_u16(); next[k]+=1 }
+    }
+    true
+}
+fn symbol(mut c:Cursor,s:[u8],t:Codes)->u64 {
+    let first=0u64
+    let pos=0u64
+    let code=0u64
+    for width:u64 in 1..16 {
+        code=code*2+bits(mut c,s,1)
+        let n=t.count[width].to_u64()
+        if code<first+n { return t.order[pos+code-first].to_u64() }
+        first=(first+n)*2
+        pos+=n
+    }
+    c.bad=true
+    0
+}
+
+fn trees(mut c:Cursor,s:[u8],mode:u64,mut lit:Codes,mut dist:Codes)->bool {
+    let lens=[0u8;320]
+    if mode==1 {
+        for i:u64 in 0..320 {
+            lens[i]=if i<144 { 8u8 } else if i<256 { 9u8 } else if i<280 { 7u8 } else if i<288 { 8u8 } else { 5u8 }
+        }
+        return table(mut lit,lens[0..288],15,false) && table(mut dist,lens[288..320],15,false)
+    }
+    let nl=257+bits(mut c,s,5)
+    let nd=1+bits(mut c,s,5)
+    let nc=4+bits(mut c,s,4)
+    if nl>286 || nd>30 { return false }
+    let perm:[u64;19]=[16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15]
+    let code=[0u8;19]
+    for i:u64 in 0..nc { code[perm[i]]=bits(mut c,s,3).to_u8() }
+    let cl=Codes {}
+    if c.bad || !table(mut cl,code[0..19],7,false) { return false }
+    let pos=0u64
+    while pos<nl+nd {
+        let k=symbol(mut c,s,cl)
+        let len=0u8
+        let n=1u64
+        if k==16 {
+            if pos==0 { return false }
+            len=lens[pos-1]
+            n=3+bits(mut c,s,2)
+        } else if k==17 { n=3+bits(mut c,s,3) }
+        else if k==18 { n=11+bits(mut c,s,7) }
+        else { len=k.to_u8() }
+        if c.bad || pos+n>nl+nd { return false }
+        for i:u64 in pos..pos+n { lens[i]=len }
+        pos+=n
+    }
+    lens[256]!=0 && table(mut lit,lens[0..nl],15,true) && table(mut dist,lens[nl..nl+nd],15,true)
+}
+
+fn block(mut c:Cursor,x:[u8],mut out:std.bytes.Bytes,limit:u64,window:u64)->bool {
+    let mode=bits(mut c,x,2)
+    if c.bad || mode==3 { return false }
+    if mode==0 {
+        c.bit=(c.bit+7)/8*8
+        let n=bits(mut c,x,16)
+        let inv=bits(mut c,x,16)
+        if c.bad || n+inv!=65535 || n>limit-out.len() || n>x.len-c.bit/8 { return false }
+        out.push_bytes(x[c.bit/8..c.bit/8+n])
+        c.bit+=8*n
+        return true
+    }
+    let lit=Codes {}
+    let dist=Codes {}
+    if !trees(mut c,x,mode,mut lit,mut dist) { return false }
+    let base:[u64;29]=[3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258]
+    loop {
+        let k=symbol(mut c,x,lit)
+        if c.bad || k>285 { return false }
+        if k==256 { return true }
+        if out.len()==limit { return false }
+        if k<256 { out.push_byte(k.to_u8()); continue }
+        let extra=if k<265 || k==285 { 0u64 } else { 1+(k-265)/4 }
+        let length=base[k-257]+bits(mut c,x,extra)
+        let d=symbol(mut c,x,dist)
+        if d>29 || c.bad { return false }
+        let back=d+1
+        if d>=4 {
+            let count=d/2-1
+            back=1+((2+(d%2))<<count)+bits(mut c,x,count)
+        }
+        if c.bad || back>window || back>out.len() || length>limit-out.len() { return false }
+        for i:u64 in 0..length {
+            let b=out.view_of()[out.len()-back]
+            out.push_byte(b)
+        }
+    }
+}
+
+fn crc(data:[u8])->u64 {
+    let x=4294967295u64
+    for byte in data {
+        x=x^byte.to_u64()
+        for i:u64 in 0..8 { x=(x>>1)^((x&1)*3988292384) }
+    }
+    x^4294967295
+}
+fn adler(data:[u8])->u64 {
+    let a=1u64
+    let b=0u64
+    for v in data {
+        a=(a+v.to_u64())%65521
+        b=(a+b)%65521
+    }
+    (b<<16)|a
+}
+fn unpack(data:[u8],length:u64,mut out:std.bytes.Bytes)->bool {
+    if length>67108864 || data.len<8 || (data[0]&15)!=8 || data[0]>120 || (data[1]&32)!=0 { return false }
+    if (data[0].to_u64()*256+data[1].to_u64())%31!=0 { return false }
+    let window=256u64<<(data[0]>>4).to_u64()
+    let body=data[2..data.len-4]
+    let c=Cursor {}
+    loop {
+        let last=bits(mut c,body,1)
+        if !block(mut c,body,mut out,length,window) { return false }
+        if last==1 { break }
+    }
+    !c.bad && (c.bit+7)/8==body.len && out.len()==length && adler(out.view_of())==be(data,data.len-4)
+}

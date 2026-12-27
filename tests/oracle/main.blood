@@ -1,0 +1,117 @@
+namespace oracle
+fn number(s:[u8])->u64 {
+    let n=0u64
+    for c in s {
+        if c<48 || c>57 || n>100000000 { return 0 }
+        n=n*10+(c-48).to_u64()
+    }
+    n
+}
+fn be(p:[u8],i:u64)->u64 {
+    let x=0u64
+    for j:u64 in i..i+4 { x=x*256+p[j].to_u64() }
+    x
+}
+fn png(data:[u8],w:u64,h:u64)->bool {
+    if w==0 || h==0 || w>8192 || h>8192 || data.len<8 || !std.bytes.eq(data[0..8],b"\x89PNG\r\n\x1a\n") { return false }
+    let i=8u64
+    let body=std.bytes.Bytes.new()
+    let hdr=false
+    let end=false
+    while i<data.len {
+        if end || data.len-i<12 { return false }
+        let n=be(data,i)
+        if n>data.len-i-12 { return false }
+        let tag=data[i+4..i+8]
+        let p=data[i+8..i+8+n]
+        if crc(data[i+4..i+8+n])!=be(data,i+8+n) { return false }
+        if std.bytes.eq(tag,b"IHDR") {
+            if hdr || i!=8 || n!=13 || be(p,0)!=w || be(p,4)!=h || !std.bytes.eq(p[8..],b"\x08\x06\0\0\0") { return false }
+            hdr=true
+    }
+    if std.bytes.eq(tag,b"IDAT") { body.push_bytes(p) }
+    if std.bytes.eq(tag,b"IEND") { if n!=0 { return false }; end=true }
+    i+=12+n
+    }
+    let stride=4*w+1
+    let rows=std.bytes.Bytes.new()
+    if !hdr || !end || !unpack(body.view_of(),stride*h,mut rows) { return false }
+    for y:u64 in 0..h { if rows.view_of()[stride*y]!=4 { return false } }
+    true
+}
+pub fn main()->u8 needs { std.sys.Stdio,std.sys.Env } {
+    let a=std.os.args_bytes()
+    if a.len()<1 { return 2 }
+    try {
+        let mode=a[0].view_of()
+        if std.bytes.eq(mode,b"sweep") || std.bytes.eq(mode,b"synthesize") { return sweep(std.bytes.eq(mode,b"synthesize"))? }
+        let input=std.bytes.Bytes.new()
+        let chunk=std.bytes.Bytes.new()
+        loop {
+            chunk.clear()
+            let n=std.sys.Stdio.read_in(mut chunk)?
+            if n==0 { break }
+            if n>67108864-input.len() { return 1 }
+            input.push_bytes(chunk.view_of())
+        }
+        let op=a[0].view_of()
+        if std.bytes.eq(op,b"png") && a.len()==3 && png(input.view_of(),number(a[1].view_of()),number(a[2].view_of())) { return 0 }
+        let out=std.bytes.Bytes.new()
+        if (std.bytes.eq(op,b"rgb") && rgb_png(input.view_of(),mut out)) ||
+           (std.bytes.eq(op,b"scale") && scale(input.view_of(),mut out)) ||
+           (std.bytes.eq(op,b"ppm") && a.len()==2 && crop(input.view_of(),mut out,std.bytes.eq(a[1].view_of(),b"0"))) {
+            std.sys.Stdio.write_out(out.view_of())?
+            return 0
+        }
+        if std.bytes.eq(op,b"hashes") {
+            let x=input.view_of()
+            let h=std.crypto.sha3_256(x)
+            let k=std.crypto.sha3_512(x)
+            let size=if a.len()==2 { 32u64 } else { 64u64 }
+            let p=std.crypto.shake128(x,size)
+            let q=std.crypto.shake256(x,size)
+            hex_line(mut out,h[0..32]); hex_line(mut out,k[0..64])
+            hex_line(mut out,p[0..size]); hex_line(mut out,q[0..size])
+            std.sys.Stdio.write_out(out.view_of())?
+            return 0
+        }
+        if std.bytes.eq(op,b"reference") && input.len()==96 {
+            reference(input.view_of(),mut out)
+            std.sys.Stdio.write_out(out.view_of())?
+            return 0
+        }
+        if std.bytes.eq(op,b"equations") {
+            for d in [4u64,10u64] {
+                let modulus=1u64<<d
+                for i:u64 in 0..3329 {
+                    let half=((i*modulus*2+3329)/6658)%modulus
+                    let value=((i*modulus).to_f64()/3329.0+0.5).to_u64()%modulus
+                    if value!=half { return 1 }
+                }
+            }
+            return 0
+        }
+        if std.bytes.eq(op,b"gzip") {
+            let body=stored(input.view_of())
+            std.sys.Stdio.write_out(b"\x1f\x8b\x08\0\0\0\0\0\0\xff")?
+            std.sys.Stdio.write_out(body.view_of()[2..body.len()-4])?
+            let words:[u64;2]=[crc(input.view_of()),input.len()]
+            for n in words { for i:u64 in 0..4 { out.push_byte(((n>>(8*i))&255).to_u8()) } }
+            std.sys.Stdio.write_out(out.view_of())?
+            return 0
+        }
+        if std.bytes.eq(op,b"noise") && a.len()==3 {
+            let size=number(a[2].view_of())
+            if size>67108864 { return 1 }
+            let r=rng(number(a[1].view_of()).to_u32())
+            noise(mut r,mut out,size)
+            std.sys.Stdio.write_out(out.view_of())?
+            return 0
+        }
+        if std.bytes.eq(op,b"inflate") && a.len()==2 && unpack(input.view_of(),number(a[1].view_of()),mut out) {
+            std.sys.Stdio.write_out(out.view_of())?
+            return 0
+        }
+        1
+    } catch { std.sys.IoError { .. }=>1 }
+}

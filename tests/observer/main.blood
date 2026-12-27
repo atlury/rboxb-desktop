@@ -1,0 +1,77 @@
+namespace observer
+extern service Clock {
+    fn now(id:i32,mut t:std.os.Timespec)->i32 fails { std.os.Errno } = "clock_gettime"
+}
+fn invalid()->std.os.Errno { std.os.Errno { code:std.os.EINVAL } }
+fn prefix(s:[u8],key:[u8])->bool { s.len>=key.len && std.bytes.eq(s[0..key.len],key) }
+fn register(s:[u8],field:[u8])->u64 fails { std.os.Errno } {
+    let i=0u64
+    while i<s.len {
+        let end=i
+        while end<s.len && s[end]!=10 { end+=1 }
+        let p=i
+        while p<end && s[p]<=32 { p+=1 }
+        if prefix(s[p..end],field) {
+            let j=end
+            while j>p && s[j-1]<=32 { j-=1 }
+            let k=j
+            while k>p && s[k-1]>32 { k-=1 }
+            if prefix(s[k..j],b"0x") { k+=2 }
+            if k>=j || j-k>8 { fail invalid() }
+            let x=0u64
+            while k<j {
+                let v=s[k]
+                if v>=48 && v<=57 { x=x*16+(v-48).to_u64() }
+                else if (v|32)>=97 && (v|32)<=102 { x=x*16+((v|32)-87).to_u64() }
+                else { fail invalid() }
+                k+=1
+            }
+            return x
+        }
+        i=end+1
+    }
+    fail invalid()
+}
+fn observe() needs { Clock,std.os.Libc } fails { std.os.Errno } {
+    let active=false
+    let line=std.bytes.Bytes.new()
+    let buf=[0u8;4096]
+    loop {
+        let count=std.os.Libc.read(0,mut buf)?.to_u64()
+        if count==0 { break }
+        for i:u64 in 0..count {
+            if buf[i]!=10 {
+                if line.len()>65536 { fail invalid() }
+                line.push_byte(buf[i])
+                continue
+            }
+            if prefix(line.view_of(),b"sweep start") { active=true }
+            if prefix(line.view_of(),b"sweep end") { active=false }
+            if active && prefix(line.view_of(),b"flip=") {
+                let hd=std.bytes.Bytes.new()
+                let hvs=std.bytes.Bytes.new()
+                std.os.read_file("/sys/kernel/debug/dri/0/hdmi_regs",mut hd)?
+                std.os.read_file("/sys/kernel/debug/dri/0/hvs_regs",mut hvs)?
+                let hw=register(hd.view_of(),b"HDMI_FRAME_COUNT ")?
+                let latch=register(hvs.view_of(),b"SCALER_DISPLACT1 ")?
+                let requested=register(hvs.view_of(),b"SCALER_DISPLIST1 ")?
+                let t=std.os.Timespec { sec:0,nsec:0 }
+                let _=Clock.now(std.os.CLOCK_MONOTONIC,mut t)?
+                line.push_bytes(b" hw="); line.push_u64(hw)
+                line.push_bytes(b" latch="); line.push_u64(latch)
+                line.push_bytes(b" requested="); line.push_u64(requested)
+                line.push_bytes(b" sample="); line.push_u64(t.sec.to_u64()); line.push_byte(46)
+                let micros=t.nsec.to_u64()/1000
+                let div=100000u64
+                while div>0 { line.push_byte(48+(micros/div%10).to_u8()); div/=10 }
+            }
+            line.push_byte(10)
+            std.os.write_raw_all(1,line.view_of())?
+            line.clear()
+        }
+    }
+    if line.len()>0 { std.os.write_raw_all(1,line.view_of())? }
+}
+pub fn main()->u8 needs { std.os.Libc } {
+    provide { Clock } { try { observe()?; 0 } catch { std.os.Errno { .. }=>1 } }
+}

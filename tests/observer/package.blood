@@ -1,0 +1,1 @@
+Package { name:"observer",entry:"observer.main",caps:[.Fs,.Stdio],ffi:Ffi { symbols:["clock_gettime"] } }
