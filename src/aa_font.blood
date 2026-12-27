@@ -524,12 +524,17 @@ fn aa_draw_glyph(mut fb: Framebuffer, ox: i32, oy: i32, ch: u8, size_px: i32, bo
         let h=FACE_DATA[p+4].to_i32()
         let x=ox+FACE_DATA[p+1].to_i32()-8
         let y=oy+FACE_DATA[p+2].to_i32()-32+(if size_px==0 { 11 } else { size_px-1 })
-        for j:i32 in 0..h {
-            for i:i32 in 0..w {
-                let k=(j*w+i).to_u64()
-                let pair=FACE_DATA[p+5+k/2]
-                let ink=if k%2==0 { pair&15 } else { pair>>4 }
-                if ink!=0 { fb_blend_cov(mut fb,x+i,y+j,col,ink*17,clip) }
+        let vis=rect_intersect(rect_intersect(rect_new(x,y,x+w,y+h),clip),fb_bounds(fb))
+        if !rect_empty(vis) {
+            let samples=[0u8;255]
+            for j:i32 in vis.y1..vis.y2 {
+                for i:i32 in vis.x1..vis.x2 {
+                    let k=((j-y)*w+(i-x)).to_u64()
+                    let pair=FACE_DATA[p+5+k/2]
+                    let ink=if k%2==0 { pair&15 } else { pair>>4 }
+                    samples[(i-vis.x1).to_u64()]=ink*17
+                }
+                fb_coverage_row(mut fb,vis.x1,j,col,samples[..(vis.x2-vis.x1).to_u64()])
             }
         }
         return FACE_DATA[p].to_i32()
@@ -599,10 +604,7 @@ fn aa_draw_glyph(mut fb: Framebuffer, ox: i32, oy: i32, ch: u8, size_px: i32, bo
     if gx1 < gx2 && gy1 < gy2 && col.a > 0 {
         for y: i32 in gy1..gy2 {
             let crow = (y * bw).to_u64()
-            for x: i32 in gx1..gx2 {
-                let c = cov[crow + x.to_u64()]
-                if c!=0 { fb_blend_cov(mut fb,ox+x,oy+y,col,c,clip) }
-            }
+            fb_coverage_row(mut fb,ox+gx1,oy+y,col,cov[crow+gx1.to_u64()..crow+gx2.to_u64()])
         }
     }
     adv

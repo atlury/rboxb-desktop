@@ -398,6 +398,7 @@ fn wire_mac_frame(ss: [u8; 32], dir: u8, frame_no_tag: [u8]) -> [u8; 32] {
 }
 
 // Seal plaintext into an authenticated "RBPQ" v1 wire frame (Encrypt-then-MAC, directional keys).
+// An oversized input returns an empty buffer. Every valid packet includes a header and a tag.
 fn pqc_wire_seal(ss: [u8; 32], dir: u8, op: u8, seq: u64, plain: [u8]) -> std.bytes.Bytes {
     let pkt = std.bytes.Bytes.new()
     if plain.len > 65536 { return pkt }
@@ -519,6 +520,7 @@ fn wire_xor_stream_v2(k_enc: [u8; 32], seq: u64, src: [u8], mut dst: std.bytes.B
     }
 }
 
+// An oversized input returns an empty buffer. Every valid packet includes a header and a tag.
 fn pqc_wire_seal_v2(k: WireKeysV2, op: u8, seq: u64, plain: [u8]) -> std.bytes.Bytes {
     let pkt = std.bytes.Bytes.new()
     if plain.len > 65536 { return pkt }
@@ -609,7 +611,11 @@ fn pqc_wire_counterexample() -> u64 {
     if pqc_wire_open(ss_bad, 0, pkt.view_of(), 0, mut out4) != PQCW_ERR_BAD_TAG { return 24 }
 
     // 31..35: "RBP2" v2 transcript-bound separate k_enc/k_mac subkeys + streaming SHAKE-256 + KMAC tag!
-    let tr_h = sha3_256(kp.ek)
+    // Exercise the same transcript as the two-process fixture.
+    let transcript=std.bytes.Bytes.new()
+    transcript.push_bytes(kp.ek)
+    transcript.push_bytes(cap.ct)
+    let tr_h = sha3_256(transcript.view_of())
     let k_cs = pqc_wire_derive_keys(cap.ss, tr_h, 0)
     let k_sc = pqc_wire_derive_keys(cap.ss, tr_h, 1)
     if digest_eq(k_cs.k_enc, k_cs.k_mac) { return 31 } // MUST separate enc & mac keys!

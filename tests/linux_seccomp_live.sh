@@ -23,7 +23,20 @@ cat <<'SEC'
 
 static void install_filter(void) {
     struct sock_filter filter[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
+#if defined(__x86_64__) && !defined(__ILP32__)
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0),
+#elif defined(__aarch64__)
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_AARCH64, 1, 0),
+#else
+#error Unsupported ABI
+#endif
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+#if defined(__x86_64__)
+        BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 0x40000000U, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+#endif
 SEC
 for ((i=0; i<8; ++i)); do
     [[ ${names[i]} =~ ^SYS_[A-Z0-9_]+$ ]]
@@ -46,6 +59,7 @@ int main(void) {
     int p[2];
     if (pipe(p) != 0) return 1;
     pid_t c1 = fork();
+    if (c1 < 0) return 1;
     if (c1 == 0) {
         close(p[0]);
         install_filter();
@@ -58,13 +72,14 @@ int main(void) {
     ssize_t nr = read(p[0], buf, 2);
     close(p[0]);
     int st1 = 0;
-    waitpid(c1, &st1, 0);
+    if (waitpid(c1, &st1, 0) != c1) return 1;
     if (!WIFEXITED(st1) || WEXITSTATUS(st1) != 0 || nr != 2 || buf[0] != 'O' || buf[1] != 'K') {
         fprintf(stderr, "allowed child failed st=%d nr=%zd\n", st1, nr);
         return 2;
     }
 
     pid_t c2 = fork();
+    if (c2 < 0) return 1;
     if (c2 == 0) {
         install_filter();
         /* Forbidden syscall: kernel must kill this process with SIGSYS (31). */
@@ -72,7 +87,7 @@ int main(void) {
         syscall(SYS_exit_group, 0);
     }
     int st2 = 0;
-    waitpid(c2, &st2, 0);
+    if (waitpid(c2, &st2, 0) != c2) return 1;
     if (!WIFSIGNALED(st2) || WTERMSIG(st2) != 31) {
         fprintf(stderr, "forbidden child NOT killed with SIGSYS: st=%d\n", st2);
         return 3;

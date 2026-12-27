@@ -115,7 +115,7 @@ Both default verifiers test the direct and service-backed presenters. They also 
 
 ## Component models and platform experiments
 
-The desk utility modes `--zlib-dyn` and `--gpos-stdin` accept up to 16 MiB of input, including the 16-byte pair header for GPOS. The share model keeps the last eight mutation IDs for each of eight subjects. A ninth subject requesting a tracked mutation receives a capacity error. Restarting the model clears its history.
+The desk utility modes `--zlib-dyn` and `--gpos-stdin` accept up to 16 MiB of input, including the 16-byte pair header for GPOS. The share model keeps the last eight mutation IDs for each of eight subjects. A ninth subject requesting a tracked mutation receives a capacity error. Restarting the model clears its history. The share model checks verified subjects against a revocation set before looking up a previous request. Each set holds up to 64 distinct IDs. Insertion reports when the set is full. The schedule model uses grant IDs in its own set.
 
 The showcase and application gallery use fixture data. The Blood policy models below are separate from OS enforcement. See [integration status](DESIGN.md#integration-status) for the live paths.
 
@@ -152,10 +152,10 @@ The showcase and application gallery use fixture data. The Blood policy models b
 Two passes of zero-behavior-change, **100% bit-exact** optimizations (all 7 golden PNGs + all 3 showcases byte-for-byte identical, and cross-arch `macOS arm64 == Linux x86_64` bit-identical):
 
 - **`src/desk_main.blood` (`run_live_repl`):** wired `live_render_fb_cached` and `png_cache` into `--live-repl` (invalidating on `key`, `palette`, `rollup`, `drag`, `filter`, `tick`, or `redrawn`).
-- **`src/raster.blood` (`fb_new`, `fb_put_px`, `fb_fill_rect`, `fb_fill_gradient_v`, `fb_draw_shadow`):** row-buffer `push_bytes` initialization, opaque (`a == 255`) pixel and row-span `slice_mut` fast paths, and wired separable `shadow_precompute_1d` (`W + H` erf evaluations instead of `2 × W × H`) with scanline `slice_mut` writes.
+- **`src/raster.blood` (`fb_new`, `fb_put_px`, `fb_fill_rect`, `fb_fill_gradient_v`, `fb_draw_shadow`):** row-buffer `push_bytes` initialization, opaque (`a == 255`) pixel and row-span `slice_mut` fast paths, and wired separable `shadow_precompute_1d` (`W + H` erf evaluations instead of `2 × W × H`) with one private slice or shared pin per clipped shadow row up to 2,048 pixels wide. Wider shadows use constant-alpha runs.
 - **`src/font.blood` (`encode_png_rgba`, `deflate_fixed_block_into`, `adler32_update`, `paeth_predictor`):** rolling `<= 64 KB` pre-allocated banded Paeth filter + hoisted `ry==0`/`x<4` specializations + algebraic Paeth, RFC 1950 `NMAX=5552` Adler-32 modulo batching, precomputed `FIXED_LIT_CODE`/`REV5` bit-reversal LUTs, and `band_gen`-tagged `head[4096]` reuse (zeroed once instead of 64× per `1280×800` frame).
 - **`src/ui_theme_icons.blood` (`paint_wallpaper`):** precomputed `wy_tab[x]` (eliminates `2 × W × H` per-pixel divisions) and row-hoisted `ra2_y`/`rb2_y` glow skips.
-- **`src/aa_font.blood` (`sdf_rrect_q8`, `aa_fill_rrect`, `aa_stroke_rrect`, `aa_draw_shadow`, `aa_line_q8_cov`, `aa_fb_line_q8`, `aa_draw_glyph`):** exact `ox==0`/`oy==0` `isqrt_u64` skip, band-split `aa_fill_rrect` (`<=3` `fb_fill_rect` bands + 4 corners only), border-only `aa_stroke_rrect`, interior-skipping strips in `aa_draw_shadow`, H/V div-free + `max_d2` `isqrt`-skipping capsule lines, and scanline `slice_mut` glyph blitting.
+- **`src/aa_font.blood` (`sdf_rrect_q8`, `aa_fill_rrect`, `aa_stroke_rrect`, `aa_draw_shadow`, `aa_line_q8_cov`, `aa_fb_line_q8`, `aa_draw_glyph`):** exact `ox==0`/`oy==0` `isqrt_u64` skip, band-split `aa_fill_rrect` (`<=3` `fb_fill_rect` bands + 4 corners only), border-only `aa_stroke_rrect`, interior-skipping strips in `aa_draw_shadow`, H/V div-free + `max_d2` `isqrt`-skipping capsule lines, and one private slice or shared pin per clipped glyph row.
 
 Measured peak RSS, clock-independent counters (`/usr/bin/time -l`), and REPL throughput (macOS `arm64`):
 

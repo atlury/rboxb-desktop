@@ -96,6 +96,7 @@ model_cases() {
     mutate PERF perf_rt.blood 'if left==right { 0 }' 'if left==right { 1 }' 901
     mutate PERF perf_rt.blood 'if x< -1073741823' 'if x<= -1073741823' 20
     mutate PERF perf_rt.blood 'if inside { hits+=1 }' 'if inside { hits+=2 }' 22
+    mutate SHARE share.blood 'rev_contains(srv.revoked_subjects,tok.subject_id)' 'false' 18
     mutate SHARE share.blood 'bank=vacant' 'bank=7' 10
     mutate SHARE share.blood 'sl.res.bytes == size' 'sl.res.bytes >= size' 11
     mutate SHARE share.blood 'return ShareResult {status:SHARE_FULL}' 'return ShareResult {status:AUTH_ERR_OP}' 14

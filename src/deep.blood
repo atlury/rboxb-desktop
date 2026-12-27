@@ -128,31 +128,33 @@ fn hvif_app_icon(id: u8) -> HvifIcon {
 
 // ---------- 4. RFC 4330 SNTPv4 48-Byte Packet Builder & Parser ----------
 
-fn sntp_build_request(mut pkt: [u8; 48]) {
+fn sntp_build_request(sent:[u8;8], mut pkt: [u8; 48]) {
     for i: u64 in 0..48 { pkt[i] = 0 }
+    for i:u64 in 0..8 { pkt[40+i]=sent[i] }
     pkt[0] = 0x23 // LI=0, VN=4, Mode=3 (client)
 }
 
-fn sntp_build_response(unix_utc: u64, mut pkt: [u8; 48]) {
+fn sntp_build_response(req:[u8;48], unix_utc: u64, mut pkt: [u8; 48]) {
     for i: u64 in 0..48 { pkt[i] = 0 }
     pkt[0] = 0x24 // LI=0, VN=4, Mode=4 (server)
     pkt[1] = 1    // Stratum=1 (valid primary reference)
-    let ntp = unix_utc + SNTP_EPOCH_OFFSET
+    for i:u64 in 0..8 { pkt[24+i]=req[40+i] }
+    let ntp = (unix_utc & 0xffffffffu64) + SNTP_EPOCH_OFFSET
     pkt[40] = ((ntp >> 24) & 255).to_u8()
     pkt[41] = ((ntp >> 16) & 255).to_u8()
     pkt[42] = ((ntp >> 8) & 255).to_u8()
     pkt[43] = (ntp & 255).to_u8()
 }
 
-fn sntp_parse_unix_utc(pkt: [u8]) -> u64 {
-    if pkt.len < 48 { return 0 }
+fn sntp_parse_unix_utc(pkt: [u8], req:[u8;48]) -> u64 {
+    if pkt.len < 48 || !std.bytes.eq(pkt[24..32],req[40..48]) { return 0 }
     let li = pkt[0] >> 6
     let vn = (pkt[0] >> 3) & 7
     let mode = pkt[0] & 7
     let stratum = pkt[1]
     if li == 3 || (vn != 3 && vn != 4) || mode != 4 || stratum == 0 || stratum > 15 { return 0 }
     let ntp = ttf_u32_be(pkt, 40)
-    if ntp == 0 { return 0 } // RFC 4330 §4: unspecified/zero transmit timestamp rejected!
+    if ntp == 0 && ttf_u32_be(pkt,44)==0 { return 0 } // RFC 4330 §4: unspecified/zero transmit timestamp rejected!
     // RFC 4330 Era 0/1 disambiguation (pivot at 2036-02-07T06:28:16Z).
     if ntp >= SNTP_EPOCH_OFFSET { ntp - SNTP_EPOCH_OFFSET }
     else { (ntp + 4294967296u64) - SNTP_EPOCH_OFFSET }
@@ -210,14 +212,23 @@ fn deep_counterexample() -> u64 {
     if hvif_app_icon(ICON_FOLDER).pixels[8 * 16 + 8] == hvif_app_icon(ICON_TERM).pixels[8 * 16 + 8] { return 39 }
     // 5. RFC 4330 SNTPv4 exact roundtrip!
     let req: [u8; 48] = [0u8; 48]
-    sntp_build_request(mut req)
+    sntp_build_request([1,2,3,4,5,6,7,8],mut req)
     if req[0] != 0x23 { return 40 }
     let resp: [u8; 48] = [0u8; 48]
-    sntp_build_response(1798091400, mut resp)
-    if sntp_parse_unix_utc(resp) != 1798091400 { return 41 }
-    if sntp_parse_unix_utc(req) != 0 { return 42 } // client packet rejected as server response
+    sntp_build_response(req,1798091400, mut resp)
+    if sntp_parse_unix_utc(resp,req) != 1798091400 { return 41 }
+    if sntp_parse_unix_utc(req,req) != 0 { return 42 } // client packet rejected as server response
     let kod = resp; kod[1] = 0 // Stratum 0 (Kiss-o'-Death) MUST be rejected!
-    if sntp_parse_unix_utc(kod) != 0 { return 43 }
+    if sntp_parse_unix_utc(kod,req) != 0 { return 43 }
+    for i:u64 in 24..32 {
+        let mismatched=resp
+        mismatched[i]^=1
+        if sntp_parse_unix_utc(mismatched,req)!=0 { return 60+i }
+    }
+    sntp_build_response(req,2085978496,mut resp)
+    if sntp_parse_unix_utc(resp,req)!=0 { return 44 }
+    resp[47]=1
+    if sntp_parse_unix_utc(resp,req)!=2085978496 { return 45 }
     // 6. Per-CRTC flip isolation: dragging strictly inside Head 1 yields ZERO Head 0 flips!
     let dc = DualCrtc {}
     dual_crtc_drag(mut dc, 1860) // cross-monitor Head 0 -> Head 1 (both flip)

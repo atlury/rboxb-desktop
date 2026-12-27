@@ -142,11 +142,23 @@ fn opaque_word(c:Rgba) -> u32 {
 // A shared target has no private raster. Pin only for the span being drawn.
 // Losing a pin or a bounds check invalidates the frame before publication.
 fn fb_span(mut fb: Framebuffer, off: u64, bytes: u64, color: Rgba) {
+    fb_paint_span(mut fb,off,bytes,color,b"")
+}
+
+// Callers have clipped this row. Pin or slice once for all coverage samples.
+fn fb_coverage_row(mut fb:Framebuffer,x:i32,y:i32,color:Rgba,coverage:[u8]) {
+    if coverage.len==0 || color.a==0 { return }
+    if x<0 || y<0 || y>=fb.height.to_i32() || x.to_u64()+coverage.len>fb.width.to_u64() { fb.failed=true; return }
+    let off=(y.to_u64()*fb.width.to_u64()+x.to_u64())*4
+    fb_paint_span(mut fb,off,4*coverage.len,color,coverage)
+}
+
+fn fb_paint_span(mut fb:Framebuffer,off:u64,bytes:u64,color:Rgba,coverage:[u8]) {
     if fb.recording { fb.failed=true; return }
     if fb.pixels.len()!=0 {
         let row=fb.pixels.slice_mut(off,off+bytes)
         let p=0u64
-        if color.a==255 {
+        if color.a==255 && coverage.len==0 {
             let word=opaque_word(color)
             let pair=word.to_u64() | (word.to_u64()<<32)
             while p+8<=bytes { std.bytes.store_u64_le_slice(mut row,p,pair);p+=8 }
@@ -154,7 +166,12 @@ fn fb_span(mut fb: Framebuffer, off: u64, bytes: u64, color: Rgba) {
             return
         }
         while p<bytes {
-            let c=blend_over(Rgba { r:row[p],g:row[p+1],b:row[p+2] },color)
+            let ink=color
+            if coverage.len!=0 {
+                ink.a=blinn_div255(color.a.to_u32()*coverage[p/4].to_u32()).to_u8()
+                if ink.a==0 { p+=4; continue }
+            }
+            let c=blend_over(Rgba { r:row[p],g:row[p+1],b:row[p+2] },ink)
             row[p]=c.r; row[p+1]=c.g; row[p+2]=c.b; row[p+3]=255
             p+=4
         }
@@ -165,7 +182,7 @@ fn fb_span(mut fb: Framebuffer, off: u64, bytes: u64, color: Rgba) {
         Option.Some(pin) => {
             let p=off
             let end=off+bytes
-            if color.a==255 && bytes>=8 {
+            if coverage.len==0 && color.a==255 && bytes>=8 {
                 let word=opaque_word(color)
                 if (off&7)!=0 {
                     if !pin.store_u32_le(p,word) { fb.failed=true }
@@ -179,6 +196,10 @@ fn fb_span(mut fb: Framebuffer, off: u64, bytes: u64, color: Rgba) {
             }
             while p<end {
                 let c=color
+                if coverage.len!=0 {
+                    c.a=blinn_div255(color.a.to_u32()*coverage[(p-off)/4].to_u32()).to_u8()
+                    if c.a==0 { p+=4; continue }
+                }
                 if c.a!=255 {
                     let v=pin.load_u32_le(p)
                     c=blend_over(Rgba { r:(v&255).to_u8(),g:((v>>8)&255).to_u8(),b:((v>>16)&255).to_u8() },color)
@@ -234,8 +255,9 @@ fn fb_draw_shadow(mut fb: Framebuffer, r: Rect, clip: Rect, sigma_x2: u8, alpha:
     let s=sigma_x2.to_i32()
     let px_p: [u16; 2048] = [0u16; 2048]
     if vw<=px_p.len { shadow_precompute_1d(shifted.x1,shifted.x2,vis.x1,vw,sigma_x2,mut px_p) }
-    // Group equal vertical profiles and horizontal alpha runs. Each run
-    // produces one recorded fill, or one shared-buffer pin per row.
+    // Record constant-alpha rectangles. Reuse one coverage row across
+    // consecutive equal vertical profiles on the raster path.
+    let shade=[0u8;2048]
     let y=vis.y1
     while y<vis.y2 && !fb.failed {
         let start=y
@@ -243,6 +265,16 @@ fn fb_draw_shadow(mut fb: Framebuffer, r: Rect, clip: Rect, sigma_x2: u8, alpha:
         y+=1
         while y<vis.y2 && erf_box_1d_q15(shifted.y1,shifted.y2,y,s)==cy { y+=1 }
         if cy==0 { continue }
+        if !fb.recording && vw<=shade.len {
+            for i:u64 in 0..vw {
+                let m=(((px_p[i].to_u64()*cy)>>15)*255+16384)>>15
+                shade[i]=m.to_u8()
+            }
+            for row:i32 in start..y {
+                fb_coverage_row(mut fb,vis.x1,row,Rgba {r:0,g:0,b:0,a:alpha},shade[..vw])
+            }
+            continue
+        }
         let left=vis.x1
         let prev=0u8
         for x:i32 in vis.x1..vis.x2 {
@@ -507,6 +539,24 @@ fn raster_counterexample() -> u64 {
 }
 
 const RASTER_OK: Verified = Verified(raster_counterexample())
+
+test "clipped coverage row matches scalar source-over for every alpha" {
+    let bg=Rgba {r:11,g:33,b:55,a:255}
+    let fast=fb_new(258,1,bg)
+    let slow=fb_new(258,1,bg)
+    let coverage=[0u8;256]
+    for i:u64 in 0..256 { coverage[i]=i.to_u8() }
+    for a:u8 in [1u8,128u8,255u8] {
+        let src=Rgba {r:211,g:168,b:232,a}
+        fb_coverage_row(mut fast,1,0,src,coverage)
+        for i:u64 in 0..256 {
+            let ink=src
+            ink.a=blinn_div255(a.to_u32()*i.to_u32()).to_u8()
+            fb_put_px(mut slow,i.to_i32()+1,0,ink)
+        }
+        assert !fast.failed && std.bytes.eq(fast.pixels.view_of(),slow.pixels.view_of())
+    }
+}
 
 test "raster blinn erf shadow warmth invariants" {
     assert raster_counterexample() == 0

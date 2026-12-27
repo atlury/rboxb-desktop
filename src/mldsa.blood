@@ -207,18 +207,21 @@ fn dsa_unpack_z(bs: [u8], off: u64) -> [u64; 256] {
 fn dsa_pack_w1(p: [u64; 256], mut out: [u8], off: u64) { dsa_pack_bits(p, 4, mut out, off) }
 
 // FIPS 204 Algorithm 20 HintBitPack (omega + k = 61 bytes).
-fn dsa_hint_pack(h_vec: [[u8; 256]; 6], mut out: [u8], off: u64) {
+fn dsa_hint_pack(h_vec: [[u8; 256]; 6], mut out: [u8], off: u64) -> bool {
+    if off>out.len || out.len-off<DSA_OMEGA+DSA_K { return false }
     for b: u64 in 0..(DSA_OMEGA + DSA_K) { out[off + b] = 0 }
     let idx = 0u64
     for i: u64 in 0..DSA_K {
         for j: u64 in 0..256 {
             if h_vec[i][j] != 0 {
+                if idx>=DSA_OMEGA { return false }
                 out[off + idx] = j.to_u8()
                 idx += 1
             }
         }
         out[off + DSA_OMEGA + i] = idx.to_u8()
     }
+    true
 }
 
 // FIPS 204 Algorithm 21 HintBitUnpack (strict monotonicity, zero padding, weight <= omega).
@@ -489,8 +492,7 @@ fn mldsa65_sign(sk: [u8; 4032], msg: [u8], rnd32: [u8; 32], mut sig: [u8; 3309])
             if !reject && weight <= DSA_OMEGA {
                 for b: u64 in 0..48 { sig[b] = c_tilde[b] }
                 for j: u64 in 0..DSA_L { dsa_pack_z(z_vec[j], mut sig, 48 + j * 640) }
-                dsa_hint_pack(h_vec, mut sig, 3248)
-                return true
+                return dsa_hint_pack(h_vec, mut sig, 3248)
             }
         }
         kappa += DSA_L
@@ -603,7 +605,7 @@ fn hint_counterexample() -> u64 {
     h[2][255] = 1
     h[5][0] = 1
     let packed: [u8; 61] = [0u8; 61]
-    dsa_hint_pack(h, mut packed, 0)
+    if !dsa_hint_pack(h, mut packed, 0) { return 5 }
     let h_out: [[u8; 256]; 6] = [[0u8; 256]; 6]
     if !dsa_hint_unpack(packed, 0, mut h_out) { return 1 }
     if h_out[0][3] != 1 || h_out[0][19] != 1 || h_out[2][255] != 1 || h_out[5][0] != 1 { return 2 }
@@ -616,6 +618,9 @@ fn hint_counterexample() -> u64 {
     bad_ord[0] = 19
     bad_ord[1] = 3
     if dsa_hint_unpack(bad_ord, 0, mut h_out) { return 4 }
+    if dsa_hint_pack(h,mut packed,1) { return 6 }
+    for i:u64 in 0..(DSA_OMEGA+1) { h[0][i]=1 }
+    if dsa_hint_pack(h,mut packed,0) { return 7 }
 
     0
 }

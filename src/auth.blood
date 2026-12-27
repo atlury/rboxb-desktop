@@ -193,7 +193,10 @@ fn rev_insert(mut r: RevocationSet, token_id: u64) -> bool {
 }
 
 fn rev_is_revoked(r: RevocationSet, token_id: u64, key_epoch: u64) -> bool {
-    if key_epoch < r.min_key_epoch { return true }
+    key_epoch < r.min_key_epoch || rev_contains(r,token_id)
+}
+
+fn rev_contains(r: RevocationSet, token_id: u64) -> bool {
     let mask = rev_bit_pair(token_id)
     if (r.bloom_bits & mask) != mask { return false }
     for i:u64 in 0..r.count { if r.ids[i]==token_id { return true } }

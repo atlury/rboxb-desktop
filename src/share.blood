@@ -28,6 +28,7 @@ struct IdempSlot {
 
 // Eight recent writes per subject. At capacity, refuse a new subject
 // before executing its mutation. Only a subject can retire its own IDs.
+const SHARE_SYNC_ERROR:u8=9
 const SHARE_FULL:u8=10
 @derive(Copy)
 struct ShareHistory {
@@ -39,6 +40,8 @@ struct ShareServer {
     root_key: [u8; 32] = [0x42u8; 32],
     audit: AuditLog = AuditLog {},
     inject_sync_fail: bool = false,
+    // SSO grants carry an authenticated subject and no individual grant ID.
+    revoked_subjects: RevocationSet = RevocationSet {},
     histories:[ShareHistory;8]=[ShareHistory {};8],
 }
 
@@ -65,6 +68,7 @@ fn share_exec_idempotent(mut srv: ShareServer, tok: SsoToken, now: u64, screen_i
         return ShareResult { status: AUTH_ERR_OP, phase: PHASE_NONE, bytes: 0 }
     }
     let auth = token_verify(srv.root_key, tok, now, screen_id, need, path)
+    if auth==AUTH_OK_CODE && rev_contains(srv.revoked_subjects,tok.subject_id) { auth=AUTH_ERR_REVOKED }
     if auth != AUTH_OK_CODE {
         audit_append(mut srv.audit, auth, path)
         return ShareResult { status: auth, phase: PHASE_NONE, bytes: 0 }
@@ -107,8 +111,8 @@ fn share_exec_idempotent(mut srv: ShareServer, tok: SsoToken, now: u64, screen_i
     } else {
         phase = PHASE_COMMITTED
     }
-    audit_append(mut srv.audit, if phase == PHASE_SYNC_FAILED { 9 } else { AUTH_OK_CODE }, path)
-    let res = ShareResult { status: if phase == PHASE_SYNC_FAILED { 9 } else { AUTH_OK_CODE }, phase, bytes: size }
+    audit_append(mut srv.audit, if phase == PHASE_SYNC_FAILED { SHARE_SYNC_ERROR } else { AUTH_OK_CODE }, path)
+    let res = ShareResult { status: if phase == PHASE_SYNC_FAILED { SHARE_SYNC_ERROR } else { AUTH_OK_CODE }, phase, bytes: size }
     if remember {
         let slot=srv.histories[bank].next
         srv.histories[bank].active=true
@@ -171,6 +175,9 @@ fn share_counterexample() -> u64 {
     let count=srv.audit.count
     let cached=share_exec_idempotent(mut srv,tok,100,1,OP_WRITE_STAGED,b"/proj/id.txt",32,777)
     if cached.status!=AUTH_OK_CODE || srv.audit.count!=count { return 15 }
+    if !rev_insert(mut srv.revoked_subjects,tok.subject_id) { return 17 }
+    let denied=share_exec_idempotent(mut srv,tok,100,1,OP_WRITE_STAGED,b"/proj/id.txt",32,777)
+    if denied.status!=AUTH_ERR_REVOKED || denied.phase!=PHASE_NONE { return 18 }
     // Changing the issuing key invalidates even an otherwise identical retry.
     srv.root_key[0]^=1
     let old=share_exec_idempotent(mut srv,tok,100,1,OP_WRITE_STAGED,b"/proj/id.txt",32,777)

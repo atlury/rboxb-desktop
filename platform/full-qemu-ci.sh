@@ -1,22 +1,23 @@
-#!/bin/sh
+#!/bin/bash
 # Full bare-kernel QEMU x86_64 hardware CI (Boot #1 -> Cold Reboot Boot #2):
 #   - virtio-blk-pci ext4 /data volume + pure-Blood rbd-desk --wav + setxattr + .olo-bfs.jnl WAL
 #   - virtio-net-pci eth0 10.0.2.15/24 + loopback HTTP + live SLiRP UDP DNS (10.0.2.3:53)
 #   - virtio-sound-pci ALSA /dev/snd/pcmC0D0p
 #   - Cold reboot verifying /data/rbd.wav, user.beos.type xattr, and .olo-bfs.jnl survived!
-set -eu
+set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
-KCACHE="$HOME/Library/Caches/rboxb-desktop/kernel-x86_64-ci"
+KCACHE="$HOME/Library/Caches/rboxb-desktop/kernel-x86_64-ci-signed-c64c687c"
 mkdir -p "$KCACHE"
 
 if [ ! -f "$KCACHE/vmlinuz-virt" ] || [ ! -f "$KCACHE/.stamp" ]; then
   echo "[1/4] Extracting Alpine 3.20 x86_64 kernel + virtio_blk/ext4/virtio_net/virtio_snd modules..."
   rm -rf "$KCACHE/mods"; mkdir -p "$KCACHE/mods"
-  docker run --rm --platform linux/amd64 alpine:3.20 sh -eu -c '
+  docker run --rm --platform linux/amd64 alpine:3.20@sha256:c64c687cbea9300178b30c95835354e34c4e4febc4badfe27102879de0483b5e sh -eu -c '
     apk add --no-cache kmod e2fsprogs >/dev/null
     mkdir -p /tmp/kroot/etc/apk
     cp /etc/apk/repositories /tmp/kroot/etc/apk/repositories
-    apk --arch x86_64 -p /tmp/kroot --initdb --allow-untrusted add --no-cache --no-scripts linux-virt >/dev/null
+    cp -R /etc/apk/keys /tmp/kroot/etc/apk/
+    apk --arch x86_64 -p /tmp/kroot --initdb add --no-cache --no-scripts linux-virt >/dev/null
     KVER=$(ls /tmp/kroot/lib/modules | head -n1)
     depmod -b /tmp/kroot "$KVER"
     mkdir -p /out/mods
@@ -35,6 +36,7 @@ if [ ! -f "$KCACHE/vmlinuz-virt" ] || [ ! -f "$KCACHE/.stamp" ]; then
     mkfs.ext4 -F -q -L RBD_DATA /out/template-ext4.img
     tar -C /out -cf - .
   ' | tar -xf - -C "$KCACHE"
+  [[ -s "$KCACHE/vmlinuz-virt" ]]
   touch "$KCACHE/.stamp"
 fi
 

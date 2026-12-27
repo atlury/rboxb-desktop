@@ -22,7 +22,14 @@ static int pin_execution(int first,int count) {
     if (prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)) return -1;
     struct landlock_ruleset_attr set={.handled_access_fs=LANDLOCK_ACCESS_FS_EXECUTE};
     int rules=syscall(SYS_landlock_create_ruleset,&set,sizeof set,0);
-    if (rules<0) return errno==ENOSYS || errno==EOPNOTSUPP ? 0 : -1;
+    if (rules<0) {
+#ifdef RBD_REQUIRE_LANDLOCK
+        return -1;
+#else
+        // The minimal Pi kernel relies on the trusted launcher and loader.
+        return errno==ENOSYS || errno==EOPNOTSUPP ? 0 : -1;
+#endif
+    }
     int loader=open(path,O_PATH|O_CLOEXEC),rc=-1;
     struct stat st;
     if (loader<0 || fstat(loader,&st) || st.st_uid || (st.st_mode&022) || !S_ISREG(st.st_mode)) goto out;
@@ -60,7 +67,8 @@ static int restrict_panel(int broker) {
         BPF_STMT(BPF_RET|BPF_K,SECCOMP_RET_KILL_PROCESS),
         BPF_STMT(BPF_LD|BPF_W|BPF_ABS,offsetof(struct seccomp_data,nr)),
         STD(read),STD(write),
-        // Pin the diagnostic executables or the single audio executable.
+        // Terminal keeps 5..9 across launches. Media sets FD_CLOEXEC on
+        // 5. Its loader and ALSA must be able to reuse and close that slot.
         CASE(close,ARG(0),MATCH(5,!term),BPF_JUMP(BPF_JMP|BPF_JGE|BPF_K,5,1,0),RET(1),
              BPF_JUMP(BPF_JMP|BPF_JGT|BPF_K,9,0,1),RET(1),RET(!term)),
         STD(sendto),STD(recvfrom),STD(recvmsg),STD(ppoll),
@@ -84,7 +92,8 @@ static int restrict_panel(int broker) {
              BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,F_SETFD,1,0),RET(0),ARG(2),MATCH(FD_CLOEXEC,reading)),
         RULE(renameat,writing),CASE(renameat2,ARG(4),MATCH(RENAME_NOREPLACE,writing),MATCH(0,writing)),
         CASE(unlinkat,ARG(2),MATCH(0,writing)),
-        // Combine the Landlock image allowlist with fixed launch descriptors.
+        // Seccomp checks flags and descriptor numbers. Only Landlock
+        // restricts the executable path. The filter cannot read a string.
         CASE(execveat,ARG(4),BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,AT_EMPTY_PATH,1,0),RET(0),
              ARG(0),MATCH(5,runtime),BPF_JUMP(BPF_JMP|BPF_JGE|BPF_K,5,1,0),RET(0),
              BPF_JUMP(BPF_JMP|BPF_JGT|BPF_K,9,0,1),RET(0),RET(term)),
