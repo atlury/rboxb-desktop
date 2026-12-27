@@ -156,6 +156,25 @@ fn share_counterexample() -> u64 {
     let entries=srv.audit.count
     let retry=share_exec_idempotent(mut srv,tok,100,1,OP_WRITE_STAGED,b"/proj/id.txt",32,777)
     if retry.status!=AUTH_OK_CODE || srv.audit.count!=entries { return 10 }
+    let conflict=share_exec_idempotent(mut srv,tok,100,1,OP_WRITE_STAGED,b"/proj/id.txt",31,777)
+    if conflict.status!=AUTH_ERR_OP || conflict.phase!=PHASE_NONE { return 11 }
+    let expired=share_exec_idempotent(mut srv,tok,501,1,OP_WRITE_STAGED,b"/proj/id.txt",32,777)
+    if expired.status!=AUTH_ERR_EXPIRED || expired.phase!=PHASE_NONE { return 12 }
+    srv.inject_sync_fail=false
+    for subject:u64 in 3..10 {
+        let other=token_issue(srv.root_key,subject,PERM_ALL,0xffffffff,999999,b"/")
+        let result=share_exec_idempotent(mut srv,other,100,1,OP_REMOVE,b"/file",0,777)
+        if subject<9 {
+            if result.status!=AUTH_OK_CODE || result.phase!=PHASE_COMMITTED { return 13 }
+        } else if result.status!=SHARE_FULL || result.phase!=PHASE_NONE { return 14 }
+    }
+    let count=srv.audit.count
+    let cached=share_exec_idempotent(mut srv,tok,100,1,OP_WRITE_STAGED,b"/proj/id.txt",32,777)
+    if cached.status!=AUTH_OK_CODE || srv.audit.count!=count { return 15 }
+    // Changing the issuing key invalidates even an otherwise identical retry.
+    srv.root_key[0]^=1
+    let old=share_exec_idempotent(mut srv,tok,100,1,OP_WRITE_STAGED,b"/proj/id.txt",32,777)
+    if old.status!=AUTH_ERR_BAD_MAC || old.phase!=PHASE_NONE { return 16 }
     0
 }
 

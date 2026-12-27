@@ -61,6 +61,10 @@ def main():
     desk = Path(sys.argv[1]).resolve()
     live_frames(desk)
     pair_positions(desk)
+    limit = 16 * 1024 * 1024
+    for mode, size in (("--gpos-stdin", 15), ("--gpos-stdin", limit+1), ("--zlib-dyn", limit+1)):
+        result = sp.run([desk, mode], input=bytes(size), capture_output=True, timeout=20)
+        assert result.returncode == 1 and not result.stdout, (mode, size, result.returncode)
     # Check BFINAL as well as BTYPE. A mixed input needs more than one token buffer.
     noise=random.Random(191).randbytes(65539)
     for raw, header in [(b"RBOXB-DESKTOP! "*4+b"1234", 5), (noise, 0),

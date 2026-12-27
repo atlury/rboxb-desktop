@@ -40,7 +40,7 @@ Open **Activity** for live CPU, USB and memory history. Choose **Memory** to see
 
 [Shared Blood code](PORT.md#connecting-rboxb) supplies directory enumeration, process status, disk accounting and SSH authentication. The desktop uses a [pinned applet source revision](platform/rboxb.py) at build time. The independent PQC models remain in verification targets.
 
-Terminal runs five standalone ARM64 [rboxb](https://github.com/atlury/rboxb) tools. Click a command or press Up to recall it. The target is an all-Blood desktop. The session still links Linux C adapters, libc, libdrm and ALSA. The VM demo, gallery, toolkit tests and private agent screens run separately.
+Terminal runs five standalone ARM64 [rboxb](https://github.com/atlury/rboxb) tools. Click a command or press Up to recall it. The target is an all-Blood desktop. The session links Linux C adapters, libc and libdrm. The separate [rbd-audio worker](platform/SERVICES.md) handles ALSA playback. The VM demo, gallery, toolkit tests and private agent screens run separately.
 
 The optional [VC4 game window](platform/VC4.md) supports focused keyboard and relative mouse input. Click inside the window or press F12 to capture, and press F12 to release. Trusted Pi sessions can use a zero-copy hardware overlay. The standard USB launcher remains unchanged.
 
@@ -62,7 +62,7 @@ Use `olo-screen --repl` only from a trusted local console. The [Unix socket adap
 
 The [Pi Zero 2 W report](RESULTS-PI.txt) records the Cortex-A53 binaries, offscreen GPU checks and silent HDMI clock test. Follow the [hardware runbook](platform/PI.md) for the board build and USB workflow. The headless checks leave the active desktop alone. The optional USB trial takes over HDMI until the trial ends.
 
-On Linux with Qt 6.4.2 development and private headers, GTK 4, libdrm and ALSA development files, CMake and pkg-config, run the two independent clients in both panel positions. The same build exercises the session dispatcher, input translation and file publication.
+On Linux with Qt 6.4.2 development and private headers, GTK 4 and libdrm development files, CMake and pkg-config, run the two independent clients in both panel positions. The same build exercises the session dispatcher, input translation and file publication.
 
 ```sh
 work=$(mktemp -d)
@@ -141,7 +141,7 @@ The showcase and application gallery use fixture data. The Blood policy models b
 - **`src/audio.blood` (`AUDIO_OK`), `src/compositor.blood` (`COMP_OK`), `src/apps2.blood` (`APPS2_OK`), `src/bfs_wal.blood` (`BFS_OK`).**
 - **Full bare-kernel QEMU `x86_64` hardware CI (`platform/kms_ci_init.c`, `platform/full-qemu-ci.sh`):**
   - **Boot #1:** `ext4=ok wav_bytes=1004 setxattr_rc=0 flock=ok inotify=ok`, `eth0=10.0.2.15 http_lo=true dns_slirp_rx=61 sntp_ok=true sntp_utc=1798091400`, `pcmC0D0p=true open=ok`.
-  - **Boot #2 (cold reboot on same `ext4` image):** `ext4=ok wav_bytes=1004 xattr=audio/wav jnl_bytes=24` persisted cleanly!
+  - **Boot #2** checks for `ext4=ok wav_bytes=1004 xattr=audio/wav jnl_bytes=26` after a cold reboot on the same image. The journal contains a 22-byte record and a four-byte CRC.
 
 ## Historical macOS arm64 profile
 

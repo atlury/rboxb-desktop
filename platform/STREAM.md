@@ -11,7 +11,7 @@ does not start a listener. The existing Linux desktop still uses its OS adapters
 
 For host, view, desk or drive, substitute **fd 7** for the IP address and port to use a connected, ordered SOCK_STREAM provided by a trusted local launcher. Keep the identity on 3, the pinned peer key on 4 and any live media feeds on 5 and 6. Hand off a dedicated socket and close the launcher's copy. The program sets nonblocking mode. It rejects datagram sockets and other descriptor numbers. Both parties still complete the same pinned SSH handshake and negotiate the desktop subsystem. A wrong pin or interrupted stream ends the session. There is no unencrypted fallback.
 
-Use the --stream --fd-only build of platform/link.py to produce **rbd-stream-fd** for supervised deployments. It accepts only the socket handoff. The ordinary build also offers direct TCP through the shared service endpoint. For the fd 7 path, the [optional Blood transport workers](https://github.com/atlury/rboxb-services/blob/ae5f96cf90dcba35777fd268da56b4555bceb045/NETWORK.md) implement a single-stream QUIC v1 profile, an RTP/RTCP RIST profile with private delivery credit, Linux Homa RPCs and software iWARP Send. These are experimental profiles for provisioned endpoints. The desktop has no provider discovery or automatic protocol downgrade.
+Use the --stream --fd-only build of platform/link.py to produce **rbd-stream-fd** for supervised deployments. It accepts only the socket handoff. The ordinary build also offers direct TCP through the shared service endpoint. For the fd 7 path, the [optional Blood transport workers](https://github.com/atlury/rboxb-services/blob/d1c4ef842ae1345b7197cb1e5a9b8d98b963cfb2/NETWORK.md) implement a single-stream QUIC v1 profile, an RTP/RTCP RIST profile with private delivery credit, Linux Homa RPCs and software iWARP Send. These are experimental profiles for provisioned endpoints. The desktop has no provider discovery or automatic protocol downgrade.
 
 A trusted launcher creates a private Unix stream pair. Give one end to rbd-stream on 7 and the other to the chosen worker on 3. The worker also needs its own network socket on 4. Use the linked per-worker contract for descriptor 5. QUIC requires a separate pinned ML-DSA identity for TLS. Keep the inner SSH channel and its own identity in every case. Supervise both processes, close redundant descriptors and terminate the pair on errors. The standard Pi trial starts no network worker.
 
@@ -60,8 +60,9 @@ application or GPU virtual machine in the cloud is a separate deployment task.
 ## Build and provision
 
 Run `sh verify.sh`, then select the pinned Blood toolchain and optional ARM64
-builder from [the Pi guide](PI.md#build). The build helper reads five Blood
-modules from the adjacent rboxb repository at the revision in [link.py](link.py).
+builder from [the Pi guide](PI.md#build). The [build helper](link.py) imports the nine Blood modules in `DESKTOP_CHANNEL`
+from the rboxb revision in [rboxb.py](rboxb.py). Both stream targets also
+import `endpoint.blood` from the service revision in [services.py](services.py).
 It runs the native test suite before publishing the host executable.
 
 ```sh

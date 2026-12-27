@@ -38,12 +38,12 @@ The session hosts Deskbar and the switch palette. Each of the other 22 families 
 | fontbook | Scale and preview the bundled desktop typeface | Installed font discovery, glyph coverage and fallback |
 | clock | UTC system or USB estimate, suspends timer when hidden | Time source validation, local zones and alarms |
 | tasks | Filter names and sort a read-only snapshot of the top 127 by PID, RSS, anonymous resident memory or threads | Full paging beyond the snapshot, per-process CPU deltas and stable identity for any future process actions |
-| expander | Check a bounded single-file ustar document or use the optional tar, ZIP and private file worker | File selection, progress and cancellation |
+| expander | Delegate archive and private file operations to the [optional worker](platform/SERVICES.md#expander) | File selection, progress and cancellation |
 | keymap | Save Y/Z swap, repeat suppression, primary button, scroll direction and pointer speed | Full layouts, modifiers, repeat rate and configurable shortcuts |
 
 ### Connecting rboxb
 
-The [applet suite](https://github.com/atlury/rboxb/tree/0221be72ec7a81fba20c6cb0c69e7c0280e1c689) owns the reusable Blood sources. The native session and SSH adapters take the files named in its [component list](https://github.com/atlury/rboxb/tree/0221be72ec7a81fba20c6cb0c69e7c0280e1c689/linux/components.py) at [one pinned revision](platform/rboxb.py). The desktop owns framing of window data, selection, drawing and interaction. Each service retains its existing permissions. No shared daemon or general command runner is needed.
+The [applet suite](https://github.com/atlury/rboxb/tree/d325aa6dddcc72a26d0cdd660fc145cd110111e8) owns the reusable Blood sources. The native session and SSH adapters take the files named in its [component list](https://github.com/atlury/rboxb/tree/d325aa6dddcc72a26d0cdd660fc145cd110111e8/linux/components.py) at [one pinned revision](platform/rboxb.py). The desktop owns framing of window data, selection, drawing and interaction. Each service retains its existing permissions. No shared daemon or general command runner is needed.
 
 * Tracker and the Tasks reader use the same directory cursor as ls. Tracker accepts only the six displayed locations, filters before sorting, then pages the result. Tasks reads process status using the ps parser. It shows up to 127 rows and never requests arguments or environments.
 * Drive Setup and Disk Usage use df's checked block counts. The platform adapter collects the mount records. The renderer distinguishes used, reserved and available space.
@@ -88,7 +88,7 @@ For future commands, validate bounded results and versions before updating a vie
 | Shared buffers | Synchronous native clients reuse one released transfer slot. Toolkit clients still alternate. Both keep a private server snapshot and double-buffered KMS output. Direct drawing and composition have experimental results in [the session report](RESULTS-SESSION.txt). |
 | Independent sound | HDMI PCM stayed running while the Media renderer was stopped for 850 ms. It reached frame 20 in 14 commits using silent input. |
 | Compact state | Shared integer vector kit and one executable. The retained wallpaper, window snapshots and scanout pages have a real memory cost. |
-| Dormant subsystems | The sensor worker sleeps between requests. Closed clients stay closed until launched. Four clients start with the trial. The other 23 launch on demand. The ALSA library is linked at startup, the PCM opens on Play. |
+| Dormant subsystems | The sensor worker sleeps between requests. Closed clients stay closed until launched. Four clients start with the trial. The other 23 launch on demand. The separate `rbd-audio local` worker opens the ALSA device when Play selects a route. |
 
 ## Order of work
 

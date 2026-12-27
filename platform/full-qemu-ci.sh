@@ -51,7 +51,7 @@ docker run --rm \
   -v rbd-linux-blood:/cache:ro \
   -v "$ROOT:/work:ro" \
   -v "$WORK:/out" \
-  rbd-linux:24.04 bash -euo pipefail -c '
+  sha256:cc082a4f361a2860c78b194f7fa186546e3d09e1988b8711f970425793a1c4ed bash -euo pipefail -c '
     compiler=$(python3 -B /work/toolchain.py)
     tmp=$(mktemp -d /tmp/rbd-ci.XXXXXX)
     export HOME="$tmp" XDG_CACHE_HOME="$tmp/.cache"
@@ -131,5 +131,5 @@ grep -q "http_lo=true" "$WORK/b1.log"
 grep -q "sntp_ok=true sntp_utc=1798091400" "$WORK/b1.log"
 grep -q "pcmC0D0p=true open=ok" "$WORK/b1.log"
 run_boot "4/4 Boot #2 (Cold Reboot)" "$WORK/b2.log"
-grep -q "ext4=ok wav_bytes=1004 xattr=audio/wav jnl_bytes=24" "$WORK/b2.log"
+grep -q "ext4=ok wav_bytes=1004 xattr=audio/wav jnl_bytes=26" "$WORK/b2.log"
 echo "FULL QEMU HARDWARE CI PASSED (ext4 cold-reboot persistence + xattr + BFS WAL + virtio-net HTTP/DNS + virtio-snd)!"
