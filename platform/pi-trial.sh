@@ -165,7 +165,7 @@ for i in $(seq 1 15); do
         # in the unprivileged session after the last UID change.
         run setpriv --nnp chpst -u nobody:video:input:audio sh -c \
             'cd "$1" && exec "$2" --trial "$3" "$4"' trial \
-            "$home" "$PWD/rbd-session" "$" "$duration" 9>&- <>private/control
+            "$home" "$PWD/rbd-session" "$$" "$duration" 9>&- <>private/control
         exit 0
     fi
     sleep 1

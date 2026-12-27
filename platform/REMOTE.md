@@ -28,7 +28,7 @@ running processes, provide database connectors or virtualize a hardware GPU.
 
 Run the normal verification, then use the pinned compiler and builder environment
 from [the Pi build](PI.md#build) in the repository root. The optional SSH tool
-uses [the shared Blood SSH modules](https://github.com/atlury/rboxb/tree/d325aa6dddcc72a26d0cdd660fc145cd110111e8/linux/components.py)
+uses [the shared Blood SSH modules](rboxb.sh)
 at the same revision as Terminal and the native session. The desktop keeps
 its channel and presentation logic. The same server handshake authenticates
 the separate zpk service. Keep the rboxb checkout next to rboxb-desktop.
@@ -36,21 +36,18 @@ The portable desktop test targets still build independently.
 
 ```sh
 sh verify.sh
-python3 -B platform/link.py bin
-python3 -B tests/remote_test.py bin/rbd-view bin/rbd-link
+bash platform/link.sh bin
+bash platform/host.sh bin/rbd-host
+bash tests/remote_test.sh bin/rbd-view bin/rbd-link
 mkdir -p bin/arm64
-python3 -B platform/session.py bin/arm64/rbd-session
-python3 -B platform/link.py bin/arm64 --pi
-python3 -B platform/arm64.py bin/arm64 rbd-view
-python3 -B platform/diagnostics.py bin/arm64/rboxb
+bash platform/session.sh bin/arm64/rbd-session
+bash platform/host.sh bin/arm64/rbd-host --pi
+bash platform/link.sh bin/arm64 --pi
+bash platform/arm64.sh bin/arm64 rbd-view
+bash platform/diagnostics.sh bin/arm64/rboxb
 ```
 
-The Linux server needs rbd-session, rbd-link, the root-owned rboxb directory
-beside them and platform/remote.py. The client needs rbd-link, rbd-view,
-platform/remote.py and the three adjacent viewer.html, viewer.js and
-web-controls.js files. Use matching revisions and trusted, immutable binary and
-adapter directories. Python supplies the OS and browser adapter. Cryptographic
-primitives, SSH packets and desktop rasterization run in Blood.
+Both machines need Bash, `platform/remote.sh`, `platform/use-host.sh` and the matching `rbd-host` and `rbd-link` binaries. Install `rbd-session` beside the root-owned `rboxb` directory on the Linux server. The client needs `rbd-view` and the three files `viewer.html`, `viewer.js` and `web-controls.js` beside `remote.sh`. Keep binary and adapter directories trusted, immutable and at matching revisions. Blood handles the OS and browser adapters, cryptographic primitives, SSH packets and desktop rasterization.
 
 ## Start a disposable session
 
@@ -64,7 +61,8 @@ Use fresh keys for trials. There is no first-use trust or key discovery.
 
 ```sh
 umask 077
-python3 -IS platform/remote.py keys --bin "$BIN" --identity "$STATE/id"
+export RBD_HOST="$BIN/rbd-host"
+bash platform/remote.sh keys --bin "$BIN" --identity "$STATE/id"
 ```
 
 On Linux, set ADDRESS to the private interface's IPv4 address. Omitting the
@@ -74,7 +72,7 @@ connection, including an unsuccessful attempt.
 ```sh
 umask 077
 mkdir -m 700 "$STATE/work" "$STATE/work/notes"
-python3 -ISu platform/remote.py server --bin "$BIN" --home "$STATE/work" \
+bash platform/remote.sh server --bin "$BIN" --home "$STATE/work" \
     --identity "$STATE/id" --peer "$STATE/peer.pub" --address "$ADDRESS"
 ```
 
@@ -84,7 +82,7 @@ Linux account. No physical pointer or system-wide input hook is involved.
 Open the client on the endpoint with the same server address.
 
 ```sh
-python3 -ISu platform/remote.py client --bin "$BIN" --address "$ADDRESS" \
+bash platform/remote.sh client --bin "$BIN" --address "$ADDRESS" \
     --identity "$STATE/id" --peer "$STATE/peer.pub"
 ```
 
@@ -122,7 +120,7 @@ requires `data-rbd-value`, and editing additionally requires `data-rbd-edit`
 and a third argument containing the text. Password fields, hidden controls and
 `data-rbd-private` subtrees are excluded. Authors must still label sensitive
 content correctly. The adapter stays in the page and never crawls other tabs.
-The optional Chrome test requires Playwright. Run `python3 tests/browser_test.py`
+The optional browser test requires Chrome, a matching `chromedriver` and `curl` on `PATH`. Run `bash tests/browser_test.sh`
 or pipe a fresh disposable control client's stdout into it with `--session`.
 
 ## Media and limits

@@ -62,8 +62,15 @@ expect() {
     exit 1
 }
 silent() {
+    local rc
     sleep "$1"
-    while IFS= read -r -t .01 line <&6; do
+    # Bash 3.2 read accepts only whole seconds. Poll before reading a line.
+    while :; do
+        rc=0
+        "$RBD_HOST" stdin-ready <&6 || rc=$?
+        if [[ $rc == 3 ]]; then break; fi
+        [[ $rc == 0 ]]
+        read_row
         [[ -n ${2:-} && $line != "$2"* ]] || { echo "Unexpected output $line" >&2; exit 1; }
     done
 }

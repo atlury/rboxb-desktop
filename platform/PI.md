@@ -8,13 +8,13 @@ Start with the verified compiler and reference binaries from `sh verify.sh`. On 
 
 ```sh
 unset BLOOD_STD_SNAPSHOT BLOOD_DB
-compiler=$(python3 -B toolchain.py)
+compiler=$(bash toolchain.sh)
 export PATH="$compiler:$PATH" BLOOD_STD_STORE="$compiler/std-store"
 export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
 mkdir -p bin
 docker build --iidfile bin/arm64-builder.id - < platform/arm64.Dockerfile
 export RBD_BUILD_IMAGE="$(cat bin/arm64-builder.id)"
-python3 -B platform/arm64.py bin/arm64
+bash platform/arm64.sh bin/arm64
 ```
 
 The cross-builder checks Blood packages, removes the ARMv8.2 baseline features from the exported IR, compiles for Cortex-A53, links for 4 KiB pages and runs each program under that CPU model before publishing it. Hardware-specific routines can retain explicitly approved features behind runtime dispatch. It refuses unexpected feature strings. Recheck the ISA and page size on a different target.
@@ -34,8 +34,8 @@ $CC $flags -Iplatform/client-abi platform/client-abi/rbd_client.c platform/clien
 Stage just the twelve executables in an empty temporary board directory. The launcher accepts an executable basename and arguments, runs the matching file in that directory, preserves binary standard input and output, and returns the program status. Run as an unprivileged user with no new privileges and a 12-second deadline. Only the clock requires access to the audio group. Check that the PCM is idle before opting in. Remove the temporary directory after the test.
 
 ```sh
-python3 -B tests/board.py "$LAUNCHER"
-python3 -B tests/board.py "$LAUNCHER" hdmi:CARD=vc4hdmi,DEV=0
+bash tests/board.sh "$LAUNCHER"
+bash tests/board.sh "$LAUNCHER" hdmi:CARD=vc4hdmi,DEV=0
 ```
 
 For the scaler only, select the Bootstrapo ICD with `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/rpi-vk-driver.json`. On the tested driver, `BOOTSTRAPO_VC4_GPU_IMAGE_COPY=1` enabled GPU copies between mapped linear staging images and optimal images. Set it per process. The [Vulkan blit](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdBlitImage.html) uses nearest sampling between optimal images. The driver did not advertise linear RGBA blits. The test compares the entire output with a scalar expansion on the host.
@@ -52,18 +52,19 @@ Use the build environment above. Each link and ELF inspection runs as an unprivi
 
 ```sh
 mkdir -p bin/arm64
-python3 -B platform/session.py bin/arm64/rbd-session
-python3 -B platform/diagnostics.py bin/arm64/rboxb
+bash platform/session.sh bin/arm64/rbd-session
+bash platform/host.sh bin/arm64/rbd-host --pi
+bash platform/diagnostics.sh bin/arm64/rboxb
 ```
 
 The session, Terminal and remote builds read [the pinned rboxb tree](https://github.com/atlury/rboxb/tree/d325aa6dddcc72a26d0cdd660fc145cd110111e8) from the adjacent Git repository. Local edits and the currently checked out branch do not affect source selection. The compiler and host tools stay on the build machine. The five Terminal programs are installed separately for the trial.
 
-[diagnostics.py](diagnostics.py) probes the target headers, checks the ARM64 utmp layout and uses CLOCK_BOOTTIME for uptime. The build links the pinned CLI Blood stdio callback before the Blood runtime and checks that each tool reports a write error with stdout closed. It requires qemu-aarch64 in the build container. To cross-build additional read-only tools for testing, specify their names and a separate output directory. For example, run \`python3 -B platform/diagnostics.py bin/arm64/probes ps findmnt lsblk\`. Test programs outside Terminal are never added to its allowlist.
+[diagnostics.sh](diagnostics.sh) probes the target headers, checks the ARM64 utmp layout and uses CLOCK_BOOTTIME for uptime. The build links the pinned CLI Blood stdio callback before the Blood runtime and checks that each tool reports a write error with stdout closed. It requires qemu-aarch64 in the build container. To cross-build additional read-only tools for testing, specify their names and a separate output directory. For example, run `bash platform/diagnostics.sh bin/arm64/probes ps findmnt lsblk`. Test programs outside Terminal are never added to its allowlist.
 
-For the non-display test, copy the executable, its complete sibling rboxb/ directory and the [session test](../tests/session_test.py) to an empty, trusted directory on the board. Keep rboxb/ and the five executables root-owned and unwritable by group and others. The Tracker navigation test expects multiple pages in /usr/bin and a single visible match for WHOAMI. The test uses a private temporary note. It exercises all 27 applications and checks 19 filtered brokers, eight clients without brokers and broker exit on shutdown. From that directory run the following as the local operator.
+For the non-display test, copy `rbd-session`, `rbd-host`, the complete sibling `rboxb/` directory, the [session test](../tests/session_test.sh) and [its Bash helpers](../tests/desktop_io.sh) to an empty, trusted directory on the board. Place both scripts beside `rbd-host` and make Bash and GNU `timeout` available. Keep rboxb/ and the five executables root-owned and unwritable by group and others. The Tracker navigation test expects multiple pages in /usr/bin and a single visible match for WHOAMI. The test uses a private temporary note. It exercises all 27 applications and checks 19 filtered brokers, eight clients without brokers and broker exit on shutdown. From that directory run the following as the local operator.
 
 ```sh
-chpst -u nobody:video setpriv --nnp timeout 80 python3 -IBu session_test.py ./rbd-session
+chpst -u nobody:video setpriv --nnp timeout 80 bash session_test.sh ./rbd-session
 chpst -u nobody:video setpriv --nnp timeout 5 ./rbd-session --probe
 ```
 

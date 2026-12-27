@@ -3,7 +3,7 @@ namespace rbd
 // End-to-end RFC 1951 BTYPE=10 Dynamic Huffman DEFLATE Compressor (Gate #36 — DDYN_OK):
 // LZ77 hash-chain + lazy deferral -> symbol frequency histograms -> heap-free
 // length-limited canonical Huffman (max 15b litlen/dist, max 7b CL, Kraft-verified)
-// -> RFC 1951 HCLEN order + dynamic block emission -> zlib stream (verified by Python zlib!).
+// -> RFC 1951 HCLEN order + dynamic block emission -> zlib stream (checked with the independent Blood decoder in tests/oracle).
 
 const HCLEN_ORDER: [u8; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
 

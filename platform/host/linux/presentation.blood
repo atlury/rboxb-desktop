@@ -38,7 +38,7 @@ fn backpressure(exe:str,stall:bool) needs { Host,SurfaceIO,std.os.Libc,std.sys.E
         output(client.rd,bad.view_of())?
     }
     let err=log_fd()?;defer close(err)
-    let p=launch([exe,"--stats","--hold"],[client.wr],"",err)?
+    let p=launch([exe.clone(),"--stats","--hold"],[client.wr],"",err)?
     defer stop(mut p)?
     output(p.input,video_frame(0,false).view_of())?
     if !stall { finish_input(mut p) }
@@ -100,8 +100,8 @@ fn presentation(root:str,home:str,av:bool,isolated:bool)
         view=launch([join(root,"rbd-present-ipc"),"--av","--stats","--hold"],[ch.wr,pipefd.wr],"",stats)?
     } else {
         let exe=join(root,"rbd-present")
-        if av { view=launch([exe,"--stats","--hold","--av"],[ch.wr],"",stats)? }
-        else { view=launch([exe,"--stats","--hold"],[ch.wr],"",stats)? }
+        if av { view=launch([exe.clone(),"--stats","--hold","--av"],[ch.wr],"",stats)? }
+        else { view=launch([exe.clone(),"--stats","--hold"],[ch.wr],"",stats)? }
     }
     both(ch);ch=Pair {}
     for i:u32 in 0..6 {

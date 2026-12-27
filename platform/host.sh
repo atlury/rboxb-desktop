@@ -15,10 +15,12 @@ if [[ ${2:-} == --pi || $(uname) == Linux ]]; then
     cp "$platform"/host/linux/*.blood "$pkg/"
 else
     cp "$platform"/host/darwin/*.blood "$pkg/"
+    # Darwin closes inherited descriptors through its spawn flags.
+    sed '/^    fn close_from(/d' "$platform/host/posix.blood" >"$pkg/posix.blood"
 fi
 # Generate the explicit import list from the small local FFI boundary.
 symbols=$(sed -nE 's/^[[:space:]]*fn .* = "([A-Za-z0-9_]+)"$/("\1")/p' "$pkg"/*.blood | sort -u | tr -d '()' | paste -sd, -)
-printf 'Package { name:"adapter",entry:"adapter.main",caps:[.Env,.Stdio],ffi:Ffi { symbols:[%s] } }\n' "$symbols" >"$pkg/package.blood"
+printf 'Package { name:"adapter",entry:"adapter.main",caps:[.Env,.Stdio,.Net],ffi:Ffi { symbols:[%s] } }\n' "$symbols" >"$pkg/package.blood"
 if [[ ${2:-} == --pi ]]; then
     arm_link "$pkg" "$out" rbd-host '' --help
 else

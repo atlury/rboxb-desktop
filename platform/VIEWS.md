@@ -31,13 +31,13 @@ shortcuts. Neither input view is a recording or a complete list of application
 key bindings. A control name can change with its label. The protocol does not
 yet carry a persistent application item key across reordering.
 
-Run the [local checks](../tests/control_test.py) on the Pi as an ordinary user
+Run the [local checks](../tests/control_test.sh) on the Pi as an ordinary user
 from the session directory containing the diagnostic tools. Supply paths to
 the binary and app table. The checks open all 27 apps in both test modes
 without acquiring the physical display.
 
 ```sh
-python3 -B tests/control_test.py bin/arm64/rbd-session platform/apps.h
+RBD_HOST="$PWD/bin/arm64/rbd-host" bash tests/control_test.sh bin/arm64/rbd-session platform/apps.h
 ```
 
 ## Implementation order
@@ -119,15 +119,15 @@ relative to the web viewport. No browser-wide inspection is installed.
 ## Reproduce the comparisons
 
 On a disposable Linux session directory with the ARM64 executable and tools,
-run the capture as an unprivileged user. Copy only the test stream to the
+run the capture as an unprivileged user. Install the [ARM64 host adapter](PI.md#usb-desktop-trial) beside `rbd-session`. Run the last two commands on the endpoint with its native adapter. Copy only the test stream to the
 endpoint over an existing authorized private channel. The capture harness opts
 the reference headless process into test pixel export and forwards only hashes
 of those pixels. Its second process sends actual drawing lists.
 
 ```sh
-python3 tests/view_test.py --capture ./rbd-session platform/apps.h > views.test
-python3 tests/view_test.py --check ./bin/rbd-view < views.test
-python3 tests/view_test.py --gate ./bin/rbd-view
+RBD_HOST="$PWD/rbd-host" bash tests/view_test.sh --capture ./rbd-session platform/apps.h > views.test
+bash tests/view_test.sh --check ./bin/rbd-view < views.test
+bash tests/view_test.sh --gate ./bin/rbd-view
 ```
 
 The test stream can contain real window contents. Keep it private. Live metrics,

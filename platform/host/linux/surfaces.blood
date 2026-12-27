@@ -93,11 +93,11 @@ fn game(exe:str,home:str) needs { Host,SurfaceIO,std.os.Libc,std.sys.Env } fails
     defer both(client)
     let err=log_fd()?
     defer close(err)
-    let p=launch([exe,"--game-headless"],[client.rd],home,err)?
+    let p=launch([exe.clone(),"--game-headless"],[client.rd],home,err)?
     defer stop(mut p)?
     close(client.rd);client.rd= -1
     let fds=[-1i32;3]
-    defer { for fd in fds { close(fd) } }
+    defer close_all(fds)
     transfer(client.wr,mut fds,false)?
     for epoch:u32 in 2..10 {
         let slot=epoch%2

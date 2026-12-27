@@ -1,2 +1,2 @@
 Package { name:"peers",entry:"peers.main",caps:[.Env],
-    ffi:Ffi { symbols:["socketpair","memfd_create","execl"] } }
+    ffi:Ffi { symbols:["socketpair","memfd_create","fcntl","execl"] } }

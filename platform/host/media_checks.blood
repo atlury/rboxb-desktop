@@ -74,7 +74,7 @@ fn blocked_error(exe:str) needs { Host,std.os.Libc,std.sys.Env } fails { std.os.
     std.os.fcntl_nonblocking(q.wr,false)?
     let input=opened_file("/dev/null")?;defer close(input)
     let out=temporary("output")?;defer close(out)
-    let p=spawn([exe,"local"],[input,out,q.wr],"",[],false)?;defer stop(mut p)?
+    let p=spawn([exe.clone(),"local"],[input,out,q.wr],"",[],false)?;defer stop(mut p)?
     require(wait_for(mut p,now()?+3000)?==1 && std.sys.stat_size(status(out)?)==0 && blocked(q.wr)?)?
 }
 fn big_zero() -> std.bytes.Bytes { std.bytes.Bytes.zeroed(4096) }
@@ -93,7 +93,7 @@ fn hd_drawing(exe:str,w:u32,h:u32) needs { Host,std.os.Libc,std.sys.Env } fails 
     drawing_op(mut data,8,width,height,[w-10,h-1,w-4,h-1],0xffff0000)
     drawing_op(mut data,7,width,height,[w-1,h-1,0u32,0],0xff0000ff)
     data.push_byte(0)
-    let out=invoke([exe,"local"],packed(data.view_of()).view_of(),[],0,10000)?
+    let out=invoke([exe.clone(),"local"],packed(data.view_of()).view_of(),[],0,10000)?
     let n=out.len()
     require(n==12+4*w.to_u64()*h.to_u64() && std.bytes.load_u32_le(out.view_of(),n-4)==0xff0000ff &&
         std.bytes.load_u32_le(out.view_of(),n-28)==0xffff0000)?
@@ -128,9 +128,9 @@ fn handed_off(exe:str,data:[u8],wrong:bool,kind:i32) needs { Host,std.os.Libc,st
     let null=temporary("host-log")?;defer close(null)
     let err=temporary("client-log")?;defer close(err)
     let out=temporary("output")?;defer close(out)
-    let host=stream_peer([exe,"host","fd","7","private"],a,null,null,[a,a,sockets.rd],false)?
+    let host=stream_peer([exe.clone(),"host","fd","7","private"],a,null,null,[a,a,sockets.rd],false)?
     defer stop(mut host)?
-    let view=stream_peer([exe,"view","fd","7","exact"],b,out,err,[b,b,sockets.wr],wrong)?
+    let view=stream_peer([exe.clone(),"view","fd","7","exact"],b,out,err,[b,b,sockets.wr],wrong)?
     defer stop(mut view)?
     both(sockets);sockets=Pair {}
     let code=if wrong || kind!=1 { 1i32 } else { 0i32 }
@@ -142,7 +142,7 @@ fn no_tcp(exe:str) needs { Host,std.os.Libc,std.sys.Env } fails { std.os.Errno }
     let s=std.os.tcp_listen(0x7f000001,0,1)?;defer std.os.close_quiet(move s)
     let port=decimal(std.os.port_of(s)?.to_u64())
     let fd=temporary("unused")?;defer close(fd)
-    let p=stream_peer([exe,"view","127.0.0.1",port,"exact"],fd,fd,fd,[],false)?
+    let p=stream_peer([exe.clone(),"view","127.0.0.1",port,"exact"],fd,fd,fd,[],false)?
     defer stop(mut p)?
     require(wait_for(mut p,now()?+4000)?==1 && !ready(s.borrow().raw_fd(),1,now()?)?)?
 }
@@ -160,12 +160,12 @@ fn connection(exe:str,data:[u8],av:bool,client:bool,policy:str,idle:bool) -> std
     let err=temporary("client-log")?;defer close(err)
     let null=std.os.Libc.open("/dev/null",std.os.O_RDWR,0)?;defer close(null)
     let ip="127.0.0.1"
-    let host=if av { stream_peer([exe,"host",ip,port,"private","--stats","--av"],input,null,log,[],false)? }
-        else { stream_peer([exe,"host",ip,port,"private","--stats"],input,null,log,[],false)? }
+    let host=if av { stream_peer([exe.clone(),"host",ip.clone(),port.clone(),"private","--stats","--av"],input,null,log,[],false)? }
+        else { stream_peer([exe.clone(),"host",ip.clone(),port.clone(),"private","--stats"],input,null,log,[],false)? }
     defer stop(mut host)?
     pause(200)?
-    let viewer=if client { stream_peer([exe,"view",ip,port,policy,"--av"],null,out,err,[],false)? }
-        else { stream_peer([exe,"view",ip,port,policy],null,out,err,[],false)? }
+    let viewer=if client { stream_peer([exe.clone(),"view",ip.clone(),port.clone(),policy.clone(),"--av"],null,out,err,[],false)? }
+        else { stream_peer([exe.clone(),"view",ip.clone(),port.clone(),policy.clone()],null,out,err,[],false)? }
     defer stop(mut viewer)?
     if idle {
         output(supply.wr,data)?
@@ -199,12 +199,12 @@ fn live(exe:str,mix:bool) needs { Host,std.os.Libc,std.sys.Env } fails { std.os.
     let drive=pipe()?;defer both(drive)
     let file=temporary("frames")?;defer close(file)
     let host=if mix {
-        stream_peer([exe,"desk",ip,port,"share","--mix"],status_pipe.rd,commands.wr,2,[a,b],false)?
-    } else { stream_peer([exe,"desk",ip,port,"share","--live"],status_pipe.rd,commands.wr,2,[a],false)? }
+        stream_peer([exe.clone(),"desk",ip.clone(),port.clone(),"share","--mix"],status_pipe.rd,commands.wr,2,[a,b],false)?
+    } else { stream_peer([exe.clone(),"desk",ip.clone(),port.clone(),"share","--live"],status_pipe.rd,commands.wr,2,[a],false)? }
     defer stop(mut host)?
     close(commands.wr);commands.wr= -1
     pause(200)?
-    let client=stream_peer([exe,"drive",ip,port,"draw","--live"],drive.rd,file,2,[],false)?
+    let client=stream_peer([exe.clone(),"drive",ip.clone(),port.clone(),"draw","--live"],drive.rd,file,2,[],false)?
     defer stop(mut client)?
     output(status_pipe.wr,response.view_of())?
     let end=now()?+8000
@@ -302,21 +302,21 @@ fn workstation(exe:str,mode:u8) needs { Host,std.os.Libc,std.sys.Env } fails { s
     let b=pipe()?;defer both(b)
     let drive=pipe()?;defer both(drive)
     let host=if mixed {
-        stream_peer([exe,"desk",ip,port,"private","--mix"],source.rd,commands.wr,2,[a.rd,b.rd],false)?
-    } else { stream_peer([exe,"desk",ip,port,"private"],source.rd,commands.wr,2,[],false)? }
+        stream_peer([exe.clone(),"desk",ip.clone(),port.clone(),"private","--mix"],source.rd,commands.wr,2,[a.rd,b.rd],false)?
+    } else { stream_peer([exe.clone(),"desk",ip.clone(),port.clone(),"private"],source.rd,commands.wr,2,[],false)? }
     defer stop(mut host)?
     pause(200)?
     let display=pair(1)?;defer both(display)
     socket_buffer(display.wr,2048)?
     let client=if mixed {
-        stream_peer([exe,"drive",ip,port,"exact","--live"],drive.rd,display.wr,2,[],false)?
-    } else { stream_peer([exe,"drive",ip,port,"exact"],drive.rd,display.wr,2,[],false)? }
+        stream_peer([exe.clone(),"drive",ip.clone(),port.clone(),"exact","--live"],drive.rd,display.wr,2,[],false)?
+    } else { stream_peer([exe.clone(),"drive",ip.clone(),port.clone(),"exact"],drive.rd,display.wr,2,[],false)? }
     defer stop(mut client)?
     close(display.wr);display.wr= -1
     expect_stream(commands.rd,b"snapshot\n")?
     require(!blocked(commands.wr)? && (!mixed || !blocked(a.rd)? && !blocked(b.rd)?))?
     let (response,image)=screen_pair()
-    let s=Station { commands,display,drive,source,a,b,image,response }
+    let s=Station { commands:commands.clone(),display:display.clone(),drive:drive.clone(),source:source.clone(),a:a.clone(),b:b.clone(),image,response }
     if mode==0 { duplex(s)? }
     if mode==1 {
         output(source.wr,b"{\"window\":1}\n{\"window\":2}\n")?
@@ -340,7 +340,7 @@ fn mux_check(exe:str,raw:[u8],a:[u8],b:[u8],want:[u8]) needs { Host,std.os.Libc,
         if i==2 { samples.push_byte(120) }
         fixture("pcm",samples.view_of())?
         let fd=opened_file("pcm")?;defer close(fd)
-        let out=invoke([exe,"mux","100"],input.view_of(),[fd,fd,fd],if i==0 { 0 } else { 1 },5000)?
+        let out=invoke([exe.clone(),"mux","100"],input.view_of(),[fd,fd,fd],if i==0 { 0 } else { 1 },5000)?
         if i==0 { require(same(out.view_of(),want))? }
     }
 }
@@ -354,8 +354,8 @@ fn local_checks(exe:str,raw:[u8],a:[u8],b:[u8],pic:[u8],pairdata:[u8])
         let clock=bytes(pairdata);clock.push_bytes(sound(at,a,pic).view_of());bad.push(clock)
     }
     bad.push(packed(b"RBM1\x00\x00\x00\x00\x00\x00\x00\x00"))
-    for input in bad { let _=invoke([exe,"local","--av"],input.view_of(),[],1,10000)? }
-    let _=invoke([exe,"local"],pairdata,[],1,10000)?
+    for input in bad { let _=invoke([exe.clone(),"local","--av"],input.view_of(),[],1,10000)? }
+    let _=invoke([exe.clone(),"local"],pairdata,[],1,10000)?
     blocked_error(exe)?
     hd_drawing(exe,1920,1080)?;hd_drawing(exe,3840,2160)?
 }
@@ -364,13 +364,13 @@ fn present_check(exe:str,raw:[u8],pic:[u8]) needs { Host,std.os.Libc,std.sys.Env
     let payload=std.bytes.Bytes.new()
     for i:u32 in 0..6 { payload.push_bytes(sound(i*4800,silence.view_of(),pic).view_of()) }
     let t=now()?
-    let _=invoke([exe,"--stats","--av"],payload.view_of(),[],0,8000)?
+    let _=invoke([exe.clone(),"--stats","--av"],payload.view_of(),[],0,8000)?
     let log=contents("stderr",65536)?
     require(now()?-t>=550 && occurrences(log.view_of(),b"clock_frames=28800")!=0)?
     output(1,log.view_of())?
-    let _=invoke([exe],raw[..raw.len-1],[],1,5000)?
-    let _=invoke([exe],packed(b"RBA1\x00\x00\x00\x00\x00\x00\x00\x00").view_of(),[],1,5000)?
-    let _=invoke([exe],sound(0,silence.view_of(),pic).view_of(),[],1,5000)?
+    let _=invoke([exe.clone()],raw[..raw.len-1],[],1,5000)?
+    let _=invoke([exe.clone()],packed(b"RBA1\x00\x00\x00\x00\x00\x00\x00\x00").view_of(),[],1,5000)?
+    let _=invoke([exe.clone()],sound(0,silence.view_of(),pic).view_of(),[],1,5000)?
     output(1,b"silent device clock, malformed input and unrequested playback refusal OK\n")?
 }
 fn media_test(args:[str]) needs { Host,std.os.Libc,std.sys.Env } fails { std.os.Errno } {
@@ -390,7 +390,7 @@ fn media_test(args:[str]) needs { Host,std.os.Libc,std.sys.Env } fails { std.os.
     source.push_bytes(sound(480,b.view_of(),b"").view_of())
     source.push_bytes(sound(960,a.view_of(),pic.view_of()).view_of())
     if !fd_only {
-        let out=invoke([exe,"local","--av"],source.view_of(),[],0,10000)?
+        let out=invoke([exe.clone(),"local","--av"],source.view_of(),[],0,10000)?
         require(same(out.view_of(),source.view_of()))?
         let log=connection(exe,source.view_of(),true,true,"exact",false)?
         require(occurrences(log.view_of(),b"mode=hold")!=0)?

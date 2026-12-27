@@ -3,4 +3,6 @@ namespace adapter
 // SETSIGDEF | CLOEXEC_DEFAULT | optional SETSID
 fn spawn_flags(group:bool) -> i16 { if group { 0x4404 } else { 0x4004 } }
 fn seal(mut f:Files,first:i32) fails { std.os.Errno } { require(first>=3)? }
-fn linux_test(args:[str]) fails { std.os.Errno } { fail invalid() }
+pub fn main() -> u8 needs { std.sys.Env,std.os.Libc } {
+    provide { std.sys.Dns.Live,Host } { run_adapter() }
+}

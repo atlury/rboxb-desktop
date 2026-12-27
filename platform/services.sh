@@ -8,10 +8,7 @@ mkdir -p "$1"
 out=$(cd "$1" && pwd -P)
 work=$(mktemp -d "${TMPDIR:-/tmp}/rbd-services.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
-[[ $SERVICE_REV =~ ^[a-f0-9]{40}$ ]]
-git --no-replace-objects -C "$services" ls-tree -r "$SERVICE_REV" -- build.sh toolchain.sh src >"$work/files"
-if grep -Evq '^100(644|755) blob ' "$work/files"; then fail_build 'Invalid pinned source types'; fi
-git --no-replace-objects -C "$services" archive "$SERVICE_REV" build.sh toolchain.sh src | tar -C "$work" -xf -
+pinned_sources "$services" "$SERVICE_REV" "$work" build.sh toolchain.sh src
 grep -Fxq "APPLET_REV=$APPLET_REV" "$work/build.sh" || fail_build 'Mismatched applet revision'
 case $2 in
     --linux)

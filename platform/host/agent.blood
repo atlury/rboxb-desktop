@@ -65,13 +65,13 @@ fn serve_agent(exe:str,path:str,parent:str) needs { Host,std.os.Libc,std.sys.Env
     defer std.os.close_quiet(move listener)
     let ino=std.sys.stat_ino(std.os.lstat(path)?)
     defer cleanup_socket(path,ino)
-    let p=child([exe,"--agent-repl"],[],"",[])?
+    let p=child([exe.clone(),"--agent-repl"],[],"",[])?
     defer stop(mut p)?
     let blocked=Signals {};let prior=Signals {}
     blocked.words[0]=2|16384
     let _=Host.block(if std.os.linux() { 0 } else { 1 },mut blocked,mut prior)?
     let list=clients(8)
-    defer { for c in list { close(c.fd) } }
+    defer close_clients(list.view_of())
     let msg=bytes(b"agent screen listening on ");msg.push_str(path);msg.push_byte(10)
     output(1,msg.view_of())?
     let owner=8u64;let response=Exchange {}

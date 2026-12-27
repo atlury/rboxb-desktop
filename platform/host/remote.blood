@@ -22,16 +22,16 @@ fn keys(cfg:Config) needs { Host,std.os.Libc,std.sys.Env } fails { std.os.Errno 
     put_file(dir,"seed",seed)?
     put_file(dir,"public",key.view_of())?
 }
-fn ipv4(address:str) -> u32 fails { std.os.Errno } {
+fn ipv4(address:str) -> u32 needs { std.sys.Dns } fails { std.os.Errno } {
     if address.len==0 { return 0 }
     if (try std.sys.Ipv4Addr.parse(address)).ok() is .Some(ip) { return ip.bits() }
-    let hosts=try { provide { std.sys.Dns.Live } { std.sys.Dns.resolve(address)? } } catch { _=>fail invalid() }
+    let hosts=try { std.sys.Dns.resolve(address)? } catch { _=>fail invalid() }
     for text in hosts {
         if (try std.sys.Ipv4Addr.parse(text)).ok() is .Some(ip) { return ip.bits() }
     }
     fail invalid()
 }
-fn connect(cfg:Config) -> std.os.Fd needs { Host,std.os.Libc } fails { std.os.Errno } {
+fn connect(cfg:Config) -> std.os.Fd needs { std.sys.Dns,Host,std.os.Libc } fails { std.os.Errno } {
     let addr=ipv4(cfg.address)?
     if cfg.mode=="server" {
         private(cfg.home)?
@@ -64,20 +64,20 @@ fn channel(cfg:Config,move conn:std.os.Fd) -> Child needs { Host,std.os.Libc,std
     for opt in [first,first+1] {
         let _=Host.timeout(fd,std.os.SOL_SOCKET,opt,std.os.Timespec { sec:10,nsec:0 },16)?
     }
-    let p=child([join(cfg.bin,"rbd-link"),cfg.mode],[fd],"",[])?
+    let p=child([join(cfg.bin,"rbd-link"),cfg.mode.clone()],[fd],"",[])?
     let ok=false
     defer { if !ok { stop(mut p)? } }
     output(p.input,seed.view_of())?;seed.zeroize()
     output(p.input,pin.view_of())?;output(p.input,b"\x00\x00\x00\x03")?
     let hello=exact(p.out,4,now()?+15000)?
     require(same(hello.view_of(),b"RBD1"))?
-    ok=true;p
+    ok=true;p.clone()
 }
-fn remote(a:[str]) needs { Host,std.os.Libc,std.sys.Env } fails { std.os.Errno } {
+fn remote(a:[str]) needs { std.sys.Dns,Host,std.os.Libc,std.sys.Env } fails { std.os.Errno } {
     require(Host.uid()!=0 && a.len==10)?
     let port=num(a[7])?;let media=num(a[9])?
     require(port<=65535 && media<=2 && (a[8]=="0" || a[8]=="1"))?
-    let cfg=Config { mode:a[0],assets:a[1],bin:a[2],id:a[3],peer:a[4],home:a[5],address:a[6],
+    let cfg=Config { mode:a[0].clone(),assets:a[1].clone(),bin:a[2].clone(),id:a[3].clone(),peer:a[4].clone(),home:a[5].clone(),address:a[6].clone(),
         port:port.to_u16(),control:a[8]=="1",media:media.to_u8() }
     if cfg.mode=="keys" { keys(cfg)?;return }
     require(cfg.mode=="server" || cfg.mode=="client" && !cfg.control && cfg.media==0)?

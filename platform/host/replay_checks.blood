@@ -94,10 +94,10 @@ fn protocol_check() needs { Host,std.os.Libc,std.sys.Env } fails { std.os.Errno 
 }
 fn peer(exe:str,mode:str,fd:i32,seed:[u8],pin:[u8]) -> Child
     needs { Host,std.os.Libc,std.sys.Env } fails { std.os.Errno } {
-    let p=child([exe,mode],[fd],"",[])?
+    let p=child([exe.clone(),mode.clone()],[fd],"",[])?
     let ok=false;defer { if !ok { stop(mut p)? } }
     output(p.input,seed)?;output(p.input,pin)?;output(p.input,b"\x00\x00\x00\x03")?
-    ok=true;p
+    ok=true;p.clone()
 }
 fn random_bytes(n:u64) -> std.bytes.Bytes needs { Host } fails { std.os.Errno } {
     let data=std.bytes.Bytes.zeroed(n)
@@ -113,7 +113,7 @@ fn link_check(exe:str) needs { Host,std.os.Libc,std.sys.Env } fails { std.os.Err
     let seeds:Vec<std.bytes.Bytes>=Vec.new();let keys:Vec<std.bytes.Bytes>=Vec.new()
     for i:u64 in 0..3 {
         let seed=random_bytes(32)?
-        let key=run([exe,"public"],seed.view_of(),1952,5000)?
+        let key=run([exe.clone(),"public"],seed.view_of(),1952,5000)?
         require(key.len()==1952)?
         seeds.push(seed);keys.push(key)
     }

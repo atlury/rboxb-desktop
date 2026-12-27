@@ -86,7 +86,10 @@ for bad in '(RPATH)' '(RUNPATH)' '(TEXTREL)' '(NEEDED) [unlisted.so]'; do
 done
 trial=$platform/pi-trial.sh
 sh -n "$trial"
-sed -n '/^        run() {/,/^        run setpriv/{ /run setpriv/!p; }' "$trial" >"$work/run"
+# Extract only the wait helper. The following account and document setup
+# belongs to the real board launcher and must stay out of these fixtures.
+grep -Fq '"$home" "$PWD/rbd-session" "$$" "$duration"' "$trial"
+sed -n '/^        run() {/,/^        }$/p' "$trial" >"$work/run"
 cat >>"$work/run" <<'RUN'
 stopping=0 child= duration=$1
 uptime_seconds() { if test -n "$child"; then echo "$elapsed"; else echo 0; fi; }
@@ -125,7 +128,8 @@ ALARM
     } >"$work/alarm/main.blood"
     echo 'Package { name:"fixture", entry:"fixture.main", caps:[.Env],ffi:Ffi { symbols:["getppid","getuid","prctl","signal","alarm","pause"] } }' >"$work/alarm/package.blood"
     blood_in "$work/alarm" build --release -o timer
-    sed -n '/^        uptime_seconds() {/,/^        run setpriv/{ /run setpriv/!p; }' "$trial" >"$work/timed"
+    sed -n '/^        uptime_seconds() {/,/^        }$/p' "$trial" >"$work/timed"
+    sed -n '/^        run() {/,/^        }$/p' "$trial" >>"$work/timed"
     printf '%s\n' 'stopping=0 child= duration=1' 'run "$1" "$$"' >>"$work/timed"
     bounded 6 sh -eu "$work/timed" "$work/alarm/timer" </dev/null
 fi

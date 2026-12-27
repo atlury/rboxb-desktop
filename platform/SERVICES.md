@@ -1,6 +1,6 @@
 # Optional desktop services
 
-The [separate OS project](https://github.com/atlury/rboxb-services/tree/d1c4ef842ae1345b7197cb1e5a9b8d98b963cfb2) supplies the workers. The [desktop build adapter](services.py) takes their sources from that exact Git commit in the adjacent rboxb-services checkout. Uncommitted changes in either sibling checkout do not change a pinned build.
+The [separate OS project](https://github.com/atlury/rboxb-services/tree/d1c4ef842ae1345b7197cb1e5a9b8d98b963cfb2) supplies the workers. The [desktop build adapter](services.sh) takes their sources from that exact Git commit in the adjacent rboxb-services checkout. Uncommitted changes in either sibling checkout do not change a pinned build.
 
 Terminal sends a one-byte tool index to a private launcher. The request parser has no program launch calls or executable descriptors. The Media child loads one fixed worker, which installs a second syscall filter after loading. Where Linux provides Landlock, execution rules also restrict these launchers to the selected executables and system ELF loader. The Zero 2 W test kernel lacks Landlock. There, the fixed launcher and loader remain trusted. Unexpected errors installing available rules stop startup.
 
@@ -71,8 +71,8 @@ The local NTP reading in Preferences is informational. For a display estimate, a
 Use the [Pi build environment](PI.md#build) and a trusted installer. Keep the OS providers separately packaged. Wi-Fi and Bluetooth link security stays in those services. The rboxb SSH and package authentication policies are unchanged.
 
 ```sh
-python3 -B platform/services.py bin/arm64 --pi
-python3 -B platform/diagnostics.py bin/arm64/rboxb zpk ntpdig tar zip unzip rb-seal
+bash platform/services.sh bin/arm64 --pi
+bash platform/diagnostics.sh bin/arm64/rboxb zpk ntpdig tar zip unzip rb-seal
 ```
 
 Install rbd-services and rbd-audio next to rbd-session and zpk under its sibling rboxb directory. Use root-owned, non-writable-by-others installation directories and executables. The session itself must run as an ordinary user. The trusted local launcher sets `RBD_SERVICES=1` and supplies only the private working directories needed. Keep their parent private. Each worker gets a private socket and one fixed role. Only Updates receives the pinned zpk descriptor. Preferences may receive ntpdig, and Expander receives only its selected tools. Device commands use absolute system paths and fixed argument formats. No shell, path selection or credential prompts are provided.
@@ -81,11 +81,11 @@ The renderer keeps its existing syscall filter. The new worker runs with no new 
 
 Reports are bounded to 4096 bytes. Tool deadlines are 45 seconds for device queries and 90 seconds for zpk, with a 100-second window response deadline. Check the result after a timeout. A USB inventory comparison cannot eliminate races after the final query.
 
-Run the following as a disposable ordinary account. The desktop test needs the installed binaries above, the five Terminal commands and the stock native session. It uses temporary trees, synthetic signing keys and headless sessions. The storage test uses temporary files only.
+Run the following as a disposable ordinary account. The desktop test needs the installed binaries above, the five Terminal commands and the stock native session. It uses temporary trees, synthetic signing keys and headless sessions. The storage test uses temporary files only. Keep the sibling `tests` directory intact. Its [Bash runner](https://github.com/atlury/rboxb-services/tree/main/tests) builds the Blood test driver for Linux x86-64 by default. On the Pi, set `RBD_TEST_DRIVER` to an executable built for Linux ARM64 with `bash ../rboxb-services/tests/build_driver.sh /path/to/driver aarch64-unknown-linux-gnu`.
 
 ```sh
-python3 -IB ../rboxb-services/tests/services_test.py /path/to/install packages desktop
-python3 -IB ../rboxb-services/tests/services_test.py /path/to/install storage archives
+bash ../rboxb-services/tests/services_test.sh /path/to/install packages desktop
+bash ../rboxb-services/tests/services_test.sh /path/to/install storage archives
 ```
 
 

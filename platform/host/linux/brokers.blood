@@ -5,9 +5,9 @@ extern service Watch {
 }
 // Hold each Linux process reference across the entire session. Checking
 // /proc by numeric PID at shutdown alone would lose protection from PID reuse.
-fn brokers() needs { Host,std.os.Libc } fails { std.os.Errno } {
+fn brokers() needs { Host,Watch,std.os.Libc } fails { std.os.Errno } {
     let fds:Vec<i32>=Vec.new()
-    defer { for fd in fds { close(fd) } }
+    defer close_all(fds.view_of())
     let pid=std.bytes.Bytes.new()
     loop {
         let ch=exact(0,1,0)?.byte(0)
@@ -15,7 +15,7 @@ fn brokers() needs { Host,std.os.Libc } fails { std.os.Errno } {
         if same(pid.view_of(),b"done") { break }
         let id=num(pid.view_of())?
         require(id>0 && id<=2147483647 && fds.len()<19)?
-        let fd=provide { Watch } { Watch.open(434,id.to_i64(),0)? }
+        let fd=Watch.open(434,id.to_i64(),0)?
         fds.push(fd);pid.clear()
         output(1,b"ok\n")?
     }

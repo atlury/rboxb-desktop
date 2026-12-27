@@ -1,12 +1,7 @@
 #!/bin/bash
 # Build isolated Blood packages from the desktop tree and its pinned dependencies.
 set -euo pipefail
-desktop=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
-platform=$desktop/platform
-source "$desktop/toolchain.sh"
-source "$platform/revisions.sh"
-cli=$desktop/../rboxb
-services=$desktop/../rboxb-services
+source "$(dirname "${BASH_SOURCE[0]}")/rboxb.sh"
 targets=(rbd-core rbd-view rbd-render olo-screen rbd-desk rbd-auth rbd-share rbd-pqc rbd-pqc-wire rbd-mldsa)
 CORE_MODULES='check theme region layout scene font raster drawing vector wire display deskcalc vt500 query desk auth share linux_abi pma kit tile atlas hvif extras live audio compositor apps2 bfs_wal codec_ext live24 deep kit_ext query_ext gfx_ext font_gpos deflate_dyn daemon_core aa_font ui_theme_icons ui_desktop beos_rt sandbox_rt olo_live enterprise_rt perf_rt'
 PAINT='check theme region font raster drawing audio aa_font ui_theme_icons'
@@ -16,23 +11,6 @@ NATIVE="$SCREEN deskcalc kit compositor apps2 kit_ext ui_desktop"
 compile_time=180
 if [[ $(uname) == Linux ]]; then compile_time=480; fi
 
-pinned_file() {
-    local repo=$1 rev=$2 path=$3
-    [[ $rev =~ ^[0-9a-f]{40}$ && $path != /* && $path != *..* ]] || fail_build 'Invalid source reference'
-    bounded 30 git --no-replace-objects -C "$repo" show "$rev:$path"
-}
-include_applets() (
-    local pkg=$1 group=$2 module file
-    pinned_file "$cli" "$APPLET_REV" linux/components.sh >"$pkg/groups.sh"
-    source "$pkg/groups.sh"
-    rm "$pkg/groups.sh"
-    set -C
-    for module in ${!group}; do
-        file=$module.blood
-        [[ $file == */* ]] || file=linux/$file
-        pinned_file "$cli" "$APPLET_REV" "$file" >"$pkg/${file##*/}"
-    done
-)
 atlas() {
     local pkg=$1 name=$2 size
     if [[ $name == rbd-session || $name == rbd-view ]]; then

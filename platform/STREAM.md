@@ -3,7 +3,7 @@
 Use `rbd-stream` for a single trusted workload on a private connection.
 This optional Blood executable shares the desktop's [rasterizer](../src/replay.blood)
 and the [pinned SSH implementation](channel.blood). Neither end needs a browser,
-Python runtime, external codec or inference library. The output is a stream of
+external codec or inference library. The output is a stream of
 display-ready RGBA buffers with optional synchronized PCM for a local presenter. The ordinary local desktop
 does not start a listener. The existing Linux desktop still uses its OS adapters.
 
@@ -11,7 +11,7 @@ does not start a listener. The existing Linux desktop still uses its OS adapters
 
 For host, view, desk or drive, substitute **fd 7** for the IP address and port to use a connected, ordered SOCK_STREAM provided by a trusted local launcher. Keep the identity on 3, the pinned peer key on 4 and any live media feeds on 5 and 6. Hand off a dedicated socket and close the launcher's copy. The program sets nonblocking mode. It rejects datagram sockets and other descriptor numbers. Both parties still complete the same pinned SSH handshake and negotiate the desktop subsystem. A wrong pin or interrupted stream ends the session. There is no unencrypted fallback.
 
-Use the --stream --fd-only build of platform/link.py to produce **rbd-stream-fd** for supervised deployments. It accepts only the socket handoff. The ordinary build also offers direct TCP through the shared service endpoint. For the fd 7 path, the [optional Blood transport workers](https://github.com/atlury/rboxb-services/blob/d1c4ef842ae1345b7197cb1e5a9b8d98b963cfb2/NETWORK.md) implement a single-stream QUIC v1 profile, an RTP/RTCP RIST profile with private delivery credit, Linux Homa RPCs and software iWARP Send. These are experimental profiles for provisioned endpoints. The desktop has no provider discovery or automatic protocol downgrade.
+Use the --stream --fd-only build of platform/link.sh to produce **rbd-stream-fd** for supervised deployments. It accepts only the socket handoff. The ordinary build also offers direct TCP through the shared service endpoint. For the fd 7 path, the [optional Blood transport workers](https://github.com/atlury/rboxb-services/blob/d1c4ef842ae1345b7197cb1e5a9b8d98b963cfb2/NETWORK.md) implement a single-stream QUIC v1 profile, an RTP/RTCP RIST profile with private delivery credit, Linux Homa RPCs and software iWARP Send. These are experimental profiles for provisioned endpoints. The desktop has no provider discovery or automatic protocol downgrade.
 
 A trusted launcher creates a private Unix stream pair. Give one end to rbd-stream on 7 and the other to the chosen worker on 3. The worker also needs its own network socket on 4. Use the linked per-worker contract for descriptor 5. QUIC requires a separate pinned ML-DSA identity for TLS. Keep the inner SSH channel and its own identity in every case. Supervise both processes, close redundant descriptors and terminate the pair on errors. The standard Pi trial starts no network worker.
 
@@ -19,8 +19,8 @@ A trusted launcher creates a private Unix stream pair. Give one end to rbd-strea
 
 The default ARM64 presenter compiles the PCM implementation from the pinned services project. Use the following builds to isolate audio access in its own process.
 
-    python3 -B platform/services.py bin/arm64 --pi
-    python3 -B platform/present.py bin/arm64 --pi --audio-service
+    bash platform/services.sh bin/arm64 --pi
+    bash platform/present.sh bin/arm64 --pi --audio-service
 
 An ordinary user launches rbd-audio with the fixed route **hdmi** or **null**. A trusted supervisor supplies a connected Unix SOCK_SEQPACKET pair. Give the worker fd 3 and the rbd-present-ipc process fd 4. Keep the presentation window on fd 3 of the presenter and stream input on stdin. Close the supervisor's copies. The presenter sends 48 kHz stereo S16LE samples, waits at most 500 ms per acknowledgement and follows the worker's played frame count. If an active consumer stops communicating for five seconds the worker exits. The separate presenter has no ALSA dependency. Provide a clean audio configuration to the worker. The null route is for testing only.
 
@@ -60,17 +60,19 @@ application or GPU virtual machine in the cloud is a separate deployment task.
 ## Build and provision
 
 Run `sh verify.sh`, then select the pinned Blood toolchain and optional ARM64
-builder from [the Pi guide](PI.md#build). The [build helper](link.py) imports the nine Blood modules in `DESKTOP_CHANNEL`
-from the rboxb revision in [rboxb.py](rboxb.py). Both stream targets also
-import `endpoint.blood` from the service revision in [services.py](services.py).
+builder from [the Pi guide](PI.md#build). The [build helper](link.sh) imports the nine Blood modules in `DESKTOP_CHANNEL`
+from rboxb. Both stream targets also import `endpoint.blood` from rboxb-services.
+The [source loader](rboxb.sh) uses [the two pinned revisions](revisions.sh).
 It runs the native test suite before publishing the host executable.
 
 ```sh
-python3 -B platform/link.py bin --stream
-python3 -B platform/present.py bin
-python3 -B platform/link.py bin/arm64 --stream --pi
-python3 -B platform/present.py bin/arm64 --pi
-python3 -B platform/session.py bin/arm64/rbd-session
+bash platform/host.sh bin/rbd-host
+bash platform/host.sh bin/arm64/rbd-host --pi
+bash platform/link.sh bin --stream
+bash platform/present.sh bin
+bash platform/link.sh bin/arm64 --stream --pi
+bash platform/present.sh bin/arm64 --pi
+bash platform/session.sh bin/arm64/rbd-session
 ```
 
 Run as an ordinary user. On **each** machine create a fresh private directory
@@ -206,7 +208,7 @@ on a seat. The local supervisor passes opposite ends of a private
 `AF_UNIX SOCK_SEQPACKET` socket pair as fd 3 to the session and `rbd-present`.
 Close duplicate ends after launch. Keep session stdin for local desktop
 control and connect the presenter's stdin to the output of `rbd-stream`.
-The [integration test](../tests/presentation_test.py) demonstrates the
+The [integration test](../tests/presentation_test.sh) demonstrates the
 descriptor arrangement. The presenter reuses the existing RBD2 client ABI.
 Its 640 × 480 window fits the source with nearest-neighbor sampling and black
 borders. It exposes a read-only **Remote view** label. It shares the external
@@ -318,8 +320,8 @@ first command opens a Mac window. The second runs on the Pi with a temporary
 headless session. Both play silence. Omit the final flag to skip device playback.
 
 ```sh
-python3 -B tests/media_test.py bin/rbd-stream --present
-python3 -B tests/presentation_test.py bin/arm64 --av
+bash tests/media_test.sh bin/rbd-stream --present
+RBD_HOST="$PWD/bin/arm64/rbd-host" bash tests/presentation_test.sh bin/arm64 --av
 ```
 
 ## Limits and evidence

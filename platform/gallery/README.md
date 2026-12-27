@@ -17,9 +17,9 @@ These are unscaled crops of 1920 × 1080 DRM scanout on the Zero 2 W. Open a PNG
 
 The [Olo gallery](https://olo-desktop.com/#apps) informed proportions, icon selection and typography. The live session includes rasterized artwork from [Olo at 7ee4746](https://github.com/benmyles/olo/tree/7ee47461d8146b72353efa8342deb86f8baed008/website/assets/icons), copyright 2026 the authors of Olo, under the [MIT license](../icons/LICENSE). The ASCII masks use [Noto Sans and Noto Sans Mono](https://github.com/benmyles/olo/tree/7ee47461d8146b72353efa8342deb86f8baed008/data/fonts), copyright 2022 The Noto Project Authors, under [SIL OFL 1.1](../fonts/OFL.txt). Include both license notices when distributing the session or atlases.
 
-The packed files are checked by build.py and add 92,638 bytes of asset data. They require no SVG parser or font library at runtime. To regenerate, check out that Olo revision and set OLO to its absolute directory. Regeneration uses AppKit on macOS and Pillow with FreeType variable font support. Review raster differences before changing the pinned hashes.
+The packed files are checked by build.sh and add 92,638 bytes of asset data. They require no SVG parser or font library at runtime. To regenerate, check out that Olo revision and set OLO to its absolute directory. The icon baker uses AppKit on macOS. The [font baker](../fonts/bake.sh) uses Blood, Clang and a standalone static FreeType archive with variable font support and external codecs disabled. Set `RBD_FREETYPE_A` to its absolute path or supply it through `pkg-config` for `freetype2`. Use the pinned Blood compiler on `PATH`. Review raster differences before changing the pinned hashes.
 
 ```sh
 (cd platform/icons && swift bake.swift "$OLO/website/assets/icons")
-python3 platform/fonts/bake.py "$OLO/data/fonts/NotoSans[wght].ttf" "$OLO/data/fonts/NotoSansMono[wght].ttf"
+bash platform/fonts/bake.sh "$OLO/data/fonts/NotoSans[wght].ttf" "$OLO/data/fonts/NotoSansMono[wght].ttf"
 ```

@@ -12,7 +12,7 @@ select_compiler
 mkdir -p "$out"
 work=$(mktemp -d "${TMPDIR:-/tmp}/rbd-diagnostics.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
-git --no-replace-objects -C "$cli" archive "$APPLET_REV" toolchain.sh src linux packages vendor zpk | tar -C "$work" -xf -
+pinned_sources "$cli" "$APPLET_REV" "$work" toolchain.sh src linux packages vendor zpk
 export RBOX_ABI=$work/target-abi
 {
     bash "$work/linux/target.sh" --probe

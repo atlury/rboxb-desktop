@@ -26,10 +26,10 @@ Check that the loader exposes vkCreateXlibSurfaceKHR. The installed Pi loader 1.
 
 ## Preparing the first scene
 
-The Bootstrapo benchmark forced `BOOTSTRAPO_VC4_PIPELINE_CACHE_DISABLE=1`. The [game launcher](vc4_cache.py) removes that override and sets the driver's pipeline cache directory before the engine loads Vulkan. Run it as the game user with the game side of the socket pair already on fd 3. Use a trusted, absolute cache root owned by that user with mode 0700. Supply the exact driver library selected by the ICD.
+The Bootstrapo benchmark forced `BOOTSTRAPO_VC4_PIPELINE_CACHE_DISABLE=1`. The [game launcher](vc4_cache.sh) removes that override and sets the driver's pipeline cache directory before the engine loads Vulkan. Run it as the game user with the game side of the socket pair already on fd 3. Use a trusted, absolute cache root owned by that user with mode 0700. Supply the exact driver library selected by the ICD. Keep `platform/use-host.sh` beside the launcher. Build the [ARM64 host adapter](PI.md#usb-desktop-trial) and set `RBD_HOST` to its installed path for the launcher and game test.
 
 ```sh
-python3 -IS platform/vc4_cache.py /run/game/cache ioquake3 \
+bash platform/vc4_cache.sh /run/game/cache ioquake3 \
   /usr/lib/librpi-vk-driver.so /opt/game/ioquake3
 ```
 
@@ -78,11 +78,11 @@ The driver holds the newest image. The game adapter also protects the prior imag
 
 The [Lean model](../proofs/Scanout.lean) proves stability of held images under the ownership and completion assumptions. Primary and overlay changes share one pending ticket. An asynchronous disable holds the previous image through confirmation. A timeout stops progress with ownership intact. The model also proves the low 32-bit sequence test agrees with full counter ordering when each reference is less than half a counter cycle from the event. These results assume the kernel reports genuine flips, distinct images have distinct storage, and writers obey the handoff. A plane readback reflects the kernel's state. Neither the proof nor the trace observes pixels on the HDMI wire.
 
-To check a physical run, set `RBD_FLIP_TRACE=1` on the desktop process and capture stdout to a fast private log. Run `python3 tests/flip_trace.py < desktop.log` after cleanly closing the game and retiring the plane. Use a single captured game with at least 123 frames. The checker compares callbacks, sequence order and overlay transitions, then reports all game intervals and the subset after 120 frames. Keep tracing off for normal use.
+To check a physical run, set `RBD_FLIP_TRACE=1` on the desktop process and capture stdout to a fast private log. Run `bash tests/flip_trace.sh < desktop.log` after cleanly closing the game and retiring the plane. Use a single captured game with at least 123 frames. The checker compares callbacks, sequence order and overlay transitions, then reports all game intervals and the subset after 120 frames. Keep tracing off for normal use.
 
 Without direct presentation the worker brackets its BGRA to RGBA copy with [DMA-BUF CPU synchronization](https://docs.kernel.org/driver-api/dma-buf.html). It finishes before the driver can reuse the image. Hidden windows skip conversion. The compositor snapshots client pixels before release. Timing and ownership checks cannot establish an optical guarantee about a monitor.
 
-Run `python3 -ISu tests/game_test.py /path/to/rbd-session` as a non-root Linux user. Run CTest with the vc4 fixture enabled to exercise synthetic transfers and delayed releases. See [measured results](../RESULTS-SESSION.txt) for the physical trials. No game assets, engine executable, modified renderer binary, loader or privileged service ship here.
+Run `bash tests/game_test.sh /path/to/rbd-session` as a non-root Linux user. Run CTest with the vc4 fixture enabled to exercise synthetic transfers and delayed releases. See [measured results](../RESULTS-SESSION.txt) for the physical trials. No game assets, engine executable, modified renderer binary, loader or privileged service ship here.
 
 ## Onboard scanout checks
 
@@ -93,7 +93,7 @@ The [VC4 transposer](https://github.com/torvalds/linux/blob/master/drivers/gpu/d
 The separate full-speed sweep uses the desktop's damage and page-flip path without writeback. A 32-pixel stripe moves from left to right over 360 refreshes. The observer reads the HDMI frame counter and the HVS channel 1 requested and active lists after each event. A newly submitted list can already be pending by the time the previous flip is sampled. The checker therefore compares each request with the **next** active list. If the observer is delayed, a timing or register mismatch makes the measurement inconclusive. Replay the saved [Pi log](../tests/pi-scanout.txt.gz) from the repository root without hardware.
 
 ```sh
-gzip -dc tests/pi-scanout.txt.gz | python3 -IS tests/scanout.py --check
+../rboxb/bin/gzip -dck tests/pi-scanout.txt.gz | bash tests/scanout.sh --check
 ```
 
 ### Repeating the test
@@ -108,8 +108,10 @@ cc -O3 -Wall -Wextra -Werror -fPIE -pie -ffunction-sections -fdata-sections \
 ./scanout --probe
 ```
 
-Only `--probe` can run while the desktop owns the display. For `--verify`, use an idle dedicated seat at 1920 × 1080, 60 Hz and a supervisor that restores the previous session even on failure. The supervisor runs the fixture as a non-root video user with sole DRM master access and a timeout. It pipes stdout into `python3 -ISu tests/scanout.py --observe` and saves the result. Only the observer needs read access to the two VC4 register dumps under `/sys/kernel/debug/dri/0`. Use an existing trusted read-only debugfs view or a private mount namespace. Check both exit codes, inspect the underrun and recovery counters before and after, and replay the log with `--check`. The observer is specific to this board's channel routing and sample timing.
+Build the observer with `bash platform/arm64.sh bin/arm64 rbd-observe` in the [Pi build environment](PI.md#build). On the board, set `RBD_OBSERVER` to its installed path and leave `display_log.sh` beside `scanout.sh`.
+
+Only `--probe` can run while the desktop owns the display. For `--verify`, use an idle dedicated seat at 1920 × 1080, 60 Hz and a supervisor that restores the previous session even on failure. The supervisor runs the fixture as a non-root video user with sole DRM master access and a timeout. It pipes stdout into `bash tests/scanout.sh --observe` and saves the result. Only the observer needs read access to the two VC4 register dumps under `/sys/kernel/debug/dri/0`. Use an existing trusted read-only debugfs view or a private mount namespace. Check both exit codes, inspect the underrun and recovery counters before and after, and replay the log with `--check`. The observer is specific to this board's channel routing and sample timing.
 
 ### External capture
 
-A lossless HDMI receiver can check the stripe downstream of the display controller. Preserve the original progressive frames, keep a one-to-one mapping of pixels and frames, and trim to the 360 frames starting with the stripe touching the left edge. Feed tightly packed full-range 1920 × 1080 gray8 data to `python3 -IS tests/scanout.py --gray`. It checks every row against the expected stripe at a threshold of 216. Scaling, brightness changes, frame duplication, timing conversion or bad trimming can also cause failures. This test detects splits that change stripe position. It cannot detect every color error, a monitor fault or behavior in untested workloads. Only synthetic streams have exercised this input so far.
+A lossless HDMI receiver can check the stripe downstream of the display controller. Preserve the original progressive frames, keep a one-to-one mapping of pixels and frames, and trim to the 360 frames starting with the stripe touching the left edge. Use the host checkout with the pinned compiler on `PATH` or set `RBD_ORACLE` to the built [Blood fixture helper](../tests/oracle). Feed tightly packed full-range 1920 × 1080 gray8 data to `bash tests/scanout.sh --gray`. It checks every row against the expected stripe at a threshold of 216. Scaling, brightness changes, frame duplication, timing conversion or bad trimming can also cause failures. This test detects splits that change stripe position. It cannot detect every color error, a monitor fault or behavior in untested workloads. Only synthetic streams have exercised this input so far.

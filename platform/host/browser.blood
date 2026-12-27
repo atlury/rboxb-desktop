@@ -101,12 +101,12 @@ fn http(mut c:Client,cfg:Config,host:str,auth:str,claimed:bool,w:i32) -> u8
             let name=std.text.lower(fields[0])
             require(name!="transfer-encoding")?
             for other in names { require(name!=other)? }
-            names.push(name)
             let value=std.text.trim(fields[1])
             if name=="host" { correct=value==host }
             if name=="origin" { origin=value==std.text.concat("http://",host) }
             if name=="authorization" { authorized=value==auth }
             if name=="content-length" { length=value }
+            names.push(name)
         }
         require(correct)?
         let get=rows[0]
@@ -147,7 +147,7 @@ fn browser(cfg:Config,link:Child) needs { Host,std.os.Libc,std.sys.Env } fails {
     let url=bytes(b"http://");url.push_str(host);url.push_bytes(b"/#");url.push_str(token);url.push_byte(10)
     output(1,url.view_of())?
     let list=clients(12)
-    defer { for c in list { close(c.fd) } }
+    defer close_clients(list.view_of())
     let viewer=Viewer {}
     defer stop(mut viewer.child)?
     let owner=12u64;let deadline=now()?+60000
@@ -186,3 +186,5 @@ fn browser(cfg:Config,link:Child) needs { Host,std.os.Libc,std.sys.Env } fails {
         }
     }
 }
+
+fn close_clients(list:[Client]) needs { std.os.Libc } { for c in list { close(c.fd) } }

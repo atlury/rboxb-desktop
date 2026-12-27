@@ -2,7 +2,7 @@
 
 This tracks the original [design](DESIGN.md#desktop-goals) against the physical [Pi session](platform/PI.md#usb-desktop-trial). [Olo](https://olo-desktop.com/) inspired the interface and named controls. The Pi uses direct DRM/KMS. Its clients are separate instances of the same Blood executable. The server owns the monitor and routes input. The USB control channel is for a trusted operator.
 
-[Current HDMI capture](platform/pi-session.png) · [Physical measurements](RESULTS-SESSION.txt) · [Repeatable client test](tests/session_test.py)
+[Current HDMI capture](platform/pi-session.png) · [Physical measurements](RESULTS-SESSION.txt) · [Repeatable client test](tests/session_test.sh)
 
 ## What the Rust port missed
 
@@ -43,7 +43,7 @@ The session hosts Deskbar and the switch palette. Each of the other 22 families 
 
 ### Connecting rboxb
 
-The [applet suite](https://github.com/atlury/rboxb/tree/d325aa6dddcc72a26d0cdd660fc145cd110111e8) owns the reusable Blood sources. The native session and SSH adapters take the files named in its [component list](https://github.com/atlury/rboxb/tree/d325aa6dddcc72a26d0cdd660fc145cd110111e8/linux/components.py) at [one pinned revision](platform/rboxb.py). The desktop owns framing of window data, selection, drawing and interaction. Each service retains its existing permissions. No shared daemon or general command runner is needed.
+The [applet suite](https://github.com/atlury/rboxb/tree/d325aa6dddcc72a26d0cdd660fc145cd110111e8) owns the reusable Blood sources. The native session and SSH adapters take the files named in `linux/components.sh` through the [shared source loader](platform/rboxb.sh) at [one pinned revision](platform/revisions.sh). The desktop owns framing of window data, selection, drawing and interaction. Each service retains its existing permissions. No shared daemon or general command runner is needed.
 
 * Tracker and the Tasks reader use the same directory cursor as ls. Tracker accepts only the six displayed locations, filters before sorting, then pages the result. Tasks reads process status using the ps parser. It shows up to 127 rows and never requests arguments or environments.
 * Drive Setup and Disk Usage use df's checked block counts. The platform adapter collects the mount records. The renderer distinguishes used, reserved and available space.

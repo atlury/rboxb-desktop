@@ -63,7 +63,7 @@ docker run -i --rm --network=none -e BLOOD_THREADS=2 -e BLOOD_JOBS=2 \
     cp /work/tests/pqc_ipc_live.blood "$dp/main.blood"
     printf "Package { name: \"rbd\", entry: \"rbd.main\", caps: [.Stdio, .Env], ffi: Ffi { symbols: [\"read\", \"write\"] } }\n" > "$dp/package.blood"
     (cd "$dp" && blood check >/dev/null && blood build --release --opt z -o "$tmp/bin/rbd-wire-peer" >/dev/null)
-    bash /work/tests/peers.sh pair "$tmp/bin/rbd-wire-peer"
+    bash /work/tests/pqc_ipc_test.sh "$tmp/bin/rbd-wire-peer"
     echo "=== Live Blood Linux Kernel Syscall Harness (memfd seal + epoll/eventfd + AF_UNIX share) ==="
     dl="$tmp/pkg-linux-live"
     mkdir -p "$dl"
@@ -99,7 +99,7 @@ EOF
 Package { name: "rbd", entry: "rbd.main", caps: [.Stdio, .Env, .Fs], ffi: Ffi { symbols: ["fcntl", "getsockopt", "read", "write", "lseek", "close", "epoll_create1", "epoll_ctl", "epoll_wait"] } }
 EOF
     (cd "$dmp" && blood check >/dev/null && blood build --release --opt z -o "$tmp/bin/rbd-mp-peer" >/dev/null)
-    bash /work/tests/peers.sh mp "$tmp/bin/rbd-mp-peer"
+    bash /work/tests/rbd_mp_desktop_test.sh "$tmp/bin/rbd-mp-peer"
     echo "=== Dynamic SCM_RIGHTS Double-Buffer Bridge into Pure Blood 3-Proc Desktop ==="
     cp /work/tests/rbd_mp_scm.c "$tmp/rbd_mp_scm.c"
     gcc -O2 -Wall -Wextra -Werror "$tmp/rbd_mp_scm.c" -o "$tmp/bin/rbd_mp_scm"

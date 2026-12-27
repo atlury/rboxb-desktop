@@ -2,7 +2,5 @@
 /bin/
 /platform/rbd-macos-window
 /.stage-*/
-__pycache__/
-*.pyc
 *.o
 *.olean
