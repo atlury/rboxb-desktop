@@ -153,8 +153,8 @@ fn handle_live_repl_line(mut l: LiveDesktop, mut cache: Framebuffer, mut has_cac
         std.sys.Stdio.write_out("ok\n")?
     } else if equal(cmd, b"drag") {
         let a1 = split_ws(line, 1); let a2 = split_ws(line, 2)
-        let x = if a1.len>0 { a1 } else { b"28" }
-        let y = if a2.len>0 { a2 } else { b"12" }
+        let x = if a1.len>0 { a1 } else { b"28"[..] }
+        let y = if a2.len>0 { a2 } else { b"12"[..] }
         let .Some(dx) = parse_i32_arg(x) else { std.sys.Stdio.write_out("err\n")?; return true }
         let .Some(dy) = parse_i32_arg(y) else { std.sys.Stdio.write_out("err\n")?; return true }
         live_drag_edit(mut l, dx, dy)

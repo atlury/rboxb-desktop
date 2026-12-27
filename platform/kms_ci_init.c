@@ -47,6 +47,46 @@ static int write_all_fd(int fd, const void *buf, size_t len) {
     return 0;
 }
 
+static int sync_fd(int fd) {
+    int rc;
+    do { rc=fsync(fd); } while (rc<0 && errno==EINTR);
+    return rc;
+}
+
+static const uint8_t journal_payload[22]="BFSJ\x07\x09rbd.wavaudio/wav";
+enum { JOURNAL_BYTES=sizeof(journal_payload)+4 };
+
+static int journal_valid(void) {
+    int fd=open("/data/.olo-bfs.jnl",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if (fd<0) return 0;
+    struct stat st;
+    uint8_t record[JOURNAL_BYTES];
+    size_t off=0;
+    if (!fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_size==JOURNAL_BYTES) {
+        while (off<sizeof record) {
+            ssize_t n=read(fd,record+off,sizeof record-off);
+            if (n<0 && errno==EINTR) continue;
+            if (n<=0) break;
+            off+=(size_t)n;
+        }
+    }
+    if (close(fd) || off!=sizeof record || memcmp(record,journal_payload,sizeof journal_payload)) return 0;
+    uint32_t crc=crc32_ieee(record,sizeof journal_payload);
+    for (int i=0;i<4;i++) if (record[sizeof journal_payload+i]!=(uint8_t)(crc>>(8*i))) return 0;
+    return 1;
+}
+
+static int write_journal(void) {
+    int fd=open("/data/.olo-bfs.jnl",O_WRONLY|O_CREAT|O_APPEND|O_NOFOLLOW|O_CLOEXEC,0600);
+    if (fd<0) return 0;
+    uint8_t record[JOURNAL_BYTES];
+    memcpy(record,journal_payload,sizeof journal_payload);
+    uint32_t crc=crc32_ieee(record,sizeof journal_payload);
+    for (int i=0;i<4;i++) record[sizeof journal_payload+i]=(uint8_t)(crc>>(8*i));
+    int ok=write_all_fd(fd,record,sizeof record)==0 && sync_fd(fd)==0;
+    return close(fd)==0 && ok && journal_valid();
+}
+
 static pid_t waitpid_retry(pid_t pid, int *st) {
     pid_t r;
     do { r = waitpid(pid, st, 0); } while (r < 0 && errno == EINTR);
@@ -257,11 +297,11 @@ static int write_rbd_wav(const char *path) {
     }
     close(pfd[0]);
     if (out >= 0) {
-        if (fsync(out) != 0) werr = 1;
+        if (sync_fd(out) != 0) werr = 1;
         if (close(out) != 0) werr = 1;
     }
-    int st = 0; (void)waitpid_retry(pid, &st);
-    if (!werr && WIFEXITED(st) && WEXITSTATUS(st) == 0 && rename(tmp_path, path) == 0) return total;
+    int st = 0;
+    if (waitpid_retry(pid, &st)==pid && !werr && WIFEXITED(st) && WEXITSTATUS(st) == 0 && rename(tmp_path, path) == 0) return total;
     if (created) (void)unlink(tmp_path);
     return -1;
 }
@@ -287,10 +327,12 @@ int main(void) {
     ssize_t xlen = -1;
     if (already) {
         xlen = getxattr("/data/rbd.wav", "user.beos.type", xbuf, sizeof(xbuf) - 1);
-        struct stat js;
-        long jsz = (stat("/data/.olo-bfs.jnl", &js) == 0) ? (long)js.st_size : 0;
-        printf("[RBD-CI-REBOOT] ext4=ok wav_bytes=%ld xattr=%s jnl_bytes=%ld\n",
-               (long)ws.st_size, xlen > 0 ? xbuf : "none", jsz);
+        if (xlen!=9 || memcmp(xbuf,"audio/wav",9) || !journal_valid()) {
+            printf("[RBD-CI-FAIL] persisted xattr or journal invalid\n");
+            for (;;) sleep(1);
+        }
+        printf("[RBD-CI-REBOOT] ext4=ok wav_bytes=%ld xattr=%s jnl_bytes=%d crc=ok\n",
+               (long)ws.st_size, xbuf, JOURNAL_BYTES);
     } else {
         int ino = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
         int wd = ino >= 0 ? inotify_add_watch(ino, "/data", IN_CREATE) : -1;
@@ -298,24 +340,16 @@ int main(void) {
         int flock_ok = (lfd >= 0 && flock(lfd, LOCK_EX) == 0);
         int wb = flock_ok ? write_rbd_wav("/data/rbd.wav") : -1;
         int xrc = (wb == 1004) ? setxattr("/data/rbd.wav", "user.beos.type", "audio/wav", 9, 0) : -1;
-        if (flock_ok && wb == 1004) {
-            int jf = open("/data/.olo-bfs.jnl", O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
-            if (jf >= 0) {
-                uint8_t rec[26];
-                memcpy(rec, "BFSJ\x07\x09rbd.wavaudio/wav", 22);
-                uint32_t crc = crc32_ieee(rec, 22);
-                rec[22] = (uint8_t)(crc & 255u); rec[23] = (uint8_t)((crc >> 8) & 255u);
-                rec[24] = (uint8_t)((crc >> 16) & 255u); rec[25] = (uint8_t)((crc >> 24) & 255u);
-                (void)write_all_fd(jf, rec, sizeof(rec));
-                (void)fsync(jf);
-                close(jf);
-            }
-        }
+        int journal_ok = flock_ok && xrc==0 && write_journal();
         if (lfd >= 0) { (void)flock(lfd, LOCK_UN); close(lfd); }
         uint8_t ibuf[256];
         int inotify_ev = (ino >= 0 && wd >= 0 && read(ino, ibuf, sizeof(ibuf)) > 0);
         if (ino >= 0) close(ino);
         sync();
+        if (!journal_ok) {
+            printf("[RBD-CI-FAIL] WAV, xattr or journal write failed\n");
+            for (;;) sleep(1);
+        }
         printf("[RBD-CI-BOOT1] ext4=ok wav_bytes=%d setxattr_rc=%d flock=%s inotify=%s\n",
                wb, xrc, flock_ok ? "ok" : "fail", inotify_ev ? "ok" : "fail");
     }

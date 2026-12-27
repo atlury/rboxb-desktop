@@ -135,11 +135,11 @@ fn task_frame(data:[u8]) -> bool {
 fn task_before(rows:Vec<rb.TaskStatus>,a:u64,b:u64)->bool {
     rows[a].rss<rows[b].rss || (rows[a].rss==rows[b].rss && a<b)
 }
-fn task_select(mut rows:Vec<rb.TaskStatus>,mut heap:[u64;127],t:rb.TaskStatus) {
+fn task_select(mut rows:Vec<rb.TaskStatus>,mut heap:[u64;127],move t:rb.TaskStatus) {
     let i=rows.len()
     if i<127 {
         let slot=i
-        rows.push(t)
+        rows.push(move t)
         while i!=0 && task_before(rows,slot,heap[(i-1)/2]) {
             heap[i]=heap[(i-1)/2];i=(i-1)/2
         }
@@ -147,7 +147,7 @@ fn task_select(mut rows:Vec<rb.TaskStatus>,mut heap:[u64;127],t:rb.TaskStatus) {
     } else {
         let slot=heap[0]
         if rows[slot].rss>=t.rss { return }
-        rows[slot]=t;i=0
+        rows[slot]=move t;i=0
         while i*2+1<127 {
             let child=i*2+1
             if child+1<127 && task_before(rows,heap[child+1],heap[child]) { child+=1 }
@@ -176,7 +176,7 @@ fn task_report(mut out:[u8]) -> i32 needs { std.os.Libc } fails { std.os.Errno }
         if t.rss>4294967295 || t.anon>4294967295 { missed+=1; continue }
         if t.threads>std.u64.MAX-threads { return -1 }
         seen+=1; threads+=t.threads
-        task_select(mut rows,mut heap,t)
+        task_select(mut rows,mut heap,move t)
     }
     task_pack(mut out,mut rows,seen,missed,threads)
 }

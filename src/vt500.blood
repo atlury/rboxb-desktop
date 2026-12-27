@@ -155,7 +155,9 @@ fn vt_step(mut v: VtState, b: u8) {
     } else if s == ST_CSI_IGNORE {
         if b >= 0x40 && b <= 0x7e { v.state = ST_GROUND }
     } else if s == ST_OSC_STRING {
-        if b == 0x07 || b == 0x9c { v.state = ST_GROUND } // BEL or ST
+        // Strings carry UTF-8. 0x9c can be a continuation byte. Only the
+        // seven-bit ST (ESC followed by backslash) or OSC BEL ends a string.
+        if b == 0x07 { v.state = ST_GROUND }
     } else if s == ST_DCS_ENTRY || s == ST_DCS_PARAM {
         if b >= 0x40 && b <= 0x7e { v.state = ST_DCS_PASS }
         else if b >= 0x20 && b <= 0x2f { v.state = ST_DCS_INT }
@@ -163,11 +165,9 @@ fn vt_step(mut v: VtState, b: u8) {
     } else if s == ST_DCS_INT {
         if b >= 0x40 && b <= 0x7e { v.state = ST_DCS_PASS }
         else if b >= 0x30 && b <= 0x3f { v.state = ST_DCS_IGNORE }
-    } else if s == ST_DCS_PASS {
-        if b == 0x9c { v.state = ST_GROUND }
-    } else if s == ST_DCS_IGNORE || s == ST_SOS_PM_APC {
-        if b == 0x9c { v.state = ST_GROUND }
     }
+    // DCS passthrough, ignored DCS and SOS/PM/APC discard data. The common
+    // ESC, CAN and SUB handling above applies to every string state.
 }
 
 fn vt_feed(mut v: VtState, data: [u8]) {
@@ -277,6 +277,20 @@ fn vt500_counterexample() -> u64 {
     if utf8_is_valid(b"\xf4\x90\x80\x80") { return 12008 } // > U+10FFFF
     if vt_osc_is_safe(b"52;c;ZWF2aWw=") { return 12009 }
     if !vt_osc_is_safe(b"0;Title") { return 12010 }
+    // Split UTF-8 for 东 across feeds. The text following it stays hidden.
+    for state in [ST_OSC_STRING,ST_DCS_PASS,ST_DCS_IGNORE,ST_SOS_PM_APC] {
+        let utf=VtState { state }
+        vt_feed(mut utf,b"\xe4\xb8")
+        vt_feed(mut utf,b"\x9cX")
+        if utf.state!=state || utf.cx!=0 { return 12011+state.to_u64() }
+        vt_feed(mut utf,b"\x1b")
+        if utf.state!=ST_ESCAPE { return 12031+state.to_u64() }
+        vt_feed(mut utf,b"\\Z")
+        if utf.state!=ST_GROUND || utf.cx!=1 || utf.cells[0]!=90 { return 12051+state.to_u64() }
+    }
+    let osc=VtState {}
+    vt_feed(mut osc,b"\x1b]0;\xe4\xb8\x9cX\x07Y")
+    if osc.state!=ST_GROUND || osc.cx!=1 || osc.cells[0]!=89 { return 12070 }
     0
 }
 

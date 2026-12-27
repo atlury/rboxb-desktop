@@ -399,9 +399,12 @@ static int clock_report(void) {
     struct sockaddr_storage peer;
     socklen_t len=sizeof peer;
     struct timespec t;
-    if (strcmp(grant,"8") || getpeername(8,(struct sockaddr *)&peer,&len) || peer.ss_family!=AF_UNIX ||
-        recv(8,report,sizeof report,MSG_WAITALL|MSG_DONTWAIT)!=sizeof report ||
-        close(8) || clock_gettime(CLOCK_BOOTTIME,&t)) return -1;
+    if (strcmp(grant,"8")) return -1;
+    ssize_t n=-1;
+    if (!getpeername(8,(struct sockaddr *)&peer,&len) && peer.ss_family==AF_UNIX) {
+        do { n=recv(8,report,sizeof report,MSG_WAITALL|MSG_DONTWAIT); } while (n<0 && errno==EINTR);
+    }
+    if (close(8) || n!=sizeof report || clock_gettime(CLOCK_BOOTTIME,&t)) return -1;
     uint64_t utc=be64toh(report[0]),start=be64toh(report[1]),end=be64toh(report[2]);
     uint64_t now=t.tv_sec*1000000000ULL+t.tv_nsec;
     if (utc<1577836800000000000ULL || utc>=4102444800000000000ULL || start>end ||

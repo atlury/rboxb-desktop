@@ -348,8 +348,8 @@ fn entp_counterexample() -> u64 {
     let ss2: [u8; 32] = [2u8; 32]
     let k1 = [0u8;32]; let k2 = [0u8;32]
     if !chat_ratchet_step(mut cs2, ss1, mut k1) || digest_eq(k1, cs2.chain_key) { return 26 }
-    if !chat_ratchet_step(mut cs2, ss2, mut k2) || digest_eq(k2, cs2.chain_key) { return 26 }
-    if digest_eq(k1, k2) || cs2.ratchet_epoch != 2 { return 26 }
+    if !chat_ratchet_step(mut cs2, ss2, mut k2) || digest_eq(k2, cs2.chain_key) { return 46 }
+    if digest_eq(k1, k2) || cs2.ratchet_epoch != 2 { return 47 }
 
     // 7. Suspend/resume missed-run coalesce skips storm while preserving phase (1000 + 3*300 = 1900 -> next 2200).
     let st2 = ScheduleTable { grant: g }
@@ -364,7 +364,7 @@ fn entp_counterexample() -> u64 {
         if k == 0 { c.subject += 1 } else if k == 1 { c.device += 1 }
         else if k == 2 { c.screen = 0 } else if k == 3 { c.revision += 1 }
         else if k == 4 { c.grant_id += 1 } else if k == 5 { c.apps = 0 }
-        else if k == 6 { c.expires_s = 2200 } else { rev_insert(mut r, 42) }
+        else if k == 6 { c.expires_s = 2200 } else if !rev_insert(mut r, 42) { return 48 }
         if sched_fire_due(mut t, 2200, MISSED_COALESCE_ONE, c, r) != 0 || sched_next_wakeup_s(t) != 0 { return 30 + k }
     }
     if sched_fire_due(mut st2, 2200, MISSED_COALESCE_ONE, g, rev) != 1 { return 38 }
@@ -377,6 +377,18 @@ fn entp_counterexample() -> u64 {
     if sched_fire_due(mut st2, 5000, MISSED_CATCH_UP, g, rev) != 0 || sched_next_wakeup_s(st2) != 0 { return 40 }
     if !sched_add(mut st, 3, 10, 100, 0xffffffffffffffff) { return 41 }
     if sched_fire_due(mut st, 4900, MISSED_CATCH_UP, g, rev) != 9 || sched_next_wakeup_s(st) != 0 { return 42 }
+    // A colliding grant must retain its timer and dispatch on its own deadline.
+    let denied=RevocationSet {}
+    if !rev_insert(mut denied,42) { return 49 }
+    for id in [106u64,62u64] {
+        let grant=g
+        grant.grant_id=id
+        let pending=ScheduleTable { grant }
+        if !sched_add(mut pending,1,10,1000,0) { return 50 }
+        if sched_fire_due(mut pending,999,MISSED_COALESCE_ONE,grant,denied)!=0 ||
+            sched_next_wakeup_s(pending)!=1000 { return 51 }
+        if sched_fire_due(mut pending,1000,MISSED_COALESCE_ONE,grant,denied)!=1 { return 52 }
+    }
     0
 }
 

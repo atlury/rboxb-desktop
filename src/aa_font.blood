@@ -624,20 +624,38 @@ fn aa_draw_text(mut fb: Framebuffer, x: i32, y: i32, s: [u8], size_px: i32, bold
 fn aafn_counterexample() -> u64 {
     if glyph_dim(64,17)*glyph_dim(64,24)>3500 || glyph_work(103,64,false)<=glyph_work(103,14,false) { return 7 }
     let pos=0u64
-    while pos<AA_OPS.len {
-        let op=AA_OPS[pos]
-        let end=pos+(if op==1 { 5u64 } else if op==2 { 7u64 } else { 3u64 })
-        if op<1 || op>3 || end>AA_OPS.len { return 8 }
-        pos+=1
-        while pos<end {
-            if AA_OPS[pos]>17 || AA_OPS[pos+1]>24 { return 9 }
-            pos+=2
+    for glyph:u64 in 0..AA_OFF.len {
+        let start=AA_OFF[glyph].to_u64()
+        let length=AA_LEN[glyph].to_u64()
+        if AA_ADV[glyph]==0 { return 10 }
+        if glyph<=32 || glyph==127 {
+            if length!=0 || start!=0 { return 11 }
+            continue
+        }
+        let limit=start+length
+        if length==0 || start!=pos || limit>AA_OPS.len { return 12 }
+        while pos<limit {
+            let op=AA_OPS[pos]
+            let end=pos+(if op==1 { 5u64 } else if op==2 { 7u64 } else { 3u64 })
+            if op<1 || op>3 || end>limit { return 8 }
+            pos+=1
+            while pos<end {
+                if AA_OPS[pos]>17 || AA_OPS[pos+1]>24 { return 9 }
+                pos+=2
+            }
         }
     }
+    if pos!=AA_OPS.len { return 13 }
     // 1. All core ASCII glyphs present with valid positive advance.
     if aa_char_adv(65, 13) <= 0 || aa_char_adv(105, 13) >= aa_char_adv(77, 13) { return 1 } // 'i' narrower than 'M'
     // 2. Optical kerning tightens ('A','V').
     if aa_kern_px(65, 86, 14) >= 0 { return 2 }
+    // Only the 95 printable ASCII bytes participate in the face and pair metrics.
+    for code:u64 in 0..256 {
+        if code>=32 && code<127 { continue }
+        let ch=code.to_u8()
+        if face_slot(ch,14,false)!=0 || aa_kern_px(65,ch,14)!=0 || aa_kern_px(ch,65,14)!=0 { return 14 }
+    }
     // 3. Special UI glyphs (em-dash 128, dot 129, << 130, >> 131) have valid op streams.
     if AA_LEN[128] == 0 || AA_LEN[130] == 0 || AA_LEN[131] == 0 { return 3 }
     // 4. SDF rounded rect gives 255 strictly inside, 0 strictly outside.

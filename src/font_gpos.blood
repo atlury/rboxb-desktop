@@ -26,6 +26,7 @@ fn gpos_coverage_index(tbl: [u8], cov_off: u64, gid: u16) -> i32 {
     let fmt = gpos_u16_be(tbl, cov_off)
     let count = gpos_u16_be(tbl, cov_off + 2).to_u64()
     if fmt == 1 {
+        if cov_off+4+count*2>tbl.len { return -1 }
         let lo = 0u64
         let hi = count
         while lo < hi {
@@ -39,6 +40,7 @@ fn gpos_coverage_index(tbl: [u8], cov_off: u64, gid: u16) -> i32 {
         return -1
     }
     if fmt == 2 {
+        if cov_off+4+count*6>tbl.len { return -1 }
         let lo = 0u64
         let hi = count
         while lo < hi {
@@ -126,13 +128,14 @@ fn gpos_eval_pairpos_opt(tbl: [u8], st_off: u64, l_gid: u16, r_gid: u16) -> Pair
     let s2 = gpos_val_rec_size(vf2)
     if fmt == 1 {
         let pset_cnt = gpos_u16_be(tbl, st_off + 8).to_u64()
-        if cov_idx.to_u64() >= pset_cnt { return PairPosRes {} }
+        if cov_idx.to_u64() >= pset_cnt || st_off+10+pset_cnt*2>tbl.len { return PairPosRes {} }
         let pset_ptr = st_off + 10 + cov_idx.to_u64() * 2
         if pset_ptr + 2 > tbl.len { return PairPosRes {} }
         let pset_off = st_off + gpos_u16_be(tbl, pset_ptr).to_u64()
         if pset_off + 2 > tbl.len { return PairPosRes {} }
         let pvr_cnt = gpos_u16_be(tbl, pset_off).to_u64()
         let stride = 2 + s1 + s2
+        if pset_off+2+pvr_cnt*stride>tbl.len { return PairPosRes {} }
         let lo = 0u64
         let hi = pvr_cnt
         while lo < hi {
@@ -255,9 +258,9 @@ fn gpos_counterexample() -> u64 {
     //   10..12 empty ScriptList
     //   12..26 FeatureList: 1 feat "kern" -> off 8 (abs 20): param=0, cnt=1, idx=0
     //   26..38 LookupList: 1 lookup -> off 4 (abs 30): type=2, flag=0, cnt=1, sub=8 (abs 38)
-    //   38..66 PairPos fmt=1: cov=12 (abs 50), vf1=4 (XAdv), vf2=0, pset_cnt=1, pset0=18 (abs 56)
+    //   38..62 PairPos fmt=1: cov=12 (abs 50), vf1=4 (XAdv), vf2=0, pset_cnt=1, pset0=18 (abs 56)
     //   50..56 Coverage fmt=1: cnt=1, gid=[36] ('A')
-    //   56..64 PairSet0: cnt=1, second=57 ('V'), xAdv=-80 (0xffb0)
+    //   56..62 PairSet0: cnt=1, second=57 ('V'), xAdv=-80 (0xffb0)
     let tbl: [u8; 62] = [
         0,1, 0,0, 0,10, 0,12, 0,26,
         0,0,
@@ -300,6 +303,17 @@ fn gpos_counterexample() -> u64 {
     // Querying gid=25 MUST reject at mid=1 (-1), NOT silently skip into range 2!
     let bad_cov2: [u8; 22] = [0,2, 0,3, 0,1, 0,3, 0,0, 0,10, 0,5, 0,0, 0,20, 0,30, 0,0]
     if gpos_coverage_index(bad_cov2, 0, 25) != -1 { return 21 }
+    // A midpoint hit must not conceal a missing final record.
+    let glyphs:[u8;10]=[0,1,0,3,0,1,0,2,0,3]
+    if gpos_coverage_index(glyphs,0,2)!=1 || gpos_coverage_index(glyphs[..9],0,2)!= -1 { return 22 }
+    let ranges:[u8;22]=[0,2,0,3, 0,1,0,3,0,0, 0,5,0,6,0,3, 0,8,0,9,0,5]
+    if gpos_coverage_index(ranges,0,5)!=3 || gpos_coverage_index(ranges[..21],0,5)!= -1 { return 23 }
+    let pairs:[u8;32]=[0,1,0,12,0,4,0,0,0,1,0,18, 0,1,0,1,0,36,
+        0,3, 0,56,0,1, 0,57,0,2, 0,58,0,3]
+    if gpos_eval_pairpos(pairs,0,36,57)!=2 || gpos_eval_pairpos_opt(pairs[..31],0,36,57).found { return 24 }
+    let bad_count=pairs
+    bad_count[9]=12
+    if gpos_eval_pairpos_opt(bad_count,0,36,57).found { return 25 }
     0
 }
 

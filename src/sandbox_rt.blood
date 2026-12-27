@@ -212,7 +212,7 @@ fn sbox_counterexample() -> u64 {
     if tw_advance_one(mut tw) != 0 { return 19 } // tick 0 (cancelled!)
     if tw_advance_one(mut tw) != 0 { return 20 } // tick 1
     if tw_advance_one(mut tw) != 1 || tw.total_active != 0 || tw.total_fired != 1 { return 21 }
-    if tw_schedule(mut tw, 64) != TW_SLOTS { return 22 } // reject >= horizon
+    if tw_schedule(mut tw, 64) != TW_SLOTS { return 25 } // reject >= horizon
     0
 }
 

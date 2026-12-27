@@ -211,51 +211,50 @@ fn fb_fill_gradient_v(mut fb: Framebuffer, r: Rect, clip: Rect, top: Rgba, bot: 
     if rect_empty(vis) { return }
     let h = r.y2 - r.y1
     if h <= 1 { fb_fill_rect(mut fb, r, clip, top); return }
-    let fbw = fb.width.to_u64()
-    let x1 = vis.x1.to_u64()
-    let row_bytes = (vis.x2 - vis.x1).to_u64() * 4
-    for y: i32 in vis.y1..vis.y2 {
-        let pct = (((y - r.y1).to_u32()) * 100) / (h - 1).to_u32()
-        let c = mix_srgb_pct(top, bot, pct)
-        fb_span(mut fb,(y.to_u64()*fbw+x1)*4,row_bytes,c)
+    // Keep the percentage rounding of this renderer. The AA gradient uses
+    // different interpolation, so record equal-colour bands as ordinary fills.
+    let y=vis.y1
+    while y<vis.y2 && !fb.failed {
+        let start=y
+        let pct=((y-r.y1).to_u64()*100)/(h-1).to_u64()
+        y+=1
+        while y<vis.y2 && ((y-r.y1).to_u64()*100)/(h-1).to_u64()==pct { y+=1 }
+        fb_fill_rect(mut fb,rect_new(vis.x1,start,vis.x2,y),vis,mix_srgb_pct(top,bot,pct.to_u32()))
     }
 }
 
 fn fb_draw_shadow(mut fb: Framebuffer, r: Rect, clip: Rect, sigma_x2: u8, alpha: u8, dy: i32) {
+    if rect_empty(r) || sigma_x2==0 || alpha==0 { return }
     let pad = sigma_x2.to_i32() * 2
     let shifted = rect_new(r.x1, r.y1 + dy, r.x2, r.y2 + dy)
     let area = rect_new(shifted.x1 - pad, shifted.y1 - pad, shifted.x2 + pad, shifted.y2 + pad)
     let vis = rect_intersect(rect_intersect(area, clip), fb_bounds(fb))
-    if rect_empty(vis) || sigma_x2 == 0 || alpha == 0 { return }
+    if rect_empty(vis) { return }
     let vw = (vis.x2 - vis.x1).to_u64()
-    let vh = (vis.y2 - vis.y1).to_u64()
-    if vw <= 2048 && vh <= 2048 {
-        // Evan Wallace (2016) separable 1D erf shadow: W+H erf evaluations instead of 2*W*H!
-        // Bit-identical to analytic_box_shadow_mask (verified by RASTER case 70412).
-        let px_p: [u16; 2048] = [0u16; 2048]
-        let py_p: [u16; 2048] = [0u16; 2048]
-        shadow_precompute_1d(shifted.x1, shifted.x2, vis.x1, vw, sigma_x2, mut px_p)
-        shadow_precompute_1d(shifted.y1, shifted.y2, vis.y1, vh, sigma_x2, mut py_p)
-        let al = alpha.to_u32()
-        for iy: u64 in 0..vh {
-            let cy = py_p[iy].to_u64()
-            if cy == 0 { continue }
-            for ix: u64 in 0..vw {
-                let prod = (px_p[ix].to_u64() * cy) >> 15
-                let m = (prod * 255 + 16384) >> 15
-                if m > 255 { m = 255 }
-                let a = blinn_div255(m.to_u32() * al)
-                if a>0 { fb_put_px(mut fb,vis.x1+ix.to_i32(),vis.y1+iy.to_i32(),Rgba { r:0,g:0,b:0,a:a.to_u8() }) }
-            }
+    let s=sigma_x2.to_i32()
+    let px_p: [u16; 2048] = [0u16; 2048]
+    if vw<=px_p.len { shadow_precompute_1d(shifted.x1,shifted.x2,vis.x1,vw,sigma_x2,mut px_p) }
+    // Group equal vertical profiles and horizontal alpha runs. Each run
+    // produces one recorded fill, or one shared-buffer pin per row.
+    let y=vis.y1
+    while y<vis.y2 && !fb.failed {
+        let start=y
+        let cy=erf_box_1d_q15(shifted.y1,shifted.y2,y,s)
+        y+=1
+        while y<vis.y2 && erf_box_1d_q15(shifted.y1,shifted.y2,y,s)==cy { y+=1 }
+        if cy==0 { continue }
+        let left=vis.x1
+        let prev=0u8
+        for x:i32 in vis.x1..vis.x2 {
+            let cx=if vw<=px_p.len { px_p[(x-vis.x1).to_u64()].to_u64() }
+                else { erf_box_1d_q15(shifted.x1,shifted.x2,x,s) }
+            let m=(((cx*cy)>>15)*255+16384)>>15
+            let a=blinn_div255(m.to_u32()*alpha.to_u32()).to_u8()
+            if a==prev { continue }
+            if prev!=0 { fb_fill_rect(mut fb,rect_new(left,start,x,y),vis,Rgba {r:0,g:0,b:0,a:prev}) }
+            left=x; prev=a
         }
-        return
-    }
-    for y: i32 in vis.y1..vis.y2 {
-        for x: i32 in vis.x1..vis.x2 {
-            let m = analytic_box_shadow_mask(shifted, sigma_x2, x, y)
-            let a = blinn_div255(m.to_u32() * alpha.to_u32()).to_u8()
-            if a > 0 { fb_put_px(mut fb, x, y, Rgba { r: 0, g: 0, b: 0, a }) }
-        }
+        if prev!=0 { fb_fill_rect(mut fb,rect_new(left,start,vis.x2,y),vis,Rgba {r:0,g:0,b:0,a:prev}) }
     }
 }
 

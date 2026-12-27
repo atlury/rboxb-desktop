@@ -25,7 +25,19 @@ static void *video(void *unused) {
     for (;;) {
         struct pollfd p={tick,POLLIN,0};
         uint64_t count;
-        if (poll(&p,1,1000)!=1 || read(tick,&count,sizeof count)!=sizeof count) return NULL;
+        int64_t begin=clock_ms();
+        if (begin<0) return NULL;
+        for (;;) {
+            int64_t now=clock_ms();
+            if (now<begin || now-begin>=1000) return NULL;
+            int ready=poll(&p,1,1000-(int)(now-begin));
+            if (ready<0 && errno==EINTR) continue;
+            if (ready!=1 || !(p.revents&POLLIN)) return NULL;
+            ssize_t n=read(tick,&count,sizeof count);
+            if (n<0 && (errno==EINTR || errno==EAGAIN)) continue;
+            if (n!=sizeof count) return NULL;
+            break;
+        }
         unsigned cursor=atomic_load(&played);
         unsigned due=cursor/FRAME;
         if (due>last) {
@@ -95,7 +107,7 @@ int main(int argc, char **argv) {
         cursor=pos;
         wakes++;
         atomic_store(&played,(unsigned)cursor);
-        if (eventfd_write(tick,1)) return 1;
+        while (eventfd_write(tick,1)) { if (errno!=EINTR) return 1; }
     }
     PCM(snd_pcm_drop(pcm));
     PCM(snd_pcm_close(pcm));

@@ -70,6 +70,8 @@ fn hvif_decode_16(data: [u8]) -> HvifIcon {
             let cmd = data[pos]; pos += 1
             if cmd == HVIF_CMD_MOVE {
                 if pos + 2 > data.len { return HvifIcon {} }
+                // End the previous contour before changing its saved origin.
+                if cx != ox || cy != oy { vec_add_edge(mut c, cx, cy, ox, oy) }
                 ox = data[pos].to_i32() << 6
                 oy = data[pos + 1].to_i32() << 6
                 cx = ox; cy = oy; pos += 2
@@ -170,6 +172,17 @@ fn hvif_counterexample() -> u64 {
     if !gic.valid { return 6 }
     // Top row pixel brighter in red than bottom row pixel (gradient verified!)
     if (gic.pixels[3 * 16 + 8] >> 24) <= (gic.pixels[12 * 16 + 8] >> 24) { return 7 }
+    // The same two rectangles with an implicit or explicit first close.
+    let open:[u8;37]=[72,86,73,70,1,1, 1,255,0,0,255, 0,8,
+        1,8,8,2,24,8,2,24,24,2,8,24, 1,40,40,2,56,40,2,56,56,2,40,56]
+    let closed:[u8;38]=[0u8;38]
+    for i:u64 in 0..25 { closed[i]=open[i] }
+    closed[12]=9; closed[25]=HVIF_CMD_CLOSE
+    for i:u64 in 25..37 { closed[i+1]=open[i] }
+    let implicit=hvif_decode_16(open)
+    let explicit=hvif_decode_16(closed)
+    if !implicit.valid || !explicit.valid || explicit.pixels[4*16+4]==0 || explicit.pixels[12*16+12]==0 { return 8 }
+    for i:u64 in 0..256 { if implicit.pixels[i]!=explicit.pixels[i] { return 9 } }
     0
 }
 

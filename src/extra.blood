@@ -8,19 +8,51 @@ fn extra_start(mut app:PanelState) needs { PanelIO } {
     if app.id==PANEL_TODO { app.scroll=2 }
     if app.id<PANEL_DRIVE { return }
     utility_refresh(mut app,b"refresh")
+    filter_volumes(mut app)
+}
+
+// Reject malformed frames as a whole. Compact valid rows in original order
+// so an unusable mount cannot hide the other volumes.
+fn filter_volumes(mut app:PanelState) {
     if app.status<0 || app.count==0 || app.count%VOLUME_BYTES!=0 || app.count>8*VOLUME_BYTES {
         app.status= -1; app.count=0; return
     }
+    let kept=0u64
     for i:u64 in 0..app.count/VOLUME_BYTES {
         let k=VOLUME_WORDS*i
-        let .Some(c)=rb.capacity(sample(app,k),sample(app,k+1),sample(app,k+2),sample(app,k+12)) else { app.status= -1; return }
-        if c.size<1024 { app.status= -1; return }
-        let p=VOLUME_BYTES*i
+        let .Some(c)=rb.capacity(sample(app,k),sample(app,k+1),sample(app,k+2),sample(app,k+12)) else { continue }
+        if c.size<1024 { continue }
+        let p=VOLUME_BYTES*kept
+        if kept!=i {
+            for j:u64 in 24..VOLUME_BYTES { app.data[p+j]=app.data[i*VOLUME_BYTES+j] }
+        }
         store_le(mut app.data,p,c.size/1024,8)
         store_le(mut app.data,p+8,(c.size-c.used)/1024,8)
         store_le(mut app.data,p+16,c.available/1024,8)
+        kept+=1
     }
-    if app.scroll>=app.count/VOLUME_BYTES { app.scroll=0 }
+    app.count=kept*VOLUME_BYTES
+    if kept==0 { app.status= -1 }
+    if app.scroll>=kept { app.scroll=0 }
+}
+
+test "Drives keeps usable rows around invalid and sub-KiB mounts" {
+    let app=PanelState { count:4*VOLUME_BYTES,scroll:3 }
+    for i:u64 in 0..4 {
+        let p=i*VOLUME_BYTES
+        store_le(mut app.data,p,8,8)
+        store_le(mut app.data,p+8,if i==1 { 9u64 } else { 4u64 },8)
+        store_le(mut app.data,p+16,3,8)
+        store_le(mut app.data,p+96,if i==2 { 64u64 } else { 1024u64 },8)
+        app.data[p+32]=65+i.to_u8()
+    }
+    filter_volumes(mut app)
+    assert app.status==0 && app.count==2*VOLUME_BYTES && app.scroll==0
+    assert app.data[32]==65 && app.data[VOLUME_BYTES+32]==68
+    assert sample(app,VOLUME_WORDS)==8 && sample(app,VOLUME_WORDS+1)==4 && sample(app,VOLUME_WORDS+2)==3
+    let bad=PanelState { count:VOLUME_BYTES }
+    filter_volumes(mut bad)
+    assert bad.status<0 && bad.count==0
 }
 
 fn extra_action(mut app:PanelState,line:[u8]) -> bool needs { PanelIO } {

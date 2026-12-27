@@ -165,13 +165,16 @@ fn has_dotdot(path: [u8]) -> bool {
     false
 }
 
-// ---------- Biscuit-style offline revocation (Bloom 1970 64-bit filter + key epoch) ----------
+// The Bloom filter rejects misses quickly. A hit requires an exact ID match.
+// A full set refuses new entries so the authority can rotate the epoch.
 const AUTH_ERR_REVOKED: u8 = 8
 
 @derive(Copy)
 struct RevocationSet {
     min_key_epoch: u64 = 0,
     bloom_bits: u64 = 0,
+    ids: [u64;64] = [0u64;64],
+    count: u64 = 0,
 }
 
 fn rev_bit_pair(token_id: u64) -> u64 {
@@ -180,14 +183,21 @@ fn rev_bit_pair(token_id: u64) -> u64 {
     (1u64 << (h1 & 63).to_u32()) | (1u64 << (h2 & 63).to_u32())
 }
 
-fn rev_insert(mut r: RevocationSet, token_id: u64) {
+fn rev_insert(mut r: RevocationSet, token_id: u64) -> bool {
+    for i:u64 in 0..r.count { if r.ids[i]==token_id { return true } }
+    if r.count==64 { return false }
+    r.ids[r.count]=token_id
+    r.count+=1
     r.bloom_bits = r.bloom_bits | rev_bit_pair(token_id)
+    true
 }
 
 fn rev_is_revoked(r: RevocationSet, token_id: u64, key_epoch: u64) -> bool {
     if key_epoch < r.min_key_epoch { return true }
     let mask = rev_bit_pair(token_id)
-    (r.bloom_bits & mask) == mask
+    if (r.bloom_bits & mask) != mask { return false }
+    for i:u64 in 0..r.count { if r.ids[i]==token_id { return true } }
+    false
 }
 
 fn is_prefix(pre: [u8], path: [u8]) -> bool {
@@ -366,9 +376,15 @@ fn auth_counterexample() -> u64 {
     if token_verify(key, tok, 200, 1, PERM_READ, b"/proj\\..\\etc") != AUTH_ERR_PATH { return 31 }
     if token_verify(key, tok, 200, 1, PERM_READ, b"/proj/a\x00b") != AUTH_ERR_PATH { return 32 }
     let rs = RevocationSet { min_key_epoch: 2 }
-    rev_insert(mut rs, 42)
+    if !rev_insert(mut rs, 42) { return 35 }
     if !rev_is_revoked(rs, 99, 1) { return 33 } // old key epoch rejected!
     if !rev_is_revoked(rs, 42, 2) || rev_is_revoked(rs, 43, 2) { return 34 }
+    // Both masks are covered after inserting 42, but both IDs remain valid.
+    if rev_is_revoked(rs,106,2) || rev_is_revoked(rs,62,2) { return 36 }
+    if !rev_insert(mut rs,42) || rs.count!=1 { return 37 }
+    for i:u64 in 0..63 { if !rev_insert(mut rs,1000+i) { return 38 } }
+    if rev_insert(mut rs,106) || rev_is_revoked(rs,106,2) || !rev_is_revoked(rs,42,2) ||
+        !rev_insert(mut rs,1062) || rs.count!=64 { return 40 }
     0
 }
 

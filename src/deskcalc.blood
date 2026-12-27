@@ -277,7 +277,7 @@ fn deskcalc_counterexample() -> u64 {
     if eval_expr(b"(1+2").err != CALC_ERR_SYNTAX { return 1109 }
     if eval_expr(b"1 + ").err != CALC_ERR_SYNTAX { return 1110 }
     if eval_expr(b"1 2").err != CALC_ERR_SYNTAX { return 1111 }
-    if !rat_eq(eval_expr(b".1+0.2"), 3, 10) || !rat_eq(eval_expr(b"1.*-.25"), -1, 4) { return 1114 }
+    if !rat_eq(eval_expr(b".1+0.2"), 3, 10) || !rat_eq(eval_expr(b"1.*-.25"), -1, 4) { return 1117 }
     if eval_expr(b".").err != CALC_ERR_SYNTAX || eval_expr(b"1..2").err != CALC_ERR_SYNTAX { return 1115 }
     if eval_expr(b".0000000000000000001").err != CALC_ERR_OVERFLOW { return 1116 }
     if !rat_eq(rat_approx_cf(Rational { num: 102334155, den: 63245986, err: 0 }, 25000000), 39088169, 24157817) { return 1114 }

@@ -195,24 +195,24 @@ model_cases() {
     mutate AUDIO audio.blood 'let vu = (peak * 100) / 32768' 'let vu = (peak * 50) / 32768' 19
     mutate KITX kit_ext.blood 'pt.undo_top == 0 || pt.redo_top>=8' 'pt.undo_top == 0 || pt.redo_top==0' 6
     mutate BFS bfs_wal.blood $'prev_seq = seq\n        r.valid_records' $'prev_seq = seq-1\n        r.valid_records' 43
-    mutate LINUX linux_abi.blood 'if seccomp_tier_decide(SANDBOX_SHELL_HOST, SYS_IO_URING_SETUP) != SECCOMP_RET_KILL_PROCESS { return 44 }' 'if seccomp_tier_decide(SANDBOX_SHELL_HOST, SYS_IO_URING_SETUP) == SECCOMP_RET_KILL_PROCESS { return 44 }' 44
+    mutate LINUX linux_abi.blood $'syscall_nr == SYS_PTRACE {\n        return SECCOMP_RET_KILL_PROCESS' $'syscall_nr == SYS_PTRACE {\n        return 0u32' 44
     mutate UIIC ui_theme_icons.blood 'let ac_fg = solve_grad_fg(c_hex(0x0f1a2c), ac, mut ac_bot)' 'let ac_fg = solve_grad_fg(c_hex(0x0f1a2c), ac, mut ac_bot); ac_bot=ac_fg' 110
     mutate DMN daemon_core.blood $'                return false\n            }\n            // Keep crashes' $'                return true\n            }\n            // Keep crashes' 20
     mutate DMN daemon_core.blood 'now_ms < ts || now_ms - ts < 60000' 'now_ms >= ts && now_ms - ts < 60000' 23
-    mutate LINUX linux_abi.blood 'if seccomp_tier_decide_ex(SANDBOX_READONLY_FS, AUDIT_ARCH_X86_64, SYS_OPENAT, OPENAT_WRITE_MASK) != SECCOMP_RET_KILL_PROCESS { return 47 }' 'if seccomp_tier_decide_ex(SANDBOX_READONLY_FS, AUDIT_ARCH_X86_64, SYS_OPENAT, OPENAT_WRITE_MASK) == SECCOMP_RET_KILL_PROCESS { return 47 }' 47
+    mutate LINUX linux_abi.blood '(openat_flags & OPENAT_WRITE_MASK) == 0' '(openat_flags & 0x80000u32) == 0' 47
     mutate DEEP deep.blood 'stratum == 0 || stratum > 15' 'stratum > 15' 43
     mutate BRTK beos_rt.blood 'rt.wins[win_id].commits = rt_add(rt.wins[win_id].commits,1)' 'rt.wins[win_id].commits = rt_add(rt.wins[win_id].commits,0)' 4
     mutate SBOX sandbox_rt.blood 'if !child.no_new_privs || child.tier > parent.tier { return false }' 'if false { return false }' 2
     mutate OLOL olo_live.blood 'node_actionable(b.apps[i].node_flags[k])' '(b.apps[i].node_flags[k] & FLAG_ENABLED) != 0' 19
     mutate SBOX sandbox_rt.blood 'if now_ns >= s.deadline_ns' 'if now_ns > s.deadline_ns' 23
     mutate OLOL olo_live.blood 'if is_xy_human && !socket_op_allowed(sock_class, peer_uid, console_uid, true) {' 'if false {' 7
-    mutate ENTP enterprise_rt.blood 'if usb_eval_policy(mut pol, 0xfeed, 0xbad0, USB_CLASS_HID) != USB_VERDICT_DENY { return 4 }' 'if usb_eval_policy(mut pol, 0xfeed, 0xbad0, USB_CLASS_HID) == USB_VERDICT_DENY { return 4 }' 4
+    mutate ENTP enterprise_rt.blood 'usb_class==USB_CLASS_HUB && pol.allow_hubs' 'usb_class==USB_CLASS_HID && pol.allow_hubs' 4
     mutate PERF perf_rt.blood 'val <= f.signaled || val > f.submitted' 'val <= f.signaled' 6
     mutate BRTK beos_rt.blood '&& !w.stalled && !w.owner_locked' '&& !w.owner_locked' 7
     mutate BRTK beos_rt.blood '(r.tail + r.count) & RT_INPUT_MASK' 'r.count & RT_INPUT_MASK' 19
     mutate BRTK beos_rt.blood 'let e2 = dll_add(d.e2_ns,dll_gain(e,d.gain_c_q10))' 'let e2 = d.e2_ns' 14
-    mutate SBOX sandbox_rt.blood 'if openat2_flags_safe(RESOLVE_BENEATH) { return 15 }' 'if !openat2_flags_safe(RESOLVE_BENEATH) { return 15 }' 15
-    mutate OLOL olo_live.blood 'if olo_live_drive_epoch(b2, SOCK_CLASS_AGENT, 1000, 1000, 300, ROLE_BUTTON, 1, false, 1) != OLO_ERR_STALE_EPOCH { return 14 }' 'if olo_live_drive_epoch(b2, SOCK_CLASS_AGENT, 1000, 1000, 300, ROLE_BUTTON, 1, false, 1) == OLO_ERR_STALE_EPOCH { return 14 }' 14
+    mutate SBOX sandbox_rt.blood '(resolve_flags & RESOLVE_STRICT_SANDBOX) == RESOLVE_STRICT_SANDBOX' '(resolve_flags & RESOLVE_STRICT_SANDBOX) != 0' 15
+    mutate OLOL olo_live.blood 'b.apps[i].tree_epoch != expected_tree_epoch' 'b.apps[i].tree_epoch < expected_tree_epoch' 14
     mutate ENTP enterprise_rt.blood 'rev_is_revoked(revoked, g.grant_id, g.revision)' false 37
     mutate ENTP enterprise_rt.blood 'if p.composite_hid_storage { return USB_VERDICT_DENY }' 'if false { return USB_VERDICT_DENY }' 19
     mutate PERF perf_rt.blood 'let bias0 = if is_top_left_edge(ax, ay, bx, by)' 'let bias0 = if !is_top_left_edge(ax, ay, bx, by)' 18
@@ -231,6 +231,15 @@ model_cases() {
     mutate REGION region.blood 'if reg.overflow { region_from_rect(reg.extents) } else { reg }' reg 503
     mutate LAYOUT layout.blood 'out[i] = hi; frozen[i] = true; froze_any = true' 'out[i] = hi; frozen[i] = true; froze_any = false' 831
     mutate VT500 vt500.blood 'if b0 == 0xed && (b1 < 0x80 || b1 > 0x9f) { return false } // surrogate!' 'if false { return false }' 12007
+    mutate VT500 vt500.blood 'if b == 0x07 { v.state = ST_GROUND }' 'if b == 0x07 || b == 0x9c { v.state = ST_GROUND }' 12018
+    mutate AUTH auth.blood 'if (r.bloom_bits & mask) != mask { return false }' 'if (r.bloom_bits & mask) == mask { return true }' 36
+    mutate AAFN aa_font.blood '0, 0, 8, 18, 38, 85, 146, 193' '0, 0, 9, 18, 38, 85, 146, 193' 12
+    mutate AAFN aa_font.blood '0, 0, 8, 10, 20, 47, 61, 47' '0, 0, 7, 10, 20, 47, 61, 47' 8
+    mutate HVIF hvif.blood $'if cx != ox || cy != oy { vec_add_edge(mut c, cx, cy, ox, oy) }\n                ox = data[pos]' 'ox = data[pos]' 9
+    mutate GPOS font_gpos.blood 'if cov_off+4+count*2>tbl.len' 'if cov_off+4>tbl.len' 22
+    mutate GPOS font_gpos.blood 'if cov_off+4+count*6>tbl.len' 'if cov_off+4>tbl.len' 23
+    mutate GPOS font_gpos.blood 'if pset_off+2+pvr_cnt*stride>tbl.len' 'if pset_off+2>tbl.len' 24
+    mutate GPOS font_gpos.blood 'cov_idx.to_u64() >= pset_cnt || st_off+10+pset_cnt*2>tbl.len' 'cov_idx.to_u64() >= pset_cnt' 25
     mutate GPOS font_gpos.blood 'if end_g < start_g { return -1 } // reject malformed inverted range!' 'if false { return -1 }' 21
     mutate AUTH auth.blood 'if path[j] == 0 || path[j] == 92 { return true }' 'if false { return true }' 32
     mutate SHARE share.blood 'if sl.active && sl.subject_id == tok.subject_id && sl.req_id == req_id {' 'if false {' 8

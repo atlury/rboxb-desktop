@@ -10,6 +10,7 @@
 #include <semaphore.h>
 #include <pty.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -381,14 +382,20 @@ static int storage(unsigned char *out) {
         const char *p=m.mnt_dir;
         if (strcmp(p,"/") && strcmp(p,"/media/boot") && strcmp(p,"/run") && strcmp(p,"/dev/shm") &&
             strcmp(p,"/tmp") && strcmp(p,"/var/lib/rboxb-desktop/store")) continue;
+        // Stacked mounts share statvfs results. Keep the last label for each path.
+        int slot=0;
+        while (slot<used && strcmp((const char *)out+slot+offsetof(struct volume,path),p))
+            slot+=sizeof(struct volume);
         struct statvfs v;
         if (statvfs(p,&v) || !v.f_blocks || v.f_ffree>v.f_files) continue;
-        struct volume row={v.f_blocks,v.f_bfree,v.f_bavail,v.f_files-v.f_ffree,{0},{0},{0},v.f_frsize};
+        uint64_t unit=v.f_frsize?v.f_frsize:v.f_bsize;
+        if (!unit) continue;
+        struct volume row={v.f_blocks,v.f_bfree,v.f_bavail,v.f_files-v.f_ffree,{0},{0},{0},unit};
         snprintf(row.name,sizeof row.name,"%.15s",strrchr(m.mnt_fsname,'/')?strrchr(m.mnt_fsname,'/')+1:m.mnt_fsname);
         snprintf(row.type,sizeof row.type,"%.15s",m.mnt_type);
         snprintf(row.path,sizeof row.path,"%.31s",p);
-        memcpy(out+used,&row,sizeof row);
-        used+=sizeof row;
+        memcpy(out+slot,&row,sizeof row);
+        if (slot==used) used+=sizeof row;
     }
     endmntent(f);
     return used?used:-1;

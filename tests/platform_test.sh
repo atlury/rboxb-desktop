@@ -89,6 +89,35 @@ sh -n "$trial"
 # Extract only the wait helper. The following account and document setup
 # belongs to the real board launcher and must stay out of these fixtures.
 grep -Fq '"$home" "$PWD/rbd-session" "$$" "$duration"' "$trial"
+# Exercise the launcher's actual positional arguments and inner exec. Omit
+# the account change and use a local script that checks its parent PID.
+mkdir -p "$work/launch/private"
+cat >"$work/launch/rbd-session" <<'SESSION'
+#!/bin/sh
+set -eu
+test "$#" = 3
+test "$1" = --trial
+test "$2" = "$PPID"
+test "$3" = 18
+echo ok >launched
+SESSION
+chmod +x "$work/launch/rbd-session"
+cat >"$work/launch/args" <<'ARGS'
+home=$PWD
+duration=18
+run() {
+    test "$#" = 13
+    test "$1" = setpriv
+    test "$6" = sh
+    shift 5
+    "$@" &
+    child=$!
+    wait "$child"
+}
+ARGS
+sed -n '/^        run setpriv /,/private\/control$/p' "$trial" >>"$work/launch/args"
+(cd "$work/launch" && bounded 5 sh -eu args)
+[[ $(cat "$work/launch/launched") == ok ]]
 sed -n '/^        run() {/,/^        }$/p' "$trial" >"$work/run"
 cat >>"$work/run" <<'RUN'
 stopping=0 child= duration=$1

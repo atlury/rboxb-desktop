@@ -19,6 +19,11 @@ frame() {
     done >"$dest.text"
 }
 frame base
+frame defaults drag
+frame explicit 'drag 28 12'
+same "$work/defaults" "$work/explicit"
+frame partial 'drag 28'
+same "$work/partial" "$work/explicit"
 frame alt alttab
 printf 'damage\ndamage\nalttab\ndamage\nkey X\ndamage\nquit\n' | bounded 10 "$desk" --live-repl >"$work/damage"
 { printf 'rgba\n'; cat "$work/base"; printf 'idle\nfocus=2\nrgba\n'; cat "$work/alt"; printf 'ok\nidle\nbye\n'; } | cmp - "$work/damage"
@@ -59,6 +64,14 @@ for order in '0 1 1 0' '1 0 1 0'; do
     [[ $(tr -s '[:space:]' ' ' <"$work/gpos" | sed 's/ $//') == '-60 0 0 0' ]]
 done
 echo 'GPOS duplicate and reordered kern references applied once per lookup'
+for n in 16 16777216; do
+    head -c "$n" /dev/zero >"$work/input"
+    bounded 20 "$desk" --gpos-stdin <"$work/input" >"$work/gpos"
+    same "$work/gpos" <(printf '0\n0\n0\n0\n')
+done
+bounded 120 "$desk" --zlib-dyn <"$work/input" >"$work/packed"
+fixture inflate 16777216 <"$work/packed" >"$work/inflated"
+same "$work/input" "$work/inflated"
 for pair in gpos-stdin:15 gpos-stdin:16777217 zlib-dyn:16777217; do
     head -c "${pair#*:}" /dev/zero >"$work/input"
     rc=0

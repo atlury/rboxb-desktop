@@ -644,16 +644,16 @@ fn kit_counterexample() -> u64 {
     wm_snap(mut wr, SNAP_RIGHT, odd_work)
     if wl.x + wl.w != wr.x || wr.x + wr.w != 641 { return 74 }
 
-    // 75: Hit-zone classification (close, zoom, min, titlebar, resize corner, client, minimized).
+    // 75, 84..89: Hit-zone classification (close, zoom, min, titlebar, resize corner, client, minimized).
     let wh = WmWindow { id: 5, x: 100, y: 100, w: 200, h: 120 }
     if wm_hit_zone(wh, 108, 86, 6) != HIT_CLOSE { return 75 }
-    if wm_hit_zone(wh, 290, 86, 6) != HIT_ZOOM { return 75 }
-    if wm_hit_zone(wh, 272, 86, 6) != HIT_MINIMIZE { return 75 }
-    if wm_hit_zone(wh, 200, 90, 6) != HIT_TITLEBAR { return 75 }
-    if wm_hit_zone(wh, 101, 219, 6) != 10 + (EDGE_S | EDGE_W) { return 75 }
-    if wm_hit_zone(wh, 180, 150, 6) != HIT_CLIENT { return 75 }
+    if wm_hit_zone(wh, 290, 86, 6) != HIT_ZOOM { return 84 }
+    if wm_hit_zone(wh, 272, 86, 6) != HIT_MINIMIZE { return 85 }
+    if wm_hit_zone(wh, 200, 90, 6) != HIT_TITLEBAR { return 86 }
+    if wm_hit_zone(wh, 101, 219, 6) != 10 + (EDGE_S | EDGE_W) { return 87 }
+    if wm_hit_zone(wh, 180, 150, 6) != HIT_CLIENT { return 88 }
     wm_minimize(mut wh)
-    if wm_hit_zone(wh, 180, 150, 6) != HIT_NONE { return 75 }
+    if wm_hit_zone(wh, 180, 150, 6) != HIT_NONE { return 89 }
 
     // 76..78: Double-click accepts valid pair, rejects slop/timeout/wrong-window/clock rollback!
     let dc = DblClickState {}

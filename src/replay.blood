@@ -169,3 +169,32 @@ pub fn replay(data:[u8],mut pixels:std.bytes.Bytes,hd:bool) -> bool {
     std.mem.swap(mut pixels,mut result)
     true
 }
+
+test "clipped percentage gradient and erf shadow replay as exact filled bands" {
+    let bg=Rgba {r:230,g:224,b:211}
+    let top=Rgba {r:12,g:75,b:143,a:90}
+    let bot=Rgba {r:180,g:139,b:19,a:200}
+    let bounds=rect_new(0,0,64,48)
+    let clip=rect_new(2,3,61,44)
+    let grad=rect_new(-4,-8,80,50)
+    let box=rect_new(9,8,55,36)
+    let rec=Framebuffer {width:64,height:48,pixels:std.bytes.Bytes.new(),surface:std.SharedRwHandle.empty(),recording:true}
+    view_start(mut rec)
+    fb_fill_rect(mut rec,bounds,bounds,bg)
+    fb_fill_gradient_v(mut rec,grad,clip,top,bot)
+    fb_draw_shadow(mut rec,box,clip,5,120,2)
+    assert !rec.failed
+    rec.pixels.push_byte(0)
+    let pixels=std.bytes.Bytes.new()
+    assert replay(rec.pixels.view_of(),mut pixels,false)
+    let expected=fb_new(64,48,bg)
+    for y:i32 in clip.y1..clip.y2 {
+        let pct=((y-grad.y1).to_u32()*100)/(grad.y2-grad.y1-1).to_u32()
+        for x:i32 in clip.x1..clip.x2 {
+            fb_put_px(mut expected,x,y,mix_srgb_pct(top,bot,pct))
+            let m=analytic_box_shadow_mask(rect_new(9,10,55,38),5,x,y)
+            fb_put_px(mut expected,x,y,Rgba { r:0,g:0,b:0,a:blinn_div255(m.to_u32()*120).to_u8() })
+        }
+    }
+    assert std.bytes.eq(pixels.view_of(),expected.pixels.view_of())
+}
