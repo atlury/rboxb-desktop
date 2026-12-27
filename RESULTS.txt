@@ -2,7 +2,7 @@ blood 0.0.23 (store vintage #ce5d0f30)
 Blood dev 11902ea066cac203fd4bf16db17514f1760ec324
 Compiler SHA-256 390530da6033ccaad966ceba7b4e91098318f642119475248f27b21fdd25656f
 Darwin 25.5.0 arm64
-Source SHA-256 58f8ddeef7477f6a8e9cca8d59ef2d60ed9b8a0d279b138522fec2fc7d3e409e
+Source SHA-256 7980a052e149da719de333ca42ac9c7c35002b108298fa1ad92e9d7852ef6a46
 B5 targets: rbd-core rbd-view rbd-render olo-screen rbd-desk rbd-auth rbd-share rbd-pqc rbd-pqc-wire rbd-mldsa
 Lean proofs: 9/9 passed (-DwarningAsError=true) [Lean (version 4.37.1, arm64-apple-darwin24.6.0, commit 6be762c4573d467cf3159beda61a8e74cc269a36, Release)]
 Binary run: rboxb-desktop passed 45 finite gates for theme region layout scene font raster vector wire display deskcalc vt500 query desk auth share pqc linux pma kit tile atlas hvif extras live audio comp apps2 bfs codec live24 deep kitx qryx gfxx gpos ddyn dmn aafn uiic uids brtk sbox olol entp perf
@@ -158,6 +158,8 @@ BFS bfs_wal.blood rejected check+build case 46
 DMN daemon_core.blood rejected check+build case 30
 AUDIO audio.blood rejected check+build case 21
 AUDIO audio.blood rejected check+build case 24
+REGION region.blood rejected check+build case 508
+DESKCALC deskcalc.blood rejected check+build case 1114
 REGION region.blood rejected check+build case 503
 LAYOUT layout.blood rejected check+build case 831
 VT500 vt500.blood rejected check+build case 12007
@@ -177,14 +179,20 @@ MIX mixer.blood rejected check+build case 3
 MIX mixer.blood rejected check+build case 4
 STREAM channel.blood rejected check+build case 1
 STREAM edge.blood rejected check+build case 5
+SESSION session.blood rejected check+build case 1591
+SESSION session.blood rejected check+build case 1596
 TASKS observations.blood rejected check+build case 4
 SESSION documents.blood rejected check+build case 1428
+PLAYER player.blood rejected check+build case 2
+PLAYER player.blood rejected check+build case 3
+LETTERBOX pi_present.blood rejected check+build case 2
+LETTERBOX pi_present.blood rejected check+build case 1
 FFI main.blood rejected unauthorized extern service (missing .Ffi capability)
-Rejected 143 faulty builds (142 mutations at check+build and one FFI refusal)
-olo-screen     168887  62a62ba9c5a9bea73402449981fd6507ca11e42c7beb94c11f6ada672d883564
+Rejected 151 faulty builds (150 mutations at check+build and one FFI refusal)
+olo-screen     168887  40a93db35a621985a2c4b2972e51ddc3fdfdefa6af51df68a0111f5be07420c1
 rbd-auth       119061  172780f1ddfe2549b014a97ad8ad0a3ac9c931b5c410b4e9c31528db22edf0f5
 rbd-core       102245  c79e8eb9ba5547cb4b68a068730fb03b37dc0dbabb25459a5402f063be6e0cbc
-rbd-desk       284933  6749b78475bb2a81cdb5df745aa68737a4bef660677b9aadc652a97db166218c
+rbd-desk       284933  9659200fd7e7bf2e5feb9c3a981b90fd0c415c357adc0d9447c673b915a991b1
 rbd-mldsa      135702  0feb051a6f1bab3f9a8e373cb05db18b47a5fa25ce9946b488dbb9cad34c433f
 rbd-pqc        102244  f001982a420e2ef38b8c3bcb2b50d20a761e4e5fcbff867fd324fabd2f73e5b4
 rbd-pqc-wire   135705  9b1ae64703ee6ee7f398ee42daa903b988ec4b1de85a63e2d832d741dd77b34d

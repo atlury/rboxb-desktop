@@ -1,3 +1,87 @@
+Desktop integration | 2026-12-27 | Release refresh
+  Blood dev             11902ea066cac203fd4bf16db17514f1760ec324
+  Desktop source SHA-256 7980a052e149da719de333ca42ac9c7c35002b108298fa1ad92e9d7852ef6a46
+  Applet revision       91ee2e4835a4f55e6bb4a029824142d73f5f8e43
+  Service revision      c39f78a4864c4d266cb7c6aafb9330cf07bcf971
+  ARM64 builder         sha256:5dc4459b533639bcb5f97cba2645870d6dfb7a92c2ab5bf192d0e4c07e65ad49
+  Guest kernel SHA-256  d81033d25807539f5ad9fed60f1bfe6f56e897a2c9befe53728ffa368212ef0b
+
+  Linux ARM64 builds       Bytes   SHA-256
+  olo-screen             210968   6d2012ac097ddca59f663de0634627f521074ed143af6ebeeb51dd3efa928405
+  rbd-audio              120856   3d1de00e8101c326c23faf274a5fafe5a21fe1fab4b67488b19906c5fec3fb5b
+  rbd-auth               124952   b53ea9e612133176797121abca901b67acd5895edc96a3632da92f7db0afe22b
+  rbd-core               104472   59b11b218ddd1ff8dda051bb0c0f9460cb0427366074125f27a51082656358fb
+  rbd-desk               354328   39123f63579128b01207195e318e7dd67e3a65b7329ec600f09dc38bf82f575d
+  rbd-homa               120856   4a77d5de1105e91a2910360401e10b7ce7c4d65acbb49cb71b5eb55b1ba4cf09
+  rbd-iwarp              120936   45bd581ee42e3b7e5d914708a63906d77518be1fc994ec256b175325f4a1ae8a
+  rbd-link               288792   2c791dbb8b4bb2d71d91f67a36074b620f93528654a7220c4ef91feb05098ae3
+  rbd-mldsa              170008   6290e81f48b141d545c0e866537274e7c42077f0daea0b4c0bd3f6bc5c40b352
+  rbd-pqc                104472   5f8096db2e378cb3d0e008a4b94f17fac91f27cf4e4ad2611f40ffd486f8767a
+  rbd-pqc-wire           165912   ee4c26e49d2ddfecbf7e0ffda21fda1aa78eb055290452d4ed0b1dab7ce33ca0
+  rbd-present            137240   b7eff6f3535909e2f1a7bb29ad32703ee6dcdc62ff383b75a0bb4e5f67533567
+  rbd-present-ipc        137240   9babfb0d0b48e42726a94e63d7bc47a0d221309d0603cae3f7c50e675c77acf7
+  rbd-quic               370712   f7ee134bbaa4d3f1ad76509a4b06ddd5ae9fc6a0c87147e7bbe2edd7259617f0
+  rbd-render             157720   5638cb585747359d291dca5a5dc66141df4bbca759ed09ca0c320f639f8ac1bd
+  rbd-rist               120856   1cbe6b920b1da536e1160fba7eb61e4d9991f5cdaf95c8b49bd8ccc346ba028e
+  rbd-seat               157800   ca3cb5e5f998c9b53a94cf3d1cb3dc26140c06e1fa67005bf3cb3a99245b96a9
+  rbd-services           444520   fc180cfe753570a83819cc0b4dac75a34220ebfc582f209ad359fc9e2cd907b7
+  rbd-session            629200   baeb74ee9f96b983efcb07f47862cfe15a11bf0dd4508a404511a0574cb36ee7
+  rbd-share              133144   f2abfe708e376bc14f8b33d7dc1e050f90bac1b26f9ddd0b27a1a63a7378da96
+  rbd-stream             694376   8e99b53e217d1ad6fa65df6f6da9c0cbd2f3badc4a0a2bedd9036fe5bc4b6011
+  rbd-stream-fd          501864   bbe36b11117cc07f29aa00e87a9783c26ad65c1aeb070222ceecd6916b146200
+  rbd-time               178200   c1363193f41cca52be94405dd024d74983d9a860c398fe695fb561e3c121be10
+  rbd-view               247832   8af831e1e4e91a8bb010effffb69573dfdd61132724cf1bb5548dd56cf23b416
+  rboxb/date             186472   ae20413b83f2d8b8a2d5bb1a91b30fe23b24e8cb68a514828318c2b134a856d8
+  rboxb/id               165912   7ebbaafe52379555a5c8808f6cbc08893434eab43cb9159e80262bd70534563c
+  rboxb/ntpdig           153624   357a102c6a89043554914c6a565312b62338f063b3d1f0eb9ce74603e468e9d6
+  rboxb/rb-seal          329832   72eed77ac30bd4a9f3363dd4d00335fafad40fc3f08eb20e05b858a2b728bec9
+  rboxb/tar              563304   0eafccc0dc0ce32afe4313095a87f091032ee4afc75157d4b5108a02c2274e97
+  rboxb/uname            145512   bf2bbb20752c25995b6026d04419618e28aca1b1022e1986f223f472278f5588
+  rboxb/unzip            346216   8720f46a96e573c060454c8996363a9c9fc557f9a73e4471ca8c0a4000fe2fe0
+  rboxb/uptime           161896   451625165a5ace1d27a077219ffa8b7f335614c0b6a3dfa6b49717c47801a945
+  rboxb/whoami           141336   8fd2556206b513a87b1baca59d87d272d64c3018060cb946b1cbf0ceef97e5b7
+  rboxb/zip              440424   6f242ac3c57da68eca7ad4cc7d986c8d2ff2619e4824cd95d6fb70f850216503
+  rboxb/zpk             1742952   19314101812d7d4e40bda4fae6818fadf33c3c4563e40e3be2ecba837c6fb9d5
+
+  macOS adapters           Bytes   SHA-256
+  rbd-link               202453   be047317aa1252603ab6204c75a4894cca3a5778b893e9db386d649b54cde98b
+  rbd-present            177336   ec5463640906ffaa84bc9f5e77948027d17a7683fdd1a4900191dfa53d3d5c30
+  rbd-stream             486407   2a5e8d9e27c3d3ad44d1d69172fcf8cad5a2f0193a6ff9866c7a7444ef6afab8
+  rbd-stream-fd          368266   73e3dc33ad88c04e92064c0255c4db25035f94d9a438d39362a2b9b1b8483f2a
+  rbd-macos-window        77760   586050b3e79c984c2698101906f4638cd3c73b58e905719743398380a3b66e7e
+
+  Build inputs          The initial applet and worker builds used 9a713395
+                        and 4e57e077. The subsequent commits changed reports,
+                        documentation and one worker test fixture. The five
+                        staged desktop packages matched byte for byte after
+                        the pin update. The worker project also records the
+                        eight Linux x86-64 builds in its RESULTS.txt.
+
+  Native session        Three independent QEMU boots ran session_test.py
+                        as uid 65534 under the Pi kernel. All 27 apps ran
+                        on each boot, with 19 filtered brokers and eight
+                        broker-free clients. The offline updates, hidden
+                        session behavior, PTY and file checks passed.
+  Replay                A fourth boot replayed a 28,104-byte snapshot.
+                        The full 1280 x 800 RGBA output matched the local
+                        frame. Repeated ticket use was refused. Resize,
+                        focus, validated close and two live pictures over
+                        private stream descriptors passed.
+  Playback              Direct and service-backed presenters each showed
+                        six pictures with 28,800 PCM frames, five restarts
+                        and zero skipped pictures on ALSA null.
+  Files                 Tar, ZIP and zpk restored the sample data and mode
+                        0640 in the guest.
+  macOS                 All five signatures verified. The window adapter
+                        matched its rebuild and passed its two-screen smoke
+                        test. Replay, SSH peer checks, streaming, input and
+                        audio mixing passed with private data.
+  Scope                 This run used virtual hardware. Physical display,
+                        GPU, suspend, audible sync and board configuration
+                        were outside its scope.
+
+Earlier results follow. Each section refers to its own binaries and revisions.
+
 Desktop integration | 2026-12-27
   Blood dev             11902ea066cac203fd4bf16db17514f1760ec324
   Desktop source SHA-256 58f8ddeef7477f6a8e9cca8d59ef2d60ed9b8a0d279b138522fec2fc7d3e409e

@@ -120,8 +120,7 @@ fn rat_div(a: Rational, b: Rational) -> Rational {
     rat_mul(a, rat_norm(b.den, b.num))
 }
 
-// Stern-Brocot / continued-fraction best rational approximation (Hardy & Wright / Khinchin 1964)
-// bounded by denominator <= max_den (provably optimal convergent for fixed denominator budget!).
+// Last continued-fraction convergent with denominator at most max_den.
 fn rat_approx_cf(r: Rational, max_den: i64) -> Rational {
     if r.err != CALC_OK || max_den <= 0 { return r }
     if r.den <= max_den { return r }
@@ -131,8 +130,8 @@ fn rat_approx_cf(r: Rational, max_den: i64) -> Rational {
     let md = max_den.to_u64()
     let p0 = 0u64; let p1 = 1u64
     let q0 = 1u64; let q1 = 0u64
-    for _: u64 in 0..32 {
-        if den == 0 { break }
+    // Euclidean remainders decrease strictly, including for long Fibonacci ratios.
+    while den != 0 {
         let a = num / den
         let rem = num % den
         let p2 = a * p1 + p0
@@ -281,7 +280,7 @@ fn deskcalc_counterexample() -> u64 {
     if !rat_eq(eval_expr(b".1+0.2"), 3, 10) || !rat_eq(eval_expr(b"1.*-.25"), -1, 4) { return 1114 }
     if eval_expr(b".").err != CALC_ERR_SYNTAX || eval_expr(b"1..2").err != CALC_ERR_SYNTAX { return 1115 }
     if eval_expr(b".0000000000000000001").err != CALC_ERR_OVERFLOW { return 1116 }
-    // Continued-fraction best rational approximation of 355/113 with max_den=10 -> 22/7!
+    if !rat_eq(rat_approx_cf(Rational { num: 102334155, den: 63245986, err: 0 }, 25000000), 39088169, 24157817) { return 1114 }
     if !rat_eq(rat_approx_cf(Rational { num: 355, den: 113, err: 0 }, 10), 22, 7) { return 1113 }
     0
 }

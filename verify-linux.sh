@@ -21,13 +21,15 @@ docker run -i --rm --network=none -e BLOOD_THREADS=2 -e BLOOD_JOBS=2 \
     export PATH="$compiler:$PATH"
     tar -xf - -C "$tmp"
     test -d "$tmp/gate-session" && test -d "$tmp/gate-stream" && test -d "$tmp/gate-player" && test -d "$tmp/gate-direct" || exit 1
-    for pkg in "$tmp"/gate-*; do (cd "$pkg" && blood check && blood test); done
+    for pkg in "$tmp"/gate-*; do (cd "$pkg" && blood check && blood test && blood build --release --emit ir -o ir); done
     python3 -Bu /work/tests/negative.py --staged "$tmp"
     echo "=== Linux Kernel ==="
     uname -srvm
     sha256sum "$compiler/blood"
     blood --version
     clang --version | head -1
+    cc -O2 -Wall -Wextra -Werror -pthread /work/tests/playback_channel.c -o "$tmp/playback-channel"
+    "$tmp/playback-channel"
     echo "=== Real Linux Header ABI Checks ==="
     python3 -B /work/tests/linux_abi_check.py
     echo "=== Real Linux Kernel seccomp BPF Enforcement ==="

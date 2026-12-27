@@ -33,16 +33,19 @@ static void notify_frame(int value) {
 }
 
 // Private worker socket, one outstanding record. Clock replies count heard frames.
+enum { ROUTE_REFUSED=-2 };
 static int exchange(int fd,const void *p,size_t n) {
     uint32_t ack;
     if (TEMP_FAILURE_RETRY(send(fd,p,n,MSG_NOSIGNAL))!=(ssize_t)n ||
-        TEMP_FAILURE_RETRY(recv(fd,&ack,sizeof ack,MSG_TRUNC))!=sizeof ack || ack>total+RATE) return -1;
-    return (int)ack;
+        TEMP_FAILURE_RETRY(recv(fd,&ack,sizeof ack,MSG_TRUNC))!=sizeof ack) return -1;
+    if (ack==UINT32_MAX) return ROUTE_REFUSED;
+    return ack>total+RATE?-1:(int)ack;
 }
 
 static int play(int channel) {
     unsigned char sink=4+route;
-    if (exchange(channel,&sink,1)) return -1;
+    int reply=exchange(channel,&sink,1);
+    if (reply) return reply==ROUTE_REFUSED?ROUTE_REFUSED:-1;
     unsigned shown=0;
     for (unsigned sent=0;sent<total+RATE;sent+=960) {
         int16_t buf[960][2]={0};
@@ -66,7 +69,14 @@ void media_loop(int work,int event,int channel) {
     uint64_t one;
     while (TEMP_FAILURE_RETRY(read(work,&one,sizeof one))==sizeof one) {
         if (!atomic_load(&running)) break;
-        notify_frame(play(channel));
+        int result=channel<0?-1:play(channel);
+        // Only an explicit route rejection leaves the worker ready for a new
+        // request. Without sequence numbers a late reply cannot be matched.
+        if (result==-1 && channel>=0) {
+            close(channel);
+            channel=-1;
+        }
+        notify_frame(result<0?-1:result);
         atomic_store(&running,0);
     }
 }

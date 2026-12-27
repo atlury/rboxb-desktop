@@ -31,14 +31,35 @@ fn stamp()->u64 needs { Device } fails { std.os.Errno } {
         ts.nsec<0 || ts.nsec>=1000000000 { fail bad() }
     ts.sec.to_u64()*1000000000+ts.nsec.to_u64()
 }
-fn picture(mut out:Sink,slot:u64,b:[u8])->u64 fails { std.os.Errno } {
-    if !valid_rgba(b,b.len) { fail bad() }
-    let w=std.bytes.load_u16_le(b,4).to_u64()
-    let h=std.bytes.load_u16_le(b,6).to_u64()
+fn letterbox(w:u64,h:u64)->(u64,u64) {
     let dw=if w*HEIGHT>=h*WIDTH { WIDTH } else { w*HEIGHT/h }
     let dh=if w*HEIGHT>=h*WIDTH { h*WIDTH/w } else { HEIGHT }
     if dw==0 { dw=1 }
     if dh==0 { dh=1 }
+    (dw,dh)
+}
+fn letterbox_counterexample()->u64 {
+    for w in [1u64,639u64,640u64,641u64,MAX_W] {
+        for h in [1u64,479u64,480u64,481u64,MAX_H] {
+            let (dw,dh)=letterbox(w,h)
+            if dw==0 || dh==0 || dw>WIDTH || dh>HEIGHT || (dw!=WIDTH && dh!=HEIGHT) { return 1 }
+            // Flooring the short side must lose less than one output pixel.
+            // One pixel is the minimum even for a thinner source.
+            if w*HEIGHT>=h*WIDTH {
+                if dw!=WIDTH || (dh>1 && dh*w>h*WIDTH) || (dh+1)*w<=h*WIDTH { return 2 }
+            } else if dh!=HEIGHT || (dw>1 && dw*h>w*HEIGHT) || (dw+1)*h<=w*HEIGHT { return 3 }
+        }
+    }
+    0
+}
+const LETTERBOX_OK:PlayerVerified=PlayerVerified(letterbox_counterexample())
+test "scaled picture fits the output and preserves aspect ratio to one pixel" { assert letterbox_counterexample()==0 }
+fn picture(mut out:Sink,slot:u64,b:[u8])->u64 fails { std.os.Errno } {
+    if !valid_rgba(b,b.len) { fail bad() }
+    let w=std.bytes.load_u16_le(b,4).to_u64()
+    let h=std.bytes.load_u16_le(b,6).to_u64()
+    let _=LETTERBOX_OK
+    let (dw,dh)=letterbox(w,h)
     let end=(slot+1)*SURFACE
     if out.pixels.len()<end { out.pixels.resize(end,0) }
     let dy=(HEIGHT-dh)/2;let dx=(WIDTH-dw)/2

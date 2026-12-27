@@ -56,7 +56,7 @@ python3 -B platform/session.py bin/arm64/rbd-session
 python3 -B platform/diagnostics.py bin/arm64/rboxb
 ```
 
-The session, Terminal and remote builds read [the pinned rboxb tree](https://github.com/atlury/rboxb/tree/815f3f8e5f5d0c7398996a8b5704652729477817) from the adjacent Git repository. Local edits and the currently checked out branch do not affect source selection. The compiler and host tools stay on the build machine. The five Terminal programs are installed separately for the trial.
+The session, Terminal and remote builds read [the pinned rboxb tree](https://github.com/atlury/rboxb/tree/91ee2e4835a4f55e6bb4a029824142d73f5f8e43) from the adjacent Git repository. Local edits and the currently checked out branch do not affect source selection. The compiler and host tools stay on the build machine. The five Terminal programs are installed separately for the trial.
 
 [diagnostics.py](diagnostics.py) probes the target headers, checks the ARM64 utmp layout and uses CLOCK_BOOTTIME for uptime. The build links the pinned CLI Blood stdio callback before the Blood runtime and checks that each tool reports a write error with stdout closed. It requires qemu-aarch64 in the build container. To cross-build additional read-only tools for testing, specify their names and a separate output directory. For example, run \`python3 -B platform/diagnostics.py bin/arm64/probes ps findmnt lsblk\`. Test programs outside Terminal are never added to its allowlist.
 

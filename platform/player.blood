@@ -3,14 +3,29 @@ namespace rb
 fn bad()->std.os.Errno { std.os.Errno { code:std.os.EINVAL } }
 // All deadlines reserve space for at most 15 seconds of lookahead.
 fn usable_time(t:u64)->bool { t!=0 && t<=std.u64.MAX-15000000000 }
+fn player_slot(head:u64,offset:u64)->u64 { (head+offset)%4 }
+fn can_skip(pts:[u64;4],head:u64,count:u64,heard:u64)->bool {
+    count>1 && pts[player_slot(head,1)]<=heard
+}
 fn player_counterexample()->u64 {
     let limit=std.u64.MAX-15000000000
     if usable_time(0) || !usable_time(1) || !usable_time(limit) || usable_time(limit+1) || usable_time(std.u64.MAX) { return 1 }
+    for head:u64 in 0..4 {
+        let pts=[0u64;4]
+        for i:u64 in 0..4 {
+            let slot=player_slot(head,i)
+            if slot!=(if head+i<4 { head+i } else { head+i-4 }) { return 2 }
+            pts[slot]=100+i*240
+        }
+        for count:u64 in 1..5 {
+            if can_skip(pts,head,count,339) || can_skip(pts,head,count,340)!=(count>1) { return 3 }
+        }
+    }
     0
 }
 type PlayerVerified=u64 where self==0
 const PLAYER_OK:PlayerVerified=PlayerVerified(player_counterexample())
-test "monotonic timestamp reserves room for all deadlines" { assert player_counterexample()==0 }
+test "player deadlines, ring wrap and exact presentation timestamps" { assert player_counterexample()==0 }
 fn now()->u64 needs { Device } fails { std.os.Errno } {
     let t=stamp()?
     if !usable_time(t) { fail bad() }
@@ -30,7 +45,7 @@ fn queue(mut p:Player,record:[u8],av:bool) needs { Pcm,Device } fails { std.os.E
     let size=if with_audio { audio_size(record,p.next) } else { 0u64 }
     if (with_audio && size==0) || size>record.len || p.count>=4 { fail bad() }
     if record.len!=size {
-        let i=(p.head+p.count)%4
+        let i=player_slot(p.head,p.count)
         p.images[i]=picture(mut p.out,if av { i } else { 0u64 },record[size..])?
         p.pts[i]=p.next
         p.count+=1
@@ -72,10 +87,10 @@ fn refresh(mut p:Player,flush:bool) needs { Pcm,Device } fails { std.os.Errno } 
         }
     }
     while p.count>0 && p.pts[p.head]<=p.heard {
-        let skip=p.count>1 && p.pts[(p.head+1)%4]<=p.heard
+        let skip=can_skip(p.pts,p.head,p.count,p.heard)
         if !skip && !ready(mut p.out)? { return }
         let img=p.images[p.head]
-        p.images[p.head]=0;p.count-=1;p.head=(p.head+1)%4
+        p.images[p.head]=0;p.count-=1;p.head=player_slot(p.head,1)
         draw(mut p.out,img,skip)?
         if skip { p.skipped+=1 } else { p.shown+=1 }
     }

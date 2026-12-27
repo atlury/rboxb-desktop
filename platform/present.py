@@ -28,6 +28,16 @@ def prepare_arm(pkg,name):
         ffi:Ffi { symbols:["rbd_accept","rbd_win_back_pixels","rbd_win_publish_tree","rbd_win_commit","rbd_win_wait_release",
             "rbd_win_destroy","rbd_win_close_requested","memcpy","clock_gettime",""" + audio + "] } }\n")
 
+def prepare_mac(pkg):
+    for name in ("present","media","player"):
+        src=Path(__file__).with_name(name+".blood")
+        (pkg/src.name).write_bytes(src.read_bytes())
+    (pkg/"package.blood").write_text('''Package { name:"rb",entry:"rb.main",caps:[.Env,.Stdio],
+        ffi:Ffi { symbols:["objc_getClass","sel_registerName","objc_msgSend","clock_gettime_nsec_np",
+            "CFDataCreate","CGDataProviderCreateWithCFData","CGColorSpaceCreateDeviceRGB","CGImageCreate",
+            "CFRelease","memcpy"] } }
+''')
+
 if __name__=="__main__":
     if sys.argv[2:] in (["--pi"],["--pi","--audio-service"]):
         out=Path(sys.argv[1]).resolve()
@@ -40,14 +50,7 @@ if __name__=="__main__":
     out.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         pkg=Path(tmp)
-        for name in ("present","media","player"):
-            src=Path(__file__).with_name(name+".blood")
-            (pkg/src.name).write_bytes(src.read_bytes())
-        (pkg/"package.blood").write_text('''Package { name:"rb",entry:"rb.main",caps:[.Env,.Stdio],
-            ffi:Ffi { symbols:["objc_getClass","sel_registerName","objc_msgSend","clock_gettime_nsec_np",
-                "CFDataCreate","CGDataProviderCreateWithCFData","CGColorSpaceCreateDeviceRGB","CGImageCreate",
-                "CFRelease","memcpy"] } }
-''')
+        prepare_mac(pkg)
         build.blood(pkg,"check")
         build.blood(pkg,"build","--release","--emit","ir","-o","ir")
         exe=pkg/"rbd-present"

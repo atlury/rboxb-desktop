@@ -1,5 +1,10 @@
 namespace rbd
 
+// Timers, device watches, playback and the optional game pause off-screen.
+const WATCHED:[u8;5]=[PANEL_CLOCK,PANEL_ACTIVITY,PANEL_PREFS,PANEL_MEDIA,PANEL_GAME]
+
+fn panel_active(m: WmManager,win: WmWindow) -> bool { on_desk(m,win) && !win.rolled }
+
 // The only Linux entrypoints exposed to the desktop. Clients receive one private socket.
 extern service SessionIO {
     fn capture(rgb: [u8]) -> i32 = "rbd_capture"
@@ -203,14 +208,13 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
     loop {
         let n=SessionIO.next(mut packet)
         if n<0 { return 1 }
-        let watched:[u8;4]=[PANEL_CLOCK,PANEL_ACTIVITY,PANEL_MEDIA,PANEL_GAME]
-        let present:[bool;4]=[false;4]
-        let visible:[bool;4]=[false;4]
-        for j:u64 in 0..4 {
-            if watched[j].to_u64()>m.count { break }
-            let win=m.wins[watched[j].to_u64()-1]
+        let present:[bool;5]=[false;5]
+        let visible:[bool;5]=[false;5]
+        for j:u64 in 0..WATCHED.len {
+            if WATCHED[j].to_u64()>m.count { break }
+            let win=m.wins[WATCHED[j].to_u64()-1]
             present[j]=win.state!=WIN_CLOSED
-            visible[j]=on_desk(m,win) && !win.rolled
+            visible[j]=panel_active(m,win)
         }
         let changed=0u8
         if n>=201 && n<=203 {
@@ -548,10 +552,10 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
             }
         } else { return 1 }
         if mouse.target!=0 && mouse.target!=panel_focus(m) { mouse.target=0 }
-        for j:u64 in 0..4 {
-            if watched[j].to_u64()>m.count { break }
-            let win=m.wins[watched[j].to_u64()-1]
-            if present[j] && win.state!=WIN_CLOSED && visible[j]!=(on_desk(m,win) && !win.rolled) {
+        for j:u64 in 0..WATCHED.len {
+            if WATCHED[j].to_u64()>m.count { break }
+            let win=m.wins[WATCHED[j].to_u64()-1]
+            if present[j] && win.state!=WIN_CLOSED && visible[j]!=panel_active(m,win) {
                 let _=SessionIO.input(win.id.to_u32(),if visible[j] { b"hide"[..] } else { b"show"[..] })
             }
         }
@@ -573,6 +577,24 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
 // Check every panel at all layout breakpoints, tab geometry, the initial
 // visibility masks and focus transitions when each extra panel is raised.
 fn session_counterexample() -> u64 {
+    let prefs=false
+    for i:u64 in 0..WATCHED.len {
+        if i>0 && WATCHED[i]<=WATCHED[i-1] { return 1595 }
+        if WATCHED[i]==PANEL_PREFS { prefs=true }
+    }
+    if !prefs { return 1596 }
+    let desk=panel_layout(1280,800)
+    let pref=desk.wins[PANEL_PREFS.to_u64()-1]
+    wm_reopen(mut pref)
+    if !panel_active(desk,pref) { return 1590 }
+    pref.rolled=true
+    if panel_active(desk,pref) { return 1591 }
+    pref.rolled=false;pref.state=WIN_MINIMIZED
+    if panel_active(desk,pref) { return 1592 }
+    pref.state=WIN_NORMAL;desk.desk=1
+    if panel_active(desk,pref) { return 1593 }
+    desk.desk=0
+    if !panel_active(desk,pref) { return 1594 }
     let job=PanelState { page:PORTS,scroll:4,job:PanelJob { available:true,busy:true } }
     if usb_refresh(job.page,job.job) { return 1580 }
     job_result(mut job,4096)

@@ -26,6 +26,11 @@ add_test(NAME direct COMMAND sh -ec
     "unset DISPLAY WAYLAND_DISPLAY; export QT_QPA_PLATFORM=rbd GDK_BACKEND=rbd; ./scene ./qt-panel ./gtk-panel >/dev/null; ./scene ./gtk-panel ./qt-panel >/dev/null")
 set_tests_properties(direct PROPERTIES TIMEOUT 20)
 pkg_check_modules(DRM REQUIRED IMPORTED_TARGET libdrm)
+# Compile the optional hardware fixture here. Running it requires a VC4 display.
+add_executable(scanout ../../tests/scanout.c)
+target_compile_options(scanout PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(scanout PRIVATE -Wl,--gc-sections)
+target_link_libraries(scanout PRIVATE rbd PkgConfig::DRM pthread)
 add_executable(session ../../tests/toolkit_session.c ../hdmi.c ../input.c)
 target_compile_options(session PRIVATE -UNDEBUG)
 target_link_libraries(session PRIVATE rbd PkgConfig::DRM pthread)

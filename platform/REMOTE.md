@@ -28,7 +28,7 @@ running processes, provide database connectors or virtualize a hardware GPU.
 
 Run the normal verification, then use the pinned compiler and builder environment
 from [the Pi build](PI.md#build) in the repository root. The optional SSH tool
-uses [the shared Blood SSH modules](https://github.com/atlury/rboxb/tree/815f3f8e5f5d0c7398996a8b5704652729477817/linux/components.py)
+uses [the shared Blood SSH modules](https://github.com/atlury/rboxb/tree/91ee2e4835a4f55e6bb4a029824142d73f5f8e43/linux/components.py)
 at the same revision as Terminal and the native session. The desktop keeps
 its channel and presentation logic. The same server handshake authenticates
 the separate zpk service. Keep the rboxb checkout next to rboxb-desktop.

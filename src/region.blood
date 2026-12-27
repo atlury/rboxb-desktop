@@ -82,7 +82,8 @@ fn region_contains(reg: Region, x: i32, y: i32) -> bool {
     false
 }
 
-fn region_area_i64(reg: Region) -> i64 {
+fn region_area_i64(input: Region) -> i64 {
+    let reg = region_collapse_overflow(input)
     let area = 0i64
     for i: u64 in 0..reg.band_len {
         let b = reg.bands[i]
@@ -384,6 +385,7 @@ fn region_counterexample() -> u64 {
     let ov = Region { extents: rect_new(10, 20, 50, 60), overflow: true }
     let co = region_collapse_overflow(ov)
     if co.overflow || !region_is_canonical(co) || !region_contains(co, 30, 40) || region_contains(co, 9, 40) { return 503 }
+    if region_area_i64(ov) != 1600 { return 508 }
     // A seventeenth band and a subsequent union must both remain covered.
     let stripes=Region { band_len:16,span_len:16,extents:rect_new(0,0,1,31) }
     for i:u64 in 0..16 {
@@ -393,6 +395,7 @@ fn region_counterexample() -> u64 {
     }
     let over=region_union(stripes,region_from_rect(rect_new(3,32,4,33)))
     if !over.overflow || !region_contains(region_collapse_overflow(over),3,32) { return 504 }
+    if region_area_i64(over)!=132 { return 509 }
     if !region_contains(over,3,32) || region_contains(over,4,32) { return 506 }
     let again=region_collapse_overflow(region_union(over,region_from_rect(rect_new(-2,4,-1,5))))
     if !region_contains(again,-2,4) || !region_contains(again,3,32) { return 505 }

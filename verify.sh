@@ -14,5 +14,5 @@ unset BLOOD_STD_SNAPSHOT BLOOD_DB
 export BLOOD_CACHE_DIR="$work/cache" BLOOD_STD_STORE="$compiler/std-store"
 export PATH="$compiler:$PATH"
 python3 -B tests/integration_packages.py "$work"
-for pkg in "$work"/gate-*; do (cd "$pkg" && blood check && blood test); done
+for pkg in "$work"/gate-*; do (cd "$pkg" && blood check && blood test && blood build --release --emit ir -o ir); done
 python3 -B -u build.py

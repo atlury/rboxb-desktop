@@ -432,6 +432,10 @@ fn uiic_counterexample() -> u64 {
         if !meets_contrast(t.tab_fg, t.tab_top, CONTRAST_AA_TEXT_X100) { return 130 + id.to_u64() }
         if !meets_contrast(t.tab_fg, t.tab_bot, CONTRAST_AA_TEXT_X100) { return 150 + id.to_u64() }
         if !meets_contrast(t.sel_fg, t.sel_bg, CONTRAST_AA_TEXT_X100) { return 70 + id.to_u64() }
+        if !meets_contrast(t.ink, t.surface, CONTRAST_AA_TEXT_X100) { return 170 + id.to_u64() }
+        if !meets_contrast(t.muted, t.surface, CONTRAST_AA_TEXT_X100) { return 190 + id.to_u64() }
+        if !meets_contrast(t.ok, t.panel, CONTRAST_UI_MARK_X100) { return 210 + id.to_u64() }
+        if !meets_contrast(t.err, t.panel, CONTRAST_UI_MARK_X100) { return 230 + id.to_u64() }
         if !meets_contrast(t.warn, t.panel, CONTRAST_UI_MARK_X100) { return 90 + id.to_u64() }
     }
     // 2. Classic uses BeOS yellow tab, Tokyo Night uses ModernBar dark, Aqua uses AquaBar!

@@ -1,26 +1,43 @@
-Source SHA-256 58f8ddeef7477f6a8e9cca8d59ef2d60ed9b8a0d279b138522fec2fc7d3e409e
+Source SHA-256 7980a052e149da719de333ca42ac9c7c35002b108298fa1ad92e9d7852ef6a46
 Blood dev 11902ea066cac203fd4bf16db17514f1760ec324
 Compiler SHA-256 82bddabc4ae14bd372d4e0c111a84a18c7e43e1549831fa53937b189abdd6b93
 Builder sha256:cc082a4f361a2860c78b194f7fa186546e3d09e1988b8711f970425793a1c4ed
 Linux x86_64 combined file size for ten Blood executables = 1,157,496 bytes
 
+Verification run on 2026-12-27
+Initial desktop SHA-256 41bbf0c160b9e962c6cb6acb1eee5da2cacf3c97bb1d3995bde4b5526726986b
+The final pin update selected the committed verification records.
+All four Linux integration packages matched the inputs taken from the
+running verifier byte for byte. The standalone targets use local sources.
+The playback channel fixture passed before the header checks.
+
 === Staged integration tests and release compiler checks ===
 ok: check
-ok listed=0 picked=1 executed=1 passed=1 failed=0 skipped=0 refused=0
+ok listed=0 picked=2 executed=2 passed=2 failed=0 skipped=0 refused=0
+emit-ir: 32 shards -> ir
 ok: check
-ok listed=0 picked=1 executed=1 passed=1 failed=0 skipped=0 refused=0
+ok listed=0 picked=2 executed=2 passed=2 failed=0 skipped=0 refused=0
+emit-ir: 32 shards -> ir
 ok: check
 ok listed=0 picked=22 executed=22 passed=22 failed=0 skipped=0 refused=0
+emit-ir: 53 shards -> ir
 ok: check
 ok listed=0 picked=17 executed=17 passed=17 failed=0 skipped=0 refused=0
+emit-ir: 47 shards -> ir
 MEDIA media.blood rejected check+build case 4
 MEDIA media.blood rejected check+build case 5
 MIX mixer.blood rejected check+build case 3
 MIX mixer.blood rejected check+build case 4
 STREAM channel.blood rejected check+build case 1
 STREAM edge.blood rejected check+build case 5
+SESSION session.blood rejected check+build case 1591
+SESSION session.blood rejected check+build case 1596
 TASKS observations.blood rejected check+build case 4
 SESSION documents.blood rejected check+build case 1428
+PLAYER player.blood rejected check+build case 2
+PLAYER player.blood rejected check+build case 3
+LETTERBOX pi_present.blood rejected check+build case 2
+LETTERBOX pi_present.blood rejected check+build case 1
 === Linux Kernel ===
 Linux 6.8.0-117-generic #117-Ubuntu SMP PREEMPT_DYNAMIC Tue May  5 19:26:24 UTC 2026 x86_64
 82bddabc4ae14bd372d4e0c111a84a18c7e43e1549831fa53937b189abdd6b93  /cache/blood-11902ea066cac203fd4bf16db17514f1760ec324/blood
@@ -34,8 +51,8 @@ Linux kernel seccomp BPF verified: allow=OK(exit 0), forbidden getpid=SIGSYS(31)
 BUILT rbd-core (54976B) c33a047bb46dacba1c533388034522915e64e96407bab13185f8527e26b7f949
 BUILT rbd-view (199464B) 33116abb01d5edc76dba40e82e70587b83280d1797016208b39d9a123c448c12
 BUILT rbd-render (104464B) a7ef77fd9148f06654fff31c16b3a95ecdc2c0ab8da29d59f61acb209ccacbd6
-BUILT olo-screen (131464B) a7bc11a676b15cdb54c68ddd49dd0b6408d9d2e0e562acf52762b3e725fbcf1e
-BUILT rbd-desk (261368B) af0f021012df61a7563343341e4ca337d061f789d012a2e1675375128aa98c1d
+BUILT olo-screen (131464B) b9e1db9b3d362dcf184917742de8af69c9572960afc622a59d1f5b1ff0f8ae09
+BUILT rbd-desk (261368B) c5636cc678bb15475b975ffcd19930bf637b9d66f19b0a7c06462893e037c082
 BUILT rbd-auth (77680B) 2d8b1865e06effd82bdd5d70a0985ba10d165e06302f14ba2120f12c1f111525
 BUILT rbd-share (82448B) 5ca5c73166712e55a7ff4ad814e2a9e86a9106e26ceb1f92d0948072f74fff64
 BUILT rbd-pqc (54768B) 213397098cf4b0b23df53d133ad790805f83053e5c2d81c4c8f54ae0bb48dd68
@@ -98,7 +115,7 @@ BIT-IDENTICAL agent-screen-1      18055B sha256:bf922e66afa5adcf (macOS arm64 ==
 BIT-IDENTICAL desk-suite          19943B sha256:aa6856625da6a009 (macOS arm64 == Linux x86_64)
 === Four-thread clock and input fixture (timerfd and simulated window stall) ===
 KMS transport OK (32 ordered keys, partial frame timeout, lost device events cancel input)
-BEOS_RT LIVE OK: during_stall commits=31 timer_reads=16 inputs=31 total_periods=16 late=0 received=32/32 policy=0
+BEOS_RT LIVE OK: during_stall commits=33 timer_reads=16 inputs=32 total_periods=16 late=0 received=32/32 policy=0
 === Pillar 2: Live Sandbox Enforcement (RO seccomp + RLIMIT + timerfd deadline + SO_PEERCRED) ===
 SANDBOX LIVE OK: ro_openat_allow=ok wr_openat_sigsys=31 rlimit=ok timerfd_deadline=pidfd openat2=beneath_blocked landlock_abi=4 landlock_enforced=eacces_ok peercred_uid=0
 === Native C ABI fixture (sealed memfd + SCM_RIGHTS + named click, zero Wayland/X11) ===
@@ -107,18 +124,21 @@ scene two clients, stopped peer, revoked and stale actions, resume OK
 === Pillar 5: Live USB Sysfs Deny-by-Default Policy Probe ===
 USB POLICY PROBE OK: approved_kbd=allow mass_storage=deny bad_hid=deny
 === Pillar 6: Live SIMD Throughput Benchmark (Scalar vs SWAR64 vs AVX2) ===
-PERF SIMD OK: scalar=438Mpx/s swar64=410Mpx/s(exact) avx2=530Mpx/s(exact) avx2_nt=530Mpx/s(exact)
+PERF SIMD OK: scalar=273Mpx/s swar64=257Mpx/s(exact) avx2=315Mpx/s(exact) avx2_nt=308Mpx/s(exact)
 === ALL LINUX VM CHECKS PASSED ===
 
 === Renderer repeat builds | 2026-12-27 ===
+Each of four fresh Linux release builds used a separate compiler cache.
+All four matched the 104,464-byte rbd-render binary above. Each build
+matched the macOS output byte for byte on classic-light, classic-dark,
+beos-light and beos-dark at 1x and 2x. All 32 comparisons passed.
+
+=== Earlier color conversion checks | 2026-12-27 ===
 Earlier Linux builds varied by 32 bytes. With symbols retained, only
 linear_u24_to_srgb varied in size across four builds. The revised function
 uses a 256-byte index computed by Blood. It matched the old function
 and a sweep of the adjacent midpoints for all 16,777,217 inputs from
 zero through 2^24 inclusive on Apple silicon.
-Four fresh Linux release builds in separate caches matched the rbd-render
-hash above. Each matched the Mac PNG bytes for all four themes at 1x and
-2x. This measures those cases only.
 
 === Prior QEMU check with platform/build-qemu-kms.sh, retained from 865c502 ===
 [RBD-KMS] PID 1 starting (rboxb-desktop)

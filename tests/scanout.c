@@ -168,7 +168,7 @@ int main(int argc,char **argv) {
     if (argc!=2 || (strcmp(argv[1],"--probe") && strcmp(argv[1],"--verify")) || !geteuid()) return 2;
     setvbuf(stdout,NULL,_IONBF,0);
     direct=1;
-    discover();
+    discover(0);
     find_writeback();
     if (!strcmp(argv[1],"--probe")) return 0;
     uint64_t active;

@@ -88,7 +88,7 @@ All builds require Blood dev [`11902ea0`](https://github.com/anomalyco/blood/com
 
 The verifier runs inside Ubuntu 24.04 Linux `6.8.0-117-generic x86_64` on the Colima `rboxv` profile. [verify-linux.sh](verify-linux.sh) selects the local Clang 18 image by SHA-256. [RESULTS-LINUX.txt](RESULTS-LINUX.txt) records the compiler and executable hashes.
 
-Both default verifiers test the direct and service-backed presenters. They also require the compiler to reject six stream and two session mutations in both check and release builds. Each case must replay the expected failure number.
+Both default verifiers test the direct and service-backed presenters. They also require the compiler to reject six stream, four session and four player mutations in both check and release builds. Each case must replay the expected failure number.
 
 - **Real Linux header ABI check (`tests/linux_abi_check.py`):** `29` constants in `src/linux_abi.blood` verified via `_Static_assert` (caught & fixed swapped `EPOLL_CTL_DEL=2` / `EPOLL_CTL_MOD=3`!).
 - **Real Linux kernel `seccomp` BPF enforcement (`tests/linux_seccomp_live.py`):** allowed syscalls wrote `OK` (`exit 0`); forbidden `getpid` was killed by the kernel with `SIGSYS (31)`.

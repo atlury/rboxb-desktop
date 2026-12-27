@@ -18,7 +18,15 @@ STREAM_MUTATIONS = [
     ("STREAM", "channel.blood", "WINDOW:u32=268435456", "WINDOW:u32=33200000", 1),
     ("STREAM", "edge.blood", "if a*b<=0", "if a*b==0", 5),
 ]
+PLAYER_MUTATIONS = [
+    ("PLAYER", "player.blood", "(head+offset)%4", "(head+offset)%3", 2),
+    ("PLAYER", "player.blood", "pts[player_slot(head,1)]<=heard", "pts[player_slot(head,1)]<heard", 3),
+    ("LETTERBOX", "pi_present.blood", "h*WIDTH/w }", "h*WIDTH/(w+1) }", 2),
+    ("LETTERBOX", "pi_present.blood", "if dh==0 { dh=1 }", "if dh==0 { dh=0 }", 1),
+]
 SESSION_MUTATIONS = [
+    ("SESSION", "session.blood", "on_desk(m,win) && !win.rolled", "on_desk(m,win)", 1591),
+    ("SESSION", "session.blood", "PANEL_ACTIVITY,PANEL_PREFS,PANEL_MEDIA", "PANEL_ACTIVITY,PANEL_TASKS,PANEL_MEDIA", 1596),
     ("TASKS", "observations.blood", "word64(out,2)>=253402300800", "word64(out,2)>=1", 4),
     ("SESSION", "documents.blood", "if rows>35 { 35u64 }", "if rows>36 { 36u64 }", 1428),
 ]
@@ -254,6 +262,8 @@ MODEL_MUTATIONS = [
      "if z_max > 0 && z_max <= 32767 { return 21 }", 21),
     ("AUDIO", "audio.blood", "if co_r < 16200 || co_r > 16500 { return 24 }",
      "if co_r >= 16200 && co_r <= 16500 { return 24 }", 24),
+    ("REGION", "region.blood", "let reg = region_collapse_overflow(input)", "let reg = input", 508),
+    ("DESKCALC", "deskcalc.blood", "while den != 0 {", "for _: u64 in 0..32 { if den == 0 { break }", 1114),
     ("REGION", "region.blood", "if reg.overflow { region_from_rect(reg.extents) } else { reg }",
      "reg", 503),
     ("LAYOUT", "layout.blood", "out[i] = hi; frozen[i] = true; froze_any = true",
@@ -285,14 +295,14 @@ MODEL_MUTATIONS = [
 def platform_case(pkg,scope):
     # Re-run the same guard in the disposable package after both compile
     # stages rejected it. Leave all other obligations and imports intact.
-    source={"MEDIA":"media","MIX":"mixer","STREAM":"scanlines"}[scope]
+    source={"MEDIA":"media","MIX":"mixer","STREAM":"scanlines","PLAYER":"player","LETTERBOX":"pi_present"}[scope]
     model=pkg/(source+".blood")
     call=scope.lower()+"_counterexample()"
     anchor="("+call+")"
     text=model.read_text()
     assert text.count(anchor)==1
     model.write_text(text.replace(anchor,"(0)"))
-    entry=pkg/"stream.blood"
+    entry=pkg/("player.blood" if scope in {"PLAYER","LETTERBOX"} else "stream.blood")
     entry.write_text(entry.read_text().split("pub fn main()")[0]+"""
 pub fn main()->u8 needs { std.sys.Stdio } {
     let b=std.bytes.Bytes.new()
@@ -311,6 +321,9 @@ def check_mutation(scope: str, fname: str, old: str, new: str, expected_id, prep
         elif scope in {"MEDIA","MIX","STREAM"}:
             import link
             link.prepare(pkg,"rbd-stream")
+        elif scope in {"PLAYER","LETTERBOX"}:
+            import present
+            present.prepare_arm(pkg,"rbd-present-ipc")
         elif scope in {"SESSION", "TASKS"}:
             import session
             session.package(pkg)
@@ -328,7 +341,7 @@ def check_mutation(scope: str, fname: str, old: str, new: str, expected_id, prep
             msg = proc.stdout + proc.stderr
             assert proc.returncode != 0, f"{scope} mutation passed {stage}: {old!r}"
             assert "invalid_const_expression" in msg, f"{scope} unexpected error on {stage}: {msg}"
-        actual = platform_case(pkg,scope) if scope in {"MEDIA","MIX","STREAM"} else build.replay(pkg,scope)
+        actual = platform_case(pkg,scope) if scope in {"MEDIA","MIX","STREAM","PLAYER","LETTERBOX"} else build.replay(pkg,scope)
         if expected_id is not None:
             assert actual == expected_id, f"{scope} expected case {expected_id}, got {actual} for {old!r}"
         else:
@@ -353,7 +366,7 @@ def check_ffi_refusal():
         print("FFI main.blood rejected unauthorized extern service (missing .Ffi capability)")
 
 def main():
-    groups={"--stream":STREAM_MUTATIONS,"--session":SESSION_MUTATIONS}
+    groups={"--stream":STREAM_MUTATIONS,"--session":SESSION_MUTATIONS,"--player":PLAYER_MUTATIONS}
     sys.path.insert(0,str(ROOT/"platform"))
     if sys.argv[1:2]==["--staged"] and len(sys.argv)==3:
         # Linux verifies the same packages the host supplied to blood test.
@@ -364,16 +377,16 @@ def main():
         return
     if sys.argv[1:]:
         if len(sys.argv)!=2 or sys.argv[1] not in groups:
-            raise SystemExit("usage: negative.py [--stream|--session]")
+            raise SystemExit("usage: negative.py [--stream|--session|--player]")
         for row in groups[sys.argv[1]]: print(check_mutation(*row))
         return
     with ThreadPoolExecutor(max_workers=4) as pool:
         for result in pool.map(lambda row: check_mutation(*row), MODEL_MUTATIONS):
             print(result)
-    for row in STREAM_MUTATIONS+SESSION_MUTATIONS:
+    for row in STREAM_MUTATIONS+SESSION_MUTATIONS+PLAYER_MUTATIONS:
         print(check_mutation(*row))
     check_ffi_refusal()
-    count=len(MODEL_MUTATIONS)+len(STREAM_MUTATIONS)+len(SESSION_MUTATIONS)
+    count=len(MODEL_MUTATIONS)+len(STREAM_MUTATIONS)+len(SESSION_MUTATIONS)+len(PLAYER_MUTATIONS)
     print(f"Rejected {count+1} faulty builds ({count} mutations at check+build and one FFI refusal)")
 
 if __name__ == "__main__":
