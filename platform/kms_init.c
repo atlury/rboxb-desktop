@@ -244,7 +244,20 @@ static int render(const char *cmd, uint8_t *dst, size_t len) {
     char req[48], hdr[5];
     int n = snprintf(req, sizeof(req), "%s%sdamage\n", cmd, *cmd ? "\n" : "");
     int64_t until = now_ms() + 5000;
-    if (n <= 0 || n >= (int)sizeof(req) || write(g_to, req, n) != n) return -1;
+    if (n <= 0 || n >= (int)sizeof(req)) return -1;
+    // The request fits in PIPE_BUF. Retry only if no bytes were delivered.
+    for (;;) {
+        int64_t left = until - now_ms();
+        if (left <= 0) return -1;
+        struct pollfd p = { g_to, POLLOUT, 0 };
+        int ready = poll(&p, 1, (int)left);
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready <= 0 || p.revents != POLLOUT) return -1;
+        ssize_t sent = write(g_to, req, n);
+        if (sent < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+        if (sent != n) return -1;
+        break;
+    }
     if (!strcmp(cmd, "alttab")) {
         char ack[8];
         if (reply(ack, sizeof(ack), until) || (memcmp(ack, "focus=1\n", 8) && memcmp(ack, "focus=2\n", 8))) return -1;
@@ -319,7 +332,7 @@ static void *input_loop(void *arg) {
             if ((held[i] & 3) && ev.code == KEY_P) ev.code = KEY_F1;
             else if ((held[i] & 12) && ev.code == KEY_TAB) ev.code = KEY_NEXT;
             else if (held[i]) continue;
-            if (write(q->out, &ev.code, sizeof(ev.code)) != sizeof(ev.code)) goto cancel;
+            if (TEMP_FAILURE_RETRY(write(q->out, &ev.code, sizeof(ev.code))) != sizeof(ev.code)) goto cancel;
         }
     }
 cancel:
@@ -472,7 +485,7 @@ int main(void) {
         struct pollfd wait[] = {{ keys[0], POLLIN, 0 }, { g_from, 0, 0 }};
         int n = poll(wait, 2, -1);
         if (n < 0 && errno == EINTR) continue;
-        if (n < 0 || wait[1].revents || wait[0].revents != POLLIN || read(keys[0], &code, sizeof(code)) != sizeof(code)) break;
+        if (n < 0 || wait[1].revents || wait[0].revents != POLLIN || TEMP_FAILURE_RETRY(read(keys[0], &code, sizeof(code))) != sizeof(code)) break;
         if (code == KEY_F12 && heads == 2) {
             struct drm_mode_crtc off = { .crtc_id = crtcs[1] };
             if (ioctl(drm, DRM_IOCTL_MODE_SETCRTC, &off)) continue;

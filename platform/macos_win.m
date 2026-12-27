@@ -241,7 +241,7 @@ int main(int argc, const char *argv[]) {
         }
         NSApplication *app = [NSApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyRegular];
-        AppDelegate *del = [[AppDelegate alloc] init];
+        __attribute__((objc_precise_lifetime)) AppDelegate *del = [[AppDelegate alloc] init];
         del.client = client;
         app.delegate = del;
         [app run];

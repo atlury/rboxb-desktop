@@ -106,7 +106,7 @@ fn paint_accessory(mut fb: Framebuffer,mut app: PanelState,t: UiTheme,c: Rect,mu
         else if app.id==PANEL_MEDIA && !fb.recording { b"Play"[..] } else if app.id==PANEL_AGENTS { b"Switch"[..] } else { b"x"[..0] }
     panel_menu(mut fb,mut x,b"Reset",if app.id==PANEL_MEDIA { b"reset"[..] } else { b"refresh"[..] },t,c)
     panel_menu(mut fb,mut x,b"Close",b"close",t,c)
-    if app.id==PANEL_VIEWER { panel_menu(mut fb,mut x,action,b"zoom",t,c) }
+    if app.id==PANEL_VIEWER && !fb.recording { panel_menu(mut fb,mut x,action,b"zoom",t,c) }
     if app.id==PANEL_MEDIA && !fb.recording {
         panel_menu(mut fb,mut x,action,b"play",t,c)
         let sink:[u8]=if app.data[1]==0 { b"HDMI"[..] } else if app.data[1]==1 { b"Headphones"[..] } else { b"Default"[..] }
@@ -141,6 +141,9 @@ fn paint_accessory(mut fb: Framebuffer,mut app: PanelState,t: UiTheme,c: Rect,mu
             aa_draw_text(mut fb,20,56,if fb.recording { b"Playback unavailable in virtual sessions"[..] } else if app.status<0 { b"Playback unavailable"[..] } else { b"Clip.wav   +   Clip.rgb"[..] },16,true,t.ink,c)
             aa_draw_text(mut fb,20,94,b"48 kHz stereo   /   320 x 180   /   10 fps",14,false,t.muted,c)
         }
+    } else if app.id==PANEL_VIEWER && fb.recording {
+        // RBV1 cannot carry the local pixel preview.
+        aa_draw_text(mut fb,20,56,b"Preview unavailable in virtual sessions",16,true,t.ink,c)
     } else if app.id==PANEL_VIEWER {
         let rgb=image.slice_mut(0,172800)
         if PanelIO.frame(mut rgb)!=0 { app.status=-1 }

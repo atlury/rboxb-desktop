@@ -876,7 +876,7 @@ int rbd_input(unsigned id,const uint8_t *data,size_t n) {
     RbdWireHdr h={RBD_PROTO_MAGIC,typed?RBD_OP_TYPED:RBD_OP_INPUT,id,w->epoch,n};
     struct iovec v[]={{&h,sizeof h},{(void *)data,n}};
     struct msghdr msg={.msg_iov=v,.msg_iovlen=2};
-    if (sendmsg(w->sock,&msg,MSG_NOSIGNAL|MSG_DONTWAIT)!=(ssize_t)(sizeof h+n)) {
+    if (TEMP_FAILURE_RETRY(sendmsg(w->sock,&msg,MSG_NOSIGNAL|MSG_DONTWAIT))!=(ssize_t)(sizeof h+n)) {
         puts("input refused");
         return -1;
     }

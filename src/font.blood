@@ -284,13 +284,13 @@ fn adler32_update(data: [u8], mut s1: u64, mut s2: u64) {
     s2 = s2 % 65521
 }
 
-// Deterministic RFC 2083 RGBA8 PNG encoder: streaming banded Paeth row filter (<= 64KB buffer!)
+// Deterministic RFC 2083 RGBA8 PNG encoder: streaming Paeth filter (64 KiB bands or one wider row)
 // + multi-block RFC 1951 fixed Huffman LZ77. Cuts 1280x800 filter memory from 4.1 MB to ~64 KB!
 // Zero libpng/zlib dependency; bit-identical output across macOS arm64 and Linux x86_64.
 fn encode_png_rgba(width: u32, height: u32, rgba: [u8]) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     let stride = width.to_u64() * 4
-    if width == 0 || height == 0 || rgba.len < stride * height.to_u64() { return out }
+    if width == 0 || height == 0 || height.to_u64() > rgba.len / stride { return out }
     let sig: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
     out.push_bytes(sig)
     let ihdr = std.bytes.Bytes.new()
@@ -360,7 +360,8 @@ fn encode_png_rgba(width: u32, height: u32, rgba: [u8]) -> std.bytes.Bytes {
         }
         let bv = band.view_of()[0..n_bytes]
         adler32_update(bv, mut s1, mut s2)
-        if band_gen == 32767 {
+        // Wide rows use untagged positions, valid only within one block.
+        if band_gen == 32767 || n_bytes > 65536 {
             for zi: u64 in 0..4096 { head[zi] = 0 }
             band_gen = 1
         }

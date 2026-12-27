@@ -252,7 +252,7 @@ MODEL_MUTATIONS = [
     ("BFS", "bfs_wal.blood", "if ra.valid_records != 1 || !ra.torn_tail { return 45 }",
      "if ra.valid_records == 1 && ra.torn_tail { return 45 }", 45),
     ("DMN", "daemon_core.blood", "if b.children[i].half_open {", "if false {", 28),
-    ("PERF", "perf_rt.blood", "by < ay || (by == ay && bx > ax)", "by < ay || (by == ay && bx < ax)", 900),
+    ("PERF", "perf_rt.blood", "by > ay || (by == ay && bx < ax)", "by > ay || (by == ay && bx > ax)", 900),
     ("SBOX", "sandbox_rt.blood", "if w.counts[bucket] == 65535", "if w.counts[bucket] == 65534", 900),
     ("ENTP", "enterprise_rt.blood", "(c.sender!=0 && c.sender!=sender_id)", "false", 901),
     ("BFS", "bfs_wal.blood", "if !in_txn { r.torn_tail = true; break }", "if !in_txn { continue }", 46),

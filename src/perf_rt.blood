@@ -91,7 +91,7 @@ fn edge_fn_i64(ax: i32, ay: i32, bx: i32, by: i32, px: i32, py: i32) -> i64 {
 // D3D11/Vulkan top-left edge ownership rule (for CCW-normalized edge A->B).
 // Shared edge between two adjacent triangles has negated (dx, dy) -> owned by EXACTLY ONE triangle!
 fn is_top_left_edge(ax: i32, ay: i32, bx: i32, by: i32) -> bool {
-    by < ay || (by == ay && bx > ax)
+    by > ay || (by == ay && bx < ax)
 }
 
 // A full-width i32 determinant can exceed i64. Compare signed products by
@@ -207,7 +207,7 @@ fn raster_tri_count_32(x0: i32, y0: i32, x1: i32, y1: i32, x2: i32, y2: i32) -> 
 }
 
 fn perf_counterexample() -> u64 {
-    if !is_top_left_edge(std.i32.MIN,0,std.i32.MAX,0) || is_top_left_edge(0,std.i32.MIN,0,std.i32.MAX) { return 900 }
+    if is_top_left_edge(std.i32.MIN,0,std.i32.MAX,0) || !is_top_left_edge(0,std.i32.MIN,0,std.i32.MAX) { return 900 }
     let lo=std.i32.MIN;let hi=std.i32.MAX
     if edge_sign(lo,lo,lo,hi,hi,lo)!=1 || edge_sign(hi,lo,lo,hi,lo,lo)!= -1 ||
         edge_sign(hi,hi,lo,lo,0,0)!=0 || narrow_triangle([0,0,lo,0,0,hi]) { return 901 }
@@ -257,6 +257,7 @@ fn perf_counterexample() -> u64 {
     let t_a = raster_tri_cov_tl_32(0, 0, 160, 0, 160, 160)
     let t_b = raster_tri_cov_tl_32(0, 0, 160, 160, 0, 160)
     if t_a + t_b != 100 || t_a == 0 || t_b == 0 { return 18 }
+    if raster_tri_cov_tl_32(8,8,24,8,8,24)!=1 { return 19 }
     0
 }
 

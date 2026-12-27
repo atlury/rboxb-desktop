@@ -231,9 +231,10 @@ fn utf8_is_valid(data: [u8]) -> bool {
 
 // Block OSC 52 remote clipboard read/write injection in untrusted terminal output!
 fn vt_osc_is_safe(payload: [u8]) -> bool {
-    if payload.len >= 3 && payload[0] == 53 && payload[1] == 50 && payload[2] == 59 { return false } // "52;"
-    if payload.len == 2 && payload[0] == 53 && payload[1] == 50 { return false }
-    true
+    let i = 0u64
+    while i < payload.len && payload[i] == 48 { i += 1 }
+    let cmd = payload[i..]
+    !(cmd.len >= 2 && cmd[0] == 53 && cmd[1] == 50 && (cmd.len == 2 || cmd[2] == 59))
 }
 
 fn vt500_counterexample() -> u64 {

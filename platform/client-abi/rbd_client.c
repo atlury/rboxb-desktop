@@ -48,6 +48,18 @@ static int send_until(int fd,const void *buf,size_t len,int64_t start) {
     return -1;
 }
 
+// Once the header is delivered the peer expects a payload, even if
+// the second packet never writes a byte. Retire the channel on failure.
+static int send_pair(int fd, const RbdWireHdr *hdr, const void *payload) {
+    int64_t start=monotonic_ms();
+    if (send_until(fd,hdr,sizeof *hdr,start)) return -1;
+    if (!send_until(fd,payload,hdr->len,start)) return 0;
+    int err=errno;
+    shutdown(fd,SHUT_RDWR);
+    errno=err;
+    return -1;
+}
+
 int rbd_send_all(int fd, const void *buf, size_t len) {
     return send_until(fd,buf,len,monotonic_ms());
 }
@@ -183,9 +195,7 @@ uint8_t *rbd_win_back_pixels(RbdClientWin *w) {
 int rbd_win_publish_tree(RbdClientWin *w, const RbdNode *nodes, uint32_t count) {
     if (!w || !nodes || count == 0 || count > PANEL_NODES) return -1;
     RbdWireHdr hdr = { RBD_PROTO_MAGIC, RBD_OP_TREE, w->win_id, w->epoch, count * (uint32_t)sizeof(RbdNode) };
-    int64_t start=monotonic_ms();
-    if (send_until(w->sock,&hdr,sizeof hdr,start)) return -1;
-    return send_until(w->sock,nodes,hdr.len,start);
+    return send_pair(w->sock,&hdr,nodes);
 }
 
 int rbd_win_commit(RbdClientWin *w) {
@@ -203,7 +213,7 @@ int rbd_win_close_requested(RbdClientWin *w) {
     struct { RbdWireHdr h; char text[5]; } msg;
     ssize_t n=recv(w->sock,&msg,sizeof msg,MSG_DONTWAIT|MSG_TRUNC);
     if (n<0) return (errno==EINTR || errno==EAGAIN || errno==EWOULDBLOCK)?0:-1;
-    if (!n) return 1;
+    if (!n) { errno=EPIPE; return -1; }
     return n==sizeof msg.h+5 && msg.h.magic==RBD_PROTO_MAGIC && msg.h.op==RBD_OP_INPUT &&
         msg.h.win_id==w->win_id && msg.h.epoch && msg.h.epoch<=w->epoch &&
         msg.h.len==5 && !memcmp(msg.text,"close",5);
@@ -291,6 +301,5 @@ int rbd_send_click(int sock, uint32_t win_id, uint32_t epoch, const char *widget
     if (!epoch || !widget_name || !*widget_name || strlen(widget_name)>=sizeof name) return -1;
     strcpy(name,widget_name);
     RbdWireHdr hdr = { RBD_PROTO_MAGIC, RBD_OP_CLICK, win_id, epoch, sizeof(name) };
-    if (rbd_send_all(sock, &hdr, sizeof(hdr)) != 0) return -1;
-    return rbd_send_all(sock, name, sizeof(name));
+    return send_pair(sock,&hdr,name);
 }

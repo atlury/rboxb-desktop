@@ -1,6 +1,8 @@
 // Measure playback progress with silence. A slow video consumer never owns the PCM.
 #include <alsa/asoundlib.h>
 #include <poll.h>
+#include <errno.h>
+#include <time.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <sys/eventfd.h>
@@ -10,6 +12,12 @@ enum { RATE=48000, FRAME=RATE/60, END=RATE/2 };
 static int tick;
 static atomic_uint played;
 static unsigned skipped, presented;
+
+static int64_t clock_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC,&ts)) return -1;
+    return ts.tv_sec*1000LL+ts.tv_nsec/1000000;
+}
 
 static void *video(void *unused) {
     (void)unused;
@@ -58,8 +66,18 @@ int main(int argc, char **argv) {
     int64_t start=0,now=0;
     unsigned wakes=0;
     while (cursor<END && submitted<2*RATE) {
-        if (snd_pcm_wait(pcm,250)!=1) return 1;
-        long n=snd_pcm_writei(pcm,silence,period);
+        int64_t begin=clock_ms();
+        if (begin<0) return 1;
+        long n;
+        for (;;) {
+            int64_t t=clock_ms();
+            if (t<begin || t-begin>=250) return 1;
+            int ready=snd_pcm_wait(pcm,250-(int)(t-begin));
+            if (ready==-EINTR || ready==-EAGAIN) continue;
+            if (ready!=1) return 1;
+            n=snd_pcm_writei(pcm,silence,period);
+            if (n!=-EINTR && n!=-EAGAIN) break;
+        }
         PCM(n);
         if (!n) return 1;
         submitted+=n;

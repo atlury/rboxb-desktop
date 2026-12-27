@@ -20,7 +20,11 @@ const PHASE_SYNC_FAILED: u8 = 3
 struct ShareResult { status: u8 = 0, phase: u8 = 0, bytes: u64 = 0 }
 
 @derive(Copy)
-struct IdempSlot { active: bool = false, subject_id: u64 = 0, req_id: u64 = 0, res: ShareResult = ShareResult {} }
+struct IdempSlot {
+    active: bool = false, subject_id: u64 = 0, req_id: u64 = 0,
+    screen: u32 = 0, op: u8 = 0, path_hash: [u8; 32] = [0u8; 32],
+    res: ShareResult = ShareResult {},
+}
 
 @derive(Copy)
 struct ShareServer {
@@ -29,26 +33,6 @@ struct ShareServer {
     inject_sync_fail: bool = false,
     idemp: [IdempSlot; 8] = [IdempSlot {}; 8],
     idemp_next: u64 = 0,
-}
-
-// At-most-once idempotent mutating execution (RFC 9110 Idempotency-Key / Lamport 1978).
-fn share_exec_idempotent(mut srv: ShareServer, tok: SsoToken, now: u64, screen_id: u32, op: u8, path: [u8], size: u64, req_id: u64) -> ShareResult {
-    let mutating = op == OP_WRITE_STAGED || op == OP_RENAME || op == OP_REMOVE
-    if mutating && req_id != 0 {
-        for i: u64 in 0..8 {
-            let sl = srv.idemp[i]
-            if sl.active && sl.subject_id == tok.subject_id && sl.req_id == req_id {
-                return sl.res // exact cached result — zero double-execution on retry!
-            }
-        }
-    }
-    let res = share_exec(mut srv, tok, now, screen_id, op, path, size)
-    if mutating && req_id != 0 && res.phase != PHASE_NONE {
-        let idx = srv.idemp_next & 7
-        srv.idemp[idx] = IdempSlot { active: true, subject_id: tok.subject_id, req_id, res }
-        srv.idemp_next += 1
-    }
-    res
 }
 
 fn required_perm(op: u8) -> u32 {
@@ -62,6 +46,12 @@ fn required_perm(op: u8) -> u32 {
 
 // Capability-gated 9P-style request handler with atomic phase separation (pattern R8).
 fn share_exec(mut srv: ShareServer, tok: SsoToken, now: u64, screen_id: u32, op: u8, path: [u8], size: u64) -> ShareResult {
+    share_exec_idempotent(mut srv, tok, now, screen_id, op, path, size, 0)
+}
+
+// Revalidate the current grant even on a retry. A subject may reuse an
+// outstanding request ID only for the original mutation.
+fn share_exec_idempotent(mut srv: ShareServer, tok: SsoToken, now: u64, screen_id: u32, op: u8, path: [u8], size: u64, req_id: u64) -> ShareResult {
     let need = required_perm(op)
     if need == 0 {
         audit_append(mut srv.audit, AUTH_ERR_OP, path)
@@ -72,6 +62,21 @@ fn share_exec(mut srv: ShareServer, tok: SsoToken, now: u64, screen_id: u32, op:
         audit_append(mut srv.audit, auth, path)
         return ShareResult { status: auth, phase: PHASE_NONE, bytes: 0 }
     }
+    let remember = req_id != 0 && (op == OP_WRITE_STAGED || op == OP_RENAME || op == OP_REMOVE)
+    let digest = [0u8; 32]
+    if req_id != 0 {
+        digest = sha3_256(path)
+        for i: u64 in 0..8 {
+            let sl = srv.idemp[i]
+            if sl.active && sl.subject_id == tok.subject_id && sl.req_id == req_id {
+                if sl.op == op && sl.screen == screen_id && sl.res.bytes == size && digest_eq(sl.path_hash, digest) {
+                    return sl.res
+                }
+                audit_append(mut srv.audit, AUTH_ERR_OP, path)
+                return ShareResult { status: AUTH_ERR_OP }
+            }
+        }
+    }
     let phase = PHASE_NONE
     if op == OP_WRITE_STAGED || op == OP_RENAME {
         // Stage privately -> atomic commit -> separate sync phase reporting!
@@ -80,7 +85,14 @@ fn share_exec(mut srv: ShareServer, tok: SsoToken, now: u64, screen_id: u32, op:
         phase = PHASE_COMMITTED
     }
     audit_append(mut srv.audit, if phase == PHASE_SYNC_FAILED { 9 } else { AUTH_OK_CODE }, path)
-    ShareResult { status: if phase == PHASE_SYNC_FAILED { 9 } else { AUTH_OK_CODE }, phase, bytes: size }
+    let res = ShareResult { status: if phase == PHASE_SYNC_FAILED { 9 } else { AUTH_OK_CODE }, phase, bytes: size }
+    if remember {
+        let slot = srv.idemp_next & 7
+        srv.idemp[slot] = IdempSlot { active: true, subject_id: tok.subject_id, req_id,
+            screen: screen_id, op, path_hash: digest, res }
+        srv.idemp_next = (slot + 1) & 7
+    }
+    res
 }
 
 fn share_counterexample() -> u64 {

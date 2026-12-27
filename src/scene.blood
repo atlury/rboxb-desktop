@@ -103,12 +103,18 @@ fn resolve_selector(arena: SceneArena, role: u8, name_id: u16, want_index: u64) 
     if arena.len > MAX_SCENE_NODES { return SelectOutcome { status: SEL_NOT_FOUND, index: 0, matches: 0 } }
     let count = 0u64
     let picked = 0u64
-    for i: u64 in 0..arena.len {
+    let i = 0u64
+    while i < arena.len {
         let n = arena.nodes[i]
-        if (n.flags & FLAG_VISIBLE) != 0 && n.role == role && n.name_id == name_id {
+        if (n.flags & FLAG_VISIBLE) == 0 {
+            i += if n.subtree_len == 0 { 1u64 } else { n.subtree_len.to_u64() }
+            continue
+        }
+        if n.role == role && n.name_id == name_id {
             if count == 0 || (want_index != MAX_SCENE_NODES && count == want_index) { picked = i }
             count += 1
         }
+        i += 1
     }
     if count == 0 { return SelectOutcome { status: SEL_NOT_FOUND, index: 0, matches: 0 } }
     if want_index != MAX_SCENE_NODES {

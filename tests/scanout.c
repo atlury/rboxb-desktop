@@ -4,6 +4,16 @@
 #include <linux/sync_file.h>
 #include <sys/ioctl.h>
 
+static int wait_scanout(struct pollfd *p) {
+    int64_t until=millis()+2000;
+    for (;;) {
+        int64_t left=until-millis();
+        if (left<=0) return 0;
+        int n=poll(p,1,(int)left);
+        if (n>=0 || errno!=EINTR) return n;
+    }
+}
+
 static uint32_t tx,wb,bg,fg;
 static struct page result_page;
 
@@ -88,7 +98,7 @@ static void snapshot(void) {
         if (on) {
             struct pollfd p={fence,POLLIN,0};
             struct sync_file_info info={0};
-            require(fence>=0 && poll(&p,1,2000)==1 && p.revents==POLLIN &&
+            require(fence>=0 && wait_scanout(&p)==1 && p.revents==POLLIN &&
                     !ioctl(fence,SYNC_IOC_FILE_INFO,&info) && info.status==1,"writeback fence");
             close(fence);
         }
@@ -99,7 +109,7 @@ static void snapshot(void) {
 static void wait_flip(void) {
     struct pollfd p={card,POLLIN,0};
     drmEventContext ctx={.version=3,.page_flip_handler2=flipped};
-    require(poll(&p,1,2000)==1 && p.revents==POLLIN && !drmHandleEvent(card,&ctx) &&
+    require(wait_scanout(&p)==1 && p.revents==POLLIN && !drmHandleEvent(card,&ctx) &&
             !until && scanning,"HDMI flip");
 }
 

@@ -177,9 +177,9 @@ fn chat_accept_ooo(mut c: ChatState, sender_id: u64, seq: u64, authenticated: bo
     true
 }
 
-// Pure-PQC symmetric/KEM ratchet step (SHA3-256 domain-separated KDF — zero classical DH!).
-// Forward secrecy & post-compromise recovery when fed fresh ML-KEM-768 shared secret `kem_ss`.
-fn chat_ratchet_step(mut c: ChatState, kem_ss: [u8; 32]) -> [u8; 32] {
+// Component model. Derive chain and message keys under distinct labels.
+fn chat_ratchet_step(mut c: ChatState, kem_ss: [u8; 32], mut message: [u8; 32]) -> bool {
+    if c.ratchet_epoch == std.u64.MAX { return false }
     let buf: [u8; 80] = [0u8; 80]
     let tag: [u8; 8] = [82, 66, 68, 80, 81, 82, 84, 49] // "RBDPQRT1"
     for i: u64 in 0..8 { buf[i] = tag[i] }
@@ -188,10 +188,11 @@ fn chat_ratchet_step(mut c: ChatState, kem_ss: [u8; 32]) -> [u8; 32] {
         buf[16 + i] = c.chain_key[i]
         buf[48 + i] = kem_ss[i]
     }
-    let next_ck = sha3_256(buf)
-    c.chain_key = next_ck
+    c.chain_key = sha3_256(buf)
+    buf[6] = 77 // RBDPQRM1
+    message = sha3_256(buf)
     c.ratchet_epoch += 1
-    next_ck
+    true
 }
 
 // ---------- 4. Scheduled Windows / Agent-Screen Auto-Runner (zero polling!) ----------
@@ -345,8 +346,9 @@ fn entp_counterexample() -> u64 {
     if chat_accept_ooo(mut cs2, 7, 16, true) { return 25 } // 80 - 16 == 64 -> outside window!
     let ss1: [u8; 32] = [1u8; 32]
     let ss2: [u8; 32] = [2u8; 32]
-    let k1 = chat_ratchet_step(mut cs2, ss1)
-    let k2 = chat_ratchet_step(mut cs2, ss2)
+    let k1 = [0u8;32]; let k2 = [0u8;32]
+    if !chat_ratchet_step(mut cs2, ss1, mut k1) || digest_eq(k1, cs2.chain_key) { return 26 }
+    if !chat_ratchet_step(mut cs2, ss2, mut k2) || digest_eq(k2, cs2.chain_key) { return 26 }
     if digest_eq(k1, k2) || cs2.ratchet_epoch != 2 { return 26 }
 
     // 7. Suspend/resume missed-run coalesce skips storm while preserving phase (1000 + 3*300 = 1900 -> next 2200).

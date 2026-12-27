@@ -8,11 +8,10 @@ namespace rbd
 const HCLEN_ORDER: [u8; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
 
 fn ddyn_len_sym(len: u32, mut extra: u32, mut ebits: u32) -> u32 {
-    for i: u64 in 0..29 {
+    for i: u64 in 0..28 {
         let base = LEN_BASE[i].to_u32()
         let eb = LEN_EXTRA[i].to_u32()
-        let max_v = base + (1u32 << eb) - 1
-        if len >= base && len <= max_v {
+        if len >= base && len < LEN_BASE[i+1].to_u32() {
             extra = len - base
             ebits = eb
             return 257 + i.to_u32()

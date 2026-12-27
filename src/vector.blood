@@ -170,7 +170,7 @@ fn ttf_find_table(font: [u8], tag: [u8; 4]) -> TtfTable {
 // Rasterize a simple TrueType 'glyf' outline (numberOfContours > 0) into 16x16 Q8 VecCanvas.
 // Supports repeat flags, short/long delta coords, and implied on-curve quadratic midpoints!
 fn ttf_raster_simple_glyph(glyf: [u8], units_per_em: i32, mut c: VecCanvas) -> bool {
-    if glyf.len < 12 || units_per_em <= 0 { return false }
+    if glyf.len < 12 || units_per_em < 16 || units_per_em > 16384 { return false }
     let n_contours_i = ttf_i16_be(glyf, 0)
     if n_contours_i <= 0 || n_contours_i > 16 { return false }
     let n_contours = n_contours_i.to_u64()

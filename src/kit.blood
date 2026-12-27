@@ -286,6 +286,24 @@ fn wm_clamp_unrolled_y(mut win: WmWindow, work: Rect) {
     }
 }
 
+// Respect size hints whenever the head can fit them. A smaller work
+// area takes precedence so the entire window remains reachable.
+fn wm_fit_size(request: i64, avail: i64, lo: i32, hi: i32) -> i32 {
+    let dim = wm_clamp_i32_i64(request, lo.to_i64(), hi.to_i64())
+    wm_clamp_i32_i64(dim.to_i64(), 0, if avail > 0 { avail } else { 0i64 })
+}
+
+fn wm_place(mut win: WmWindow, work: Rect) {
+    let ww = work.x2.to_i64() - work.x1.to_i64()
+    let wh = work.y2.to_i64() - work.y1.to_i64()
+    let right = win.state == WIN_SNAPPED_R
+    let width = if right { ww - ww / 2 } else if win.state == WIN_SNAPPED_L { ww / 2 } else { ww }
+    win.w = wm_fit_size(width, ww, win.min_w, win.max_w)
+    win.h = wm_fit_size(wh, wh, win.min_h, win.max_h)
+    win.x = if right && ww > 0 { (work.x2.to_i64() - win.w.to_i64()).to_i32() } else { work.x1 }
+    win.y = work.y1
+}
+
 fn wm_toggle_maximize(mut win: WmWindow, work: Rect) {
     if win.state == WIN_CLOSED { return }
     if win.state == WIN_MAXIMIZED {
@@ -295,15 +313,8 @@ fn wm_toggle_maximize(mut win: WmWindow, work: Rect) {
     }
     wm_save_restore(mut win)
     win.rolled = false
-    let ww = work.x2.to_i64() - work.x1.to_i64()
-    let wh = work.y2.to_i64() - work.y1.to_i64()
-    let w = wm_clamp_i32_i64(ww, win.min_w.to_i64(), win.max_w.to_i64())
-    let h = wm_clamp_i32_i64(wh, win.min_h.to_i64(), win.max_h.to_i64())
-    win.x = work.x1
-    win.y = work.y1
-    win.w = w
-    win.h = h
     win.state = WIN_MAXIMIZED
+    wm_place(mut win, work)
 }
 
 // Edge snap: odd work-area widths split as (half, ww - half) so L + R tiles with zero gap!
@@ -319,20 +330,9 @@ fn wm_snap(mut win: WmWindow, side: u8, work: Rect) {
     }
     wm_save_restore(mut win)
     win.rolled = false
-    let ww = work.x2.to_i64() - work.x1.to_i64()
-    let wh = work.y2.to_i64() - work.y1.to_i64()
-    let half = ww / 2
-    let h = wm_clamp_i32_i64(wh, win.min_h.to_i64(), win.max_h.to_i64())
-    if side == SNAP_LEFT {
-        let w = wm_clamp_i32_i64(half, win.min_w.to_i64(), win.max_w.to_i64())
-        win.x = work.x1; win.y = work.y1; win.w = w; win.h = h
-        win.state = WIN_SNAPPED_L
-    } else if side == SNAP_RIGHT {
-        let rw = ww - half
-        let w = wm_clamp_i32_i64(rw, win.min_w.to_i64(), win.max_w.to_i64())
-        win.x = (work.x1.to_i64() + half).to_i32()
-        win.y = work.y1; win.w = w; win.h = h
-        win.state = WIN_SNAPPED_R
+    if side == SNAP_LEFT || side == SNAP_RIGHT {
+        win.state = if side == SNAP_LEFT { WIN_SNAPPED_L } else { WIN_SNAPPED_R }
+        wm_place(mut win, work)
     }
 }
 
@@ -362,21 +362,15 @@ fn wm_reclamp_to_head(mut win: WmWindow, new_work: Rect) {
     let ww = wm_clamp_i32_i64(new_work.x2.to_i64() - new_work.x1.to_i64(), 0, 2147483647)
     let wh = wm_clamp_i32_i64(new_work.y2.to_i64() - new_work.y1.to_i64(), 0, 2147483647)
     // Re-clamp restore_rect first so un-maximizing on the smaller head never strands off-screen.
-    let rw = if win.restore_w > ww { ww } else if win.restore_w < win.min_w { if win.min_w < ww { win.min_w } else { ww } } else { win.restore_w }
-    let rh = if win.restore_h > wh { wh } else if win.restore_h < win.min_h { if win.min_h < wh { win.min_h } else { wh } } else { win.restore_h }
+    let rw = wm_fit_size(win.restore_w.to_i64(), ww.to_i64(), win.min_w, win.max_w)
+    let rh = wm_fit_size(win.restore_h.to_i64(), wh.to_i64(), win.min_h, win.max_h)
     let rr = clamp_to_work_area(BoxRect { x: win.restore_x, y: win.restore_y, w: rw, h: rh }, BoxRect { x: new_work.x1, y: new_work.y1, w: ww, h: wh })
     win.restore_x = rr.x; win.restore_y = rr.y; win.restore_w = rw; win.restore_h = rh
-    if win.state == WIN_MAXIMIZED {
-        win.x = new_work.x1; win.y = new_work.y1; win.w = ww; win.h = wh
-    } else if win.state == WIN_SNAPPED_L {
-        let half = ww / 2
-        win.x = new_work.x1; win.y = new_work.y1; win.w = half; win.h = wh
-    } else if win.state == WIN_SNAPPED_R {
-        let half = ww / 2
-        win.x = (new_work.x1.to_i64() + half.to_i64()).to_i32(); win.y = new_work.y1; win.w = ww - half; win.h = wh
+    if win.state == WIN_MAXIMIZED || win.state == WIN_SNAPPED_L || win.state == WIN_SNAPPED_R {
+        wm_place(mut win, new_work)
     } else {
-        let nw = if win.w > ww { ww } else if win.w < win.min_w { if win.min_w < ww { win.min_w } else { ww } } else { win.w }
-        let nh = if win.h > wh { wh } else if win.h < win.min_h { if win.min_h < wh { win.min_h } else { wh } } else { win.h }
+        let nw = wm_fit_size(win.w.to_i64(), ww.to_i64(), win.min_w, win.max_w)
+        let nh = wm_fit_size(win.h.to_i64(), wh.to_i64(), win.min_h, win.max_h)
         let eh = if win.rolled { 22 } else { nh }
         let nr = clamp_to_work_area(BoxRect { x: win.x, y: win.y, w: nw, h: eh }, BoxRect { x: new_work.x1, y: new_work.y1, w: ww, h: wh })
         win.x = nr.x; win.y = nr.y; win.w = nw; win.h = nh
@@ -547,6 +541,7 @@ fn wm_mgr_hit(m: WmManager, px: i32, py: i32, border: i32) -> WmHit {
     while i > 0 {
         i -= 1
         let wi = m.order[i].to_u64()
+        if m.wins[wi].desk != m.desk { continue }
         let z = wm_hit_zone(m.wins[wi], px, py, border)
         if z != HIT_NONE { return WmHit { found: true, win_id: m.wins[wi].id, zone: z } }
     }
