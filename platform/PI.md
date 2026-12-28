@@ -35,6 +35,19 @@ $CC $flags platform/alsa_clock.c -lasound -pthread -o bin/arm64/clock
 $CC $flags -Iplatform/client-abi platform/client-abi/rbd_client.c platform/client-abi/rbd_scene.c tests/scene_live.c -o bin/arm64/scene
 ```
 
+## ARM64 diagnostic builds on December 28
+
+The [diagnostic hashes](../RESULTS-ARM64.sha256) cover all 25 commands accepted by [diagnostics.sh](diagnostics.sh) at applet revision `dcfff17edd3b216dfd7abe995ce2c495548a6d1e`. The cross-builder image was `sha256:5dc4459b533639bcb5f97cba2645870d6dfb7a92c2ab5bf192d0e4c07e65ad49`. With the environment above and the pinned compiler and image, run the following from the repository root.
+
+```sh
+bash platform/diagnostics.sh bin/arm64/diagnostics \
+    uname id whoami date uptime chroot tar zip unzip rb-seal ps lsblk findmnt \
+    free vmstat iostat lsusb ip ss rfkill ntpdig ssh ssh-keygen gpgv zpk
+(cd bin/arm64/diagnostics && sha256sum --check ../../../RESULTS-ARM64.sha256)
+```
+
+All 25 passed the ELF and startup checks, including the expected error status with stdout closed under Cortex-A53 emulation. A separate offline ARM64 VM with Linux 6.1.0-59 ran unprivileged checks of the five Terminal commands, memory and process reports, the temporary mount and binary TAR and ZIP round trips. It repeated 64 signed cache collection, rollback and reinstall cycles. The five Terminal executables, chroot and zpk matched their preceding builds byte for byte. The zpk hash matches the separate [physical microSD run](https://github.com/atlury/rboxb/blob/main/zpk/VERIFICATION.md#physical-aarch64-run-on-december-28).
+
 ## Run without touching the active display
 
 Stage just the twelve executables in an empty temporary board directory. The launcher accepts an executable basename and arguments, runs the matching file in that directory, preserves binary standard input and output, and returns the program status. Run as an unprivileged user with no new privileges and a 12-second deadline. Only the clock requires access to the audio group. Check that the PCM is idle before opting in. Remove the temporary directory after the test.
