@@ -13,7 +13,8 @@ case $(uname -sm) in
         blood_cache=/cache
         compiler_sha=82bddabc4ae14bd372d4e0c111a84a18c7e43e1549831fa53937b189abdd6b93
         store_sha=67e765b40a4aa26ce6af320f4503b788142ac7904446ce9e9d85066378fba88c ;;
-    *) echo 'Unsupported Blood host' >&2; exit 1 ;;
+    # Source-only staging on a target with prebuilt workers needs no compiler.
+    *) blood_cache= compiler_sha= store_sha= ;;
 esac
 
 fail_build() { printf '%s\n' "$*" >&2; exit 1; }
@@ -28,7 +29,9 @@ hash_store() (
 )
 checked_compiler() {
     local root
-    root=$(cd "$1" && pwd -P)
+    [[ -n $compiler_sha ]] || fail_build 'Unsupported Blood host'
+    if (( $# == 0 )); then set -- "${BLOOD_DIR:-$blood_cache/blood-$BLOOD_REV}"; fi
+    root=$(cd "$1" && pwd -P) || return 1
     [[ -f $root/blood && -x $root/blood && ! -L $root/blood ]] || fail_build "Expected Blood in $root"
     [[ $(sha_file "$root/blood") == "$compiler_sha" ]] || fail_build "Expected Blood $BLOOD_REV"
     [[ $(hash_store "$root") == "$store_sha" ]] || fail_build 'Wrong Blood standard store'
@@ -39,7 +42,7 @@ select_compiler() {
     [[ ${BLOOD_TOOLCHAIN:-local} == local && ${BLOOD_TOOLCHAIN_AUTO:-0} == 0 && -z ${BLOOD_STD_SNAPSHOT:-} ]] ||
         fail_build 'Use the pinned local compiler with automatic toolchain selection disabled'
     exe=$(type -P blood) || fail_build "Blood $BLOOD_REV required on PATH"
-    location=$(checked_compiler "$(dirname "$exe")")
+    location=$(checked_compiler "$(dirname "$exe")") || return 1
     if [[ -n ${BLOOD_STD_STORE:-} ]]; then
         [[ $(cd "$BLOOD_STD_STORE" && pwd -P) == "$location/std-store" ]] || fail_build 'Mismatched Blood compiler and store'
     fi
@@ -48,10 +51,108 @@ select_compiler() {
     unset BLOOD_DB BLOOD_STD_SNAPSHOT BLOOD_PKG_CACHE
 }
 bounded() {
+    # Keep timeout and its command in the supervised group.
+    if [[ ${RB_BUILD_WORKER:-} == 1 || ${RB_RELEASE_CHILD:-} == 1 ]]; then
+        set -- --foreground --kill-after=1 "$@"
+    fi
     if type -P timeout >/dev/null; then command timeout "$@"
     elif type -P gtimeout >/dev/null; then command gtimeout "$@"
     else fail_build 'Install GNU timeout or gtimeout for bounded builds'
     fi
+}
+# The wrapper owns its child's process group. Forward signals to all
+# foreground stages, then let the child finish cleanup before removing files.
+release_interrupt() {
+    release_pending=$1
+    if [[ -n $release_pid ]]; then
+        trap '' HUP INT TERM
+        kill -TERM -- "-$release_pid" 2>/dev/null || :
+        kill -CONT -- "-$release_pid" 2>/dev/null || :
+        wait "$release_pid" 2>/dev/null || :
+        exit "$release_pending"
+    fi
+}
+release_child() {
+    local release_pid='' release_pending=''
+    trap 'release_interrupt 129' HUP
+    trap 'release_interrupt 130' INT
+    trap 'release_interrupt 143' TERM
+    # Monitor mode prevents Bash from starting the child with SIGINT
+    # ignored. Its own traps govern any compiler groups it launches.
+    set -m
+    RB_RELEASE_CHILD=1 "$@" </dev/null &
+    release_pid=$!
+    set +m
+    if [[ -n $release_pending ]]; then release_interrupt "$release_pending"; fi
+    if wait "$release_pid"; then exit 0; else exit "$?"; fi
+}
+# Parallel build loops opt in to worker supervision. Each
+# owning script calls workers_cancel in its EXIT trap before deleting files.
+workers_init() {
+    unset RB_BUILD_WORKER
+    worker_pids=()
+    worker_launching=0
+    worker_pending=0
+    trap 'workers_interrupt 129' HUP
+    trap 'workers_interrupt 130' INT
+    trap 'workers_interrupt 143' TERM
+}
+workers_interrupt() {
+    # Let the parent record $! even if interrupted just after fork.
+    worker_pending=$1
+    if ((worker_launching==0)); then
+        trap '' HUP INT TERM
+        exit "$worker_pending"
+    fi
+}
+worker_start() {
+    local scratch=$1 monitor=0
+    shift
+    worker_launching=1
+    if [[ $- == *m* ]]; then monitor=1; else set -m; fi
+    (
+        set +m
+        trap - EXIT HUP INT TERM
+        export TMPDIR="$scratch" RB_BUILD_WORKER=1
+        "$@"
+    ) </dev/null &
+    worker_pids+=("$!")
+    if ((monitor==0)); then set +m; fi
+    worker_launching=0
+    if ((worker_pending)); then workers_interrupt "$worker_pending"; fi
+}
+workers_wait() {
+    local pid i=0
+    for pid in ${worker_pids[@]+"${worker_pids[@]}"}; do
+        # A failure leaves this group and its peers tracked for EXIT.
+        wait "$pid" || return 1
+        unset 'worker_pids[i]'
+        i=$((i+1))
+    done
+    worker_pids=()
+}
+workers_cancel() {
+    trap '' HUP INT TERM
+    local pid tick active
+    for pid in ${worker_pids[@]+"${worker_pids[@]}"}; do
+        kill -TERM -- "-$pid" 2>/dev/null || :
+        kill -CONT -- "-$pid" 2>/dev/null || :
+    done
+    # A leader can exit before its compiler or linker. Probe the group
+    # through the grace period and reap only the recorded direct children.
+    for ((tick=0;tick<10;tick++)); do
+        active=0
+        for pid in ${worker_pids[@]+"${worker_pids[@]}"}; do
+            if kill -0 -- "-$pid" 2>/dev/null; then active=1; break; fi
+        done
+        if ((active==0)); then break; fi
+        sleep 0.1 || break
+    done
+    for pid in ${worker_pids[@]+"${worker_pids[@]}"}; do
+        kill -KILL -- "-$pid" 2>/dev/null || :
+        wait "$pid" 2>/dev/null || :
+    done
+    worker_pids=()
 }
 # Literal replacement in disposable source files. Reject duplicate anchors
 # and binary input. Reading to EOF preserves the final newline.
@@ -64,5 +165,5 @@ replace_once() {
     printf '%s%s%s' "${source%%"$before"*}" "$after" "$rest" >"$file"
 }
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-    checked_compiler "${BLOOD_DIR:-$blood_cache/blood-$BLOOD_REV}"
+    checked_compiler
 fi
