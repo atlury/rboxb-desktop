@@ -15,9 +15,15 @@ if ! grep -F '[RBD-KMS-SCANOUT-READY]' "$log" | grep -Fq 'heads=2'; then tail -c
 grep -F '[RBD-' "$log"
 sleep 0.4
 mkfifo "$work/request" "$work/reply"
+source "$desktop/platform/full-qemu-ci.sh"
+# The monitor is our only child. Record it before honoring a pending signal.
+WORK=$work
+boot_init
+launching=1
 nc -U "$socket" <"$work/request" >"$work/reply" &
-monitor=$!
-trap 'kill "$monitor" 2>/dev/null || :; wait "$monitor" || :; rm -rf "$work"' EXIT
+qpid=$!
+launching=0
+if ((pending)); then exit "$pending"; fi
 exec 7>"$work/request" 8<"$work/reply"
 IFS= read -r -t 10 greeting <&8
 [[ $greeting == *'"QMP"'* ]]

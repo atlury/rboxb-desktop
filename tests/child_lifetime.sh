@@ -32,6 +32,11 @@ case $2 in
         boot_init
         start_qemu /bin/bash ../probe
         wait "$qpid" ;;
+    qmp)
+        source "$1/platform/full-qemu-ci.sh"
+        boot_init
+        start_qemu /bin/bash -c 'echo "$$" >vm; exec sleep 30'
+        run_qmp /bin/bash ../probe ;;
     release)
         trap 'rmdir "$WORK"' EXIT
         release_child /bin/bash ../supervisor "$1" workers ;;
@@ -47,7 +52,7 @@ case $2 in
         workers_wait ;;
 esac
 SUPERVISOR
-for kind in boot release bounded; do
+for kind in boot qmp release bounded; do
     mkdir -p "$work/$kind/active"
     cd "$work/$kind"
     export WORK=$PWD/active
@@ -63,4 +68,34 @@ for kind in boot release bounded; do
     if [[ $rc != 143 || ! -f stopped || -d $WORK ]]; then cat log >&2; exit 1; fi
     IFS= read -r child <ready
     if kill -0 "$child" 2>/dev/null; then exit 1; fi
+    if [[ $kind == qmp ]]; then
+        IFS= read -r vm <vm
+        if kill -0 "$vm" 2>/dev/null; then exit 1; fi
+    fi
 done
+
+# Escalate a stubborn worker before the outer release kills its coordinator.
+(
+    cd "$work"
+    mkdir stubborn
+    cd stubborn
+    cat >coordinator <<'COORD'
+source "$1"
+workers_init
+trap 'workers_cancel; : >clean' EXIT
+worker_start "$PWD" exec /bin/bash -c 'trap "" TERM; echo "$$" >leaf; exec sleep 30'
+workers_wait
+COORD
+    /bin/bash -c 'source "$1"; release_child /bin/bash coordinator "$1"' test "$tools" >log 2>&1 &
+    owner=$!
+    trap 'kill -TERM "$owner" 2>/dev/null || :; wait "$owner" 2>/dev/null || :' EXIT
+    for ((i=0; i<200; i++)); do
+        if [[ -s leaf ]] || ! kill -0 "$owner" 2>/dev/null; then break; fi
+        sleep .02
+    done
+    IFS= read -r pid <leaf
+    kill -TERM "$owner"
+    rc=0; wait "$owner" || rc=$?
+    trap - EXIT
+    if [[ $rc != 143 || ! -f clean ]] || kill -0 "$pid" 2>/dev/null; then cat log >&2; exit 1; fi
+)

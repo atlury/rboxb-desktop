@@ -6,6 +6,7 @@ source "$desktop/toolchain.sh"
 umask 077
 work=$(mktemp -d "${TMPDIR:-/tmp}/rbd-fixture.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
+trap 'exit 1' HUP INT TERM
 fixture() {
     if [[ -z ${RBD_ORACLE:-} ]]; then
         select_compiler

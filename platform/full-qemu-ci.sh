@@ -5,21 +5,36 @@
 #   - virtio-sound-pci ALSA /dev/snd/pcmC0D0p
 #   - Cold reboot verifying /data/rbd.wav, user.beos.type xattr, and .olo-bfs.jnl survived!
 set -euo pipefail
-stop_qemu() {
-  local tick
+stop_boot_child() {
+  local qpid=$1 tick limit=$2
   if [[ -n $qpid ]]; then
     kill -TERM "$qpid" 2>/dev/null || :
-    for ((tick=0; tick<10; tick++)); do
+    for ((tick=0; tick<limit; tick++)); do
       kill -0 "$qpid" 2>/dev/null || break
       sleep 0.1 || break
     done
     if kill -0 "$qpid" 2>/dev/null; then kill -KILL "$qpid" 2>/dev/null || :; fi
     wait "$qpid" 2>/dev/null || :
-    qpid=''
   fi
+}
+stop_qemu() {
+  stop_boot_child "$qpid" 10
+  qpid=''
+}
+run_qmp() {
+  launching=1
+  "$@" </dev/null &
+  qmp_pid=$!
+  launching=0
+  if ((pending)); then exit "$pending"; fi
+  local status=0
+  wait "$qmp_pid" || status=$?
+  qmp_pid=''
+  return "$status"
 }
 cleanup() {
   trap '' HUP INT TERM
+  stop_boot_child "$qmp_pid" 35
   stop_qemu
   rm -rf -- "$WORK"
 }
@@ -29,6 +44,7 @@ boot_interrupt() {
   if ((launching==0)); then exit "$pending"; fi
 }
 boot_init() {
+  qmp_pid=''
   qpid=''
   launching=0
   pending=0
@@ -118,6 +134,7 @@ docker run --rm \
   '
 
 QEMU_BIN="/opt/homebrew/bin/qemu-system-x86_64"
+[ -x "$QEMU_BIN" ] || QEMU_BIN="qemu-system-x86_64"
 run_boot() {
   label=$1; log=$2
   echo "[$label] Launching QEMU x86_64 (virtio-blk ext4 + virtio-net + virtio-snd)..."
@@ -134,6 +151,7 @@ run_boot() {
       if ! grep -Fq '[RBD-CI-FAIL]' "$log"; then status=0; fi
       break
     fi
+    kill -0 "$qpid" 2>/dev/null || break
     sleep 0.15
   done
   stop_qemu

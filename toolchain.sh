@@ -2,6 +2,7 @@
 # Source this file from a build driver or run it to locate the checked toolchain.
 set -euo pipefail
 export LC_ALL=C
+unset CDPATH
 BLOOD_REV=11902ea066cac203fd4bf16db17514f1760ec324
 SOURCE_SHA=19dfd93cc3844e1ccee316def349aa5cf3523febc07ec10067c34ac0de829ab8
 case $(uname -sm) in
@@ -64,7 +65,7 @@ driver_destination() {
     [[ -n $path && $path != */ && ! -d $path && ! -L $path && -d $parent ]] ||
         fail_build "Expected a driver file path, got '$path'"
     parent=$(cd -- "$parent" && pwd -P) || return 1
-    printf '%s/%s\n' "$parent" "${path##*/}"
+    printf '%s/%s\n' "${parent%/}" "${path##*/}"
 }
 # A driver and its destination share a filesystem. Recheck the final name
 # after compilation so an existing directory cannot absorb the new binary.
@@ -74,11 +75,26 @@ driver_publish() {
     chmod 700 "$1"
     mv -f -- "$1" "$dst"
 }
+# Each coordinator reserves time for its own EXIT cleanup. Give descendants
+# a shorter grace even when a timeout wraps another timeout or a worker pool.
+# Budgets are in tenths of a second, independent of the command deadline.
+cleanup_budget() {
+    local ticks=${RB_CLEANUP_TICKS:-} cap=$1
+    case $ticks in ''|*[!0-9]*|0*|????*) ticks=$cap ;; esac
+    if ((ticks>cap)); then ticks=$cap; fi
+    printf '%d\n' "$ticks"
+}
+child_budget() {
+    if (($1>30)); then echo "$(($1-20))"
+    elif (($1>1)); then echo "$(($1/2))"
+    else echo 1
+    fi
+}
 stop_group() {
-    local group=$1 tick
+    local group=$1 limit=$2 tick
     kill -TERM -- "-$group" 2>/dev/null || return 0
     kill -CONT -- "-$group" 2>/dev/null || :
-    for ((tick=0;tick<50;tick++)); do
+    for ((tick=0;tick<limit;tick++)); do
         kill -0 -- "-$group" 2>/dev/null || return 0
         sleep .1 || break
     done
@@ -88,19 +104,23 @@ stop_group() {
 # foreground job. Wait in a separate supervisor that can forward cancellation
 # even when called from another supervised group. Preserve redirected stdin.
 bounded() (
+    local ticks grace
+    ticks=$(cleanup_budget 90)
+    grace=$(child_budget "$ticks")
     local timer monitor='' pending='' status=0
     timer=$(type -P timeout || type -P gtimeout) || fail_build 'Install GNU timeout or gtimeout for bounded builds'
     trap 'pending=129' HUP
     trap 'pending=130' INT
     trap 'pending=143' TERM
+    if [[ $pending ]]; then exit "$pending"; fi
     set -m
-    "$timer" --kill-after=5 "$@" <&0 &
+    RB_CLEANUP_TICKS=$grace "$timer" --kill-after="$((ticks/10)).$((ticks%10))" "$@" <&0 &
     monitor=$!
     set +m
     if [[ ! $pending ]]; then wait "$monitor" 2>/dev/null || status=$?; fi
     if [[ $pending || $status != 0 ]]; then
         trap '' HUP INT TERM
-        stop_group "$monitor"
+        stop_group "$monitor" "$ticks"
         if [[ $pending ]]; then wait "$monitor" 2>/dev/null || :; exit "$pending"; fi
     fi
     exit "$status"
@@ -111,32 +131,37 @@ release_interrupt() {
     release_pending=$1
     if [[ -n $release_pid ]]; then
         trap '' HUP INT TERM
-        stop_group "$release_pid"
+        stop_group "$release_pid" "$release_ticks"
         wait "$release_pid" 2>/dev/null || :
         exit "$release_pending"
     fi
 }
 release_child() {
-    local release_pid='' release_pending=''
+    local release_pid='' release_pending='' release_ticks grace
+    release_ticks=$(cleanup_budget 150)
+    grace=$(child_budget "$release_ticks")
     trap 'release_interrupt 129' HUP
     trap 'release_interrupt 130' INT
     trap 'release_interrupt 143' TERM
     # Monitor mode prevents Bash from starting the child with SIGINT
     # ignored. Its own traps govern any compiler groups it launches.
+    if [[ $release_pending ]]; then exit "$release_pending"; fi
     set -m
-    RB_RELEASE_CHILD=1 "$@" </dev/null &
+    RB_CLEANUP_TICKS=$grace RB_RELEASE_CHILD=1 "$@" </dev/null &
     release_pid=$!
     set +m
     if [[ -n $release_pending ]]; then release_interrupt "$release_pending"; fi
     local status=0
     wait "$release_pid" || status=$?
-    if ((status!=0)); then stop_group "$release_pid"; fi
+    if ((status!=0)); then stop_group "$release_pid" "$release_ticks"; fi
     exit "$status"
 }
 # Parallel build loops opt in to worker supervision. Each
 # owning script calls workers_cancel in its EXIT trap before deleting files.
 workers_init() {
     unset RB_BUILD_WORKER
+    worker_ticks=$(cleanup_budget 45)
+    worker_grace=$(child_budget "$worker_ticks")
     worker_pids=()
     worker_launching=0
     worker_pending=0
@@ -160,7 +185,7 @@ worker_start() {
     (
         set +m
         trap - EXIT HUP INT TERM
-        export TMPDIR="$scratch" RB_BUILD_WORKER=1
+        export TMPDIR="$scratch" RB_BUILD_WORKER=1 RB_CLEANUP_TICKS=$worker_grace
         "$@"
     ) </dev/null &
     worker_pids+=("$!")
@@ -187,7 +212,7 @@ workers_cancel() {
     done
     # A leader can exit before its compiler or linker. Probe the group
     # through the grace period and reap only the recorded direct children.
-    for ((tick=0;tick<60;tick++)); do
+    for ((tick=0;tick<worker_ticks;tick++)); do
         active=0
         for pid in ${worker_pids[@]+"${worker_pids[@]}"}; do
             if kill -0 -- "-$pid" 2>/dev/null; then active=1; break; fi

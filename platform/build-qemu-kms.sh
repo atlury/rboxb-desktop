@@ -101,6 +101,6 @@ start_qemu "$QEMU_BIN" \
   >"$SERIAL_LOG" 2>&1
 
 echo "[4/4] Waiting for [RBD-KMS-SCANOUT-READY], injecting live QMP key event, capturing both heads..."
-bash "$ROOT/platform/qmp.sh" "$QMP_SOCK" "$SERIAL_LOG" "$PPM0" "$PPM1" "$OUT0" "$OUT1"
+run_qmp bash "$ROOT/platform/qmp.sh" "$QMP_SOCK" "$SERIAL_LOG" "$PPM0" "$PPM1" "$OUT0" "$OUT1"
 wait "$qpid" 2>/dev/null || :
 qpid=""
