@@ -2,10 +2,10 @@ blood 0.0.23 (store vintage #ce5d0f30)
 Blood dev 11902ea066cac203fd4bf16db17514f1760ec324
 Compiler SHA-256 390530da6033ccaad966ceba7b4e91098318f642119475248f27b21fdd25656f
 Darwin 25.5.0 arm64
-Source SHA-256 7980a052e149da719de333ca42ac9c7c35002b108298fa1ad92e9d7852ef6a46
+Source SHA-256 4374f849f7b837e1d7bbdaee5f063070efb203adfdfb10029e1bf338b83d020d
 B5 targets: rbd-core rbd-view rbd-render olo-screen rbd-desk rbd-auth rbd-share rbd-pqc rbd-pqc-wire rbd-mldsa
 Lean proofs: 9/9 passed (-DwarningAsError=true) [Lean (version 4.37.1, arm64-apple-darwin24.6.0, commit 6be762c4573d467cf3159beda61a8e74cc269a36, Release)]
-Binary run: rboxb-desktop passed 45 finite gates for theme region layout scene font raster vector wire display deskcalc vt500 query desk auth share pqc linux pma kit tile atlas hvif extras live audio comp apps2 bfs codec live24 deep kitx qryx gfxx gpos ddyn dmn aafn uiic uids brtk sbox olol entp perf
+Binary run: rboxb-desktop passed 46 finite gates for theme region layout scene font raster drawing vector wire display deskcalc vt500 query desk auth share pqc linux pma kit tile atlas hvif extras live audio comp apps2 bfs codec live24 deep kitx qryx gfxx gpos ddyn dmn aafn uiic uids brtk sbox olol entp perf
 Mach-O arm64, libSystem-only, codesign verified, zero forbidden imports
 Binary run: rbd-auth sha3_256=fips202_ok attenuate=ok read=allow write=deny screen0=deny expired=deny
 Binary run: rbd-share read=ok sync_fail_phase=distinct remove=deny escape=deny audit_count=4
@@ -22,21 +22,48 @@ PNG classic-light-2x   1280x800    56164B sha256:8b2402bb030a6858 deterministic+
 Verified 5 golden PNG frames (independent CRC-32 + zlib + Paeth)
 Private agent socket OK (partial client, isolation, persistent state, shutdown)
 Agent REPL OK (screen 1 only, console commands denied, invalid batch rolled back)
-olo-screen transcript OK (20 nodes, 7+5=12, human Take Control enforced, screen0 untouched)
 PNG agent-screen-1     640x400    18055B sha256:bf922e66afa5adcf deterministic+valid
+olo-screen transcript OK (20 nodes, 7+5=12, human Take Control enforced, screen0 untouched)
 Live frames OK (focus, modal, hidden and rolled windows, recovery, overlapping paint and hit order)
 GPOS duplicate and reordered kern references applied once per lookup
-DEFLATE single and multiblock dynamic and stored output round-tripped with zlib
-rbd-desk suite OK (6 apps, Tracker .MD=3, DeskCalc 1/3+1/6=1/2, VT500 green, WCAG ok, Take Control ok)
+DEFLATE single and multiblock dynamic and stored output round-tripped with independent Blood decoder
 PNG desk-suite         640x400    19943B sha256:aa6856625da6a009 deterministic+valid
+rbd-desk suite OK (6 apps, Tracker .MD=3, DeskCalc 1/3+1/6=1/2, VT500 green, WCAG ok, Take Control ok)
 WM + REPL FUZZ OK: ptr_routing=ok adv=11/11 prop_steps=400/400 anchor_inv=ok olo_sync=ok
 Schedule private start, replay, scope, expiry, revocation, rollback, lock, uncertain outcome and torn record OK
+ok: built buildlock.main -> /private/var/folders/3g/d4k6r2tn2r99_c32wf9qkycc0000gp/T/rbd-fixture.bogBYaMN/lock
 original desktop restored
 Agent framing, PTY cleanup, trial status, compiler declarations, A53 attributes and ELF gates OK
 Private game cache reuse, version separation and directory checks OK
-360 frames match the expected stripe on every scanline
 Synthetic capture accepts the clean sweep and rejects a mixed frame and truncation
 ok listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0
+KIT kit.blood rejected check+build case 11
+KIT kit.blood rejected check+build case 11
+REGION region.blood rejected check+build case 510
+AUDIO audio.blood rejected check+build case 25
+CODEC codec_ext.blood rejected check+build case 3
+VIEW view_main.blood rejected check+build case 1
+VIEW view_main.blood rejected check+build case 3
+OLOCMD olo_main.blood rejected check+build case 1
+OLOCMD olo_main.blood rejected check+build case 3
+DRAWING drawing.blood rejected check+build case 1
+REPLAY replay.blood rejected check+build case 19
+REPLAY replay.blood rejected check+build case 20
+REPLAY replay.blood rejected check+build case 21
+FONT font.blood rejected check+build case 502
+PERF perf_rt.blood rejected check+build case 901
+PERF perf_rt.blood rejected check+build case 20
+PERF perf_rt.blood rejected check+build case 22
+SHARE share.blood rejected check+build case 18
+SHARE share.blood rejected check+build case 10
+SHARE share.blood rejected check+build case 11
+SHARE share.blood rejected check+build case 14
+DDYN deflate_dyn.blood rejected check+build case 1
+HINTS mldsa.blood rejected check+build case 3
+KEMENC pqc_wire.blood rejected check+build case 2
+PQC pqc.blood rejected check+build case 3
+PQC pqc.blood rejected check+build case 10
+PQC pqc.blood rejected check+build case 100
 WIRE wire.blood rejected check+build case 212
 DMN daemon_core.blood rejected check+build case 31
 AUDIO audio.blood rejected check+build case 31
@@ -94,7 +121,7 @@ ATLAS atlas.blood rejected check+build case 12
 HVIF hvif.blood rejected check+build case 5
 EXTRAS extras.blood rejected check+build case 30
 LIVE live.blood rejected check+build case 10
-LIVE live.blood rejected check+build case 1
+LIVE tile.blood rejected check+build case 1
 AUDIO audio.blood rejected check+build case 10
 COMP compositor.blood rejected check+build case 3
 COMP compositor.blood rejected check+build case 21
@@ -102,13 +129,15 @@ APPS2 apps2.blood rejected check+build case 7
 BFS bfs_wal.blood rejected check+build case 14
 BFS bfs_wal.blood rejected check+build case 2
 CODEC codec_ext.blood rejected check+build case 1
-LIVE24 live24.blood rejected check+build case 2
+LIVE24 apps2.blood rejected check+build case 2
 DEEP deep.blood rejected check+build case 41
 DEEP deep.blood rejected check+build case 50
 KITX kit_ext.blood rejected check+build case 16
 KITX kit_ext.blood rejected check+build case 22
 QRYX query_ext.blood rejected check+build case 10
 QRYX query_ext.blood rejected check+build case 20
+QRYX query_ext.blood rejected check+build case 49
+LIVE live.blood rejected check+build case 13
 GFXX gfx_ext.blood rejected check+build case 2
 GFXX gfx_ext.blood rejected check+build case 40
 GPOS font_gpos.blood rejected check+build case 1
@@ -163,39 +192,54 @@ DESKCALC deskcalc.blood rejected check+build case 1114
 REGION region.blood rejected check+build case 503
 LAYOUT layout.blood rejected check+build case 831
 VT500 vt500.blood rejected check+build case 12007
+VT500 vt500.blood rejected check+build case 12018
+AUTH auth.blood rejected check+build case 36
+AAFN aa_font.blood rejected check+build case 12
+AAFN aa_font.blood rejected check+build case 8
+HVIF hvif.blood rejected check+build case 9
+GPOS font_gpos.blood rejected check+build case 22
+GPOS font_gpos.blood rejected check+build case 23
+GPOS font_gpos.blood rejected check+build case 24
+GPOS font_gpos.blood rejected check+build case 25
 GPOS font_gpos.blood rejected check+build case 21
 AUTH auth.blood rejected check+build case 32
 SHARE share.blood rejected check+build case 8
 RASTER raster.blood rejected check+build case 70412
-DESKCALC deskcalc.blood rejected check+build case 1113
+DESKCALC deskcalc.blood rejected check+build case 1114
 VECTOR vector.blood rejected check+build case 44
 KIT kit.blood rejected check+build case 71
 KIT kit.blood rejected check+build case 72
 KIT kit.blood rejected check+build case 78
 KIT kit.blood rejected check+build case 82
+MIX mixer.blood rejected check+build case 5
 MEDIA media.blood rejected check+build case 4
 MEDIA media.blood rejected check+build case 5
 MIX mixer.blood rejected check+build case 3
 MIX mixer.blood rejected check+build case 4
 STREAM channel.blood rejected check+build case 1
+STREAM scanlines.blood rejected check+build case 13
+STREAM scanlines.blood rejected check+build case 10
 STREAM edge.blood rejected check+build case 5
+SESSION documents.blood rejected check+build case 1426
+SESSION documents.blood rejected check+build case 1435
 SESSION session.blood rejected check+build case 1591
 SESSION session.blood rejected check+build case 1596
 TASKS observations.blood rejected check+build case 4
 SESSION documents.blood rejected check+build case 1428
+MEDIA media.blood rejected check+build case 4
 PLAYER player.blood rejected check+build case 2
 PLAYER player.blood rejected check+build case 3
 LETTERBOX pi_present.blood rejected check+build case 2
 LETTERBOX pi_present.blood rejected check+build case 1
 FFI main.blood rejected unauthorized extern service (missing .Ffi capability)
-Rejected 151 faulty builds (150 mutations at check+build and one FFI refusal)
-olo-screen     168887  40a93db35a621985a2c4b2972e51ddc3fdfdefa6af51df68a0111f5be07420c1
-rbd-auth       119061  172780f1ddfe2549b014a97ad8ad0a3ac9c931b5c410b4e9c31528db22edf0f5
-rbd-core       102245  c79e8eb9ba5547cb4b68a068730fb03b37dc0dbabb25459a5402f063be6e0cbc
-rbd-desk       284933  9659200fd7e7bf2e5feb9c3a981b90fd0c415c357adc0d9447c673b915a991b1
-rbd-mldsa      135702  0feb051a6f1bab3f9a8e373cb05db18b47a5fa25ce9946b488dbb9cad34c433f
+Rejected 195 faulty builds (194 mutations at check+build and one FFI refusal)
+olo-screen     168887  f3d2b1ae1a844d51bcd191172d3f0a6d82130b127c5b0a0d49b4f91999a326f2
+rbd-auth       119061  90f3ac22adbd2cf1df455741ba3e8b9044cbdd8615d9b3240e9ff86447c0b3a2
+rbd-core       102245  0423a8f0a86fa4787514dde7121d65276b28b763ffa4ae0e9601fde399c93e4a
+rbd-desk       301557  982223cab6947f20e64e956e8d0baf33dc09a6d486930d8cd6a8cdbc101aad2c
+rbd-mldsa      135686  53c90b357da4b4a9cb2a26c24308faeb30147d38ba27eb834ee9ee53f839dc11
 rbd-pqc        102244  f001982a420e2ef38b8c3bcb2b50d20a761e4e5fcbff867fd324fabd2f73e5b4
-rbd-pqc-wire   135705  9b1ae64703ee6ee7f398ee42daa903b988ec4b1de85a63e2d832d741dd77b34d
-rbd-render     135639  3ca25468a894d3a1e1939bab57f489ceb80fa39f4fe6c90f27d502c5d5310770
-rbd-share      119094  0655a603f6da0c50beecb401031a2d01c6f7bd76d14b3040afb370d0eb7b1134
-rbd-view       234725  fdf6b1015de341e3109b3d9cc4e798a2576778b12d2825d38f4de56f50d38b12
+rbd-pqc-wire   135705  a14cb9d0c8e22186ef7b37be1a783ba688c3e60cad1806298a5b40e66a2674ef
+rbd-render     152151  798de673e7300363ac2a75320d9c4bcfc5a1390f26b4da897f25752bb6141438
+rbd-share      119094  993ec9c42ba5a9d289f0e0395dcf1124fbd2ad71d5a345e4e003137c808fd941
+rbd-view       234789  c1f5ba99f52a6e1eacffb733ea656040f88ac51b834b0d88d6ca2136fb0691ed
