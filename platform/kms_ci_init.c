@@ -231,7 +231,24 @@ static int probe_sntp_loopback(uint32_t *out_utc) {
     return 0;
 }
 
+// A stream read can split either message at any byte. Require both peers
+// to observe the complete exchange, including the response body and EOF.
+static int receive_http_fixture(int fd, const char *expected) {
+    char buf[64];
+    size_t left = strlen(expected);
+    for (;;) {
+        ssize_t n = read(fd, buf, sizeof(buf));
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return n == 0 && left == 0;
+        if ((size_t)n > left || memcmp(buf, expected, (size_t)n) != 0) return 0;
+        expected += n;
+        left -= (size_t)n;
+    }
+}
+
 static int probe_http_loopback(void) {
+    static const char req[] = "GET / HTTP/1.0\r\n\r\n";
+    static const char rep[] = "HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nOK";
     int srv = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (srv < 0) return 0;
     int one = 1; (void)setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
@@ -244,32 +261,24 @@ static int probe_http_loopback(void) {
     if (pid < 0) { close(srv); return 0; }
     if (pid == 0) {
         int c = accept(srv, NULL, NULL);
-        if (c >= 0) {
-            char buf[64]; (void)read(c, buf, sizeof(buf));
-            const char *rep = "HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nOK";
-            (void)write_all_fd(c, rep, strlen(rep));
-            close(c);
-        }
-        close(srv); _exit(0);
+        int sent = c >= 0 && setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &stv, sizeof(stv)) == 0 &&
+                   receive_http_fixture(c, req) && write_all_fd(c, rep, sizeof(rep) - 1) == 0;
+        if (c >= 0) close(c);
+        close(srv);
+        _exit(sent ? 0 : 1);
     }
     close(srv);
     int cli = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     int ok = 0;
     if (cli >= 0) {
-        (void)setsockopt(cli, SOL_SOCKET, SO_RCVTIMEO, &stv, sizeof(stv));
-        if (connect(cli, (struct sockaddr *)&a, sizeof(a)) == 0) {
-            const char *req = "GET / HTTP/1.0\r\n\r\n";
-            if (write_all_fd(cli, req, strlen(req)) == 0) {
-                char buf[128] = {0};
-                ssize_t n;
-                do { n = read(cli, buf, sizeof(buf) - 1); } while (n < 0 && errno == EINTR);
-                ok = (n > 0 && strstr(buf, "200 OK") != NULL);
-            }
-        }
+        ok = setsockopt(cli, SOL_SOCKET, SO_RCVTIMEO, &stv, sizeof(stv)) == 0 &&
+             connect(cli, (struct sockaddr *)&a, sizeof(a)) == 0 &&
+             write_all_fd(cli, req, sizeof(req) - 1) == 0 && shutdown(cli, SHUT_WR) == 0 &&
+             receive_http_fixture(cli, rep);
         close(cli);
     }
-    int st = 0; (void)waitpid_retry(pid, &st);
-    return ok;
+    int st = 0;
+    return waitpid_retry(pid, &st) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0 && ok;
 }
 
 static int write_rbd_wav(const char *path) {

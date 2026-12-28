@@ -23,4 +23,4 @@ for pkg in "$work"/gate-*; do
     blood_in "$pkg" test
     blood_in "$pkg" build --release --emit ir -o ir
 done
-release_child /bin/bash build.sh
+release_child bash build.sh

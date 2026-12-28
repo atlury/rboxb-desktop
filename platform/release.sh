@@ -1,5 +1,11 @@
 #!/bin/bash
 source "$(dirname "${BASH_SOURCE[0]}")/hex.sh"
+# The lock helper enters /bin/bash on Darwin. Prefer the verifier's PATH
+# Bash when the system shell ignores failed [[ ]] assertions under set -e.
+# exec preserves the directory locks and the supervisor's process group.
+if [[ ${1:-} == --locked ]] && (( BASH_VERSINFO[0] < 4 )); then
+    if bash -c '(( BASH_VERSINFO[0] >= 4 ))'; then exec bash "$0" "$@"; fi
+fi
 # Invoke the release driver under a nonblocking directory flock.
 build_locked() {
     local repo=$1 pkg=$2 out=$3 script=$4

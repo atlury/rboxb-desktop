@@ -82,7 +82,7 @@ The [Qt plugin](platform/toolkits/qt.cpp) hosts one fixed-size raster button on 
 
 ## Toolchain
 
-The build and test entry points use Bash 3.2 or newer, `sha256sum` and GNU `timeout` or `gtimeout`. The [source map](tests/COVERAGE.md) lists the commands and their Blood helpers. Keep `rboxb` and `rboxb-services` beside this checkout for integrated builds. The [source loader](platform/rboxb.sh) reads the [pinned revisions](platform/revisions.sh) from their local Git object stores.
+For qualification, put Bash 5 first on `PATH` so failed compound assertions stop the test run, including after acquiring the build lock. The build and test entry points use Bash 3.2 or newer, `sha256sum` and GNU `timeout` or `gtimeout`. The [source map](tests/COVERAGE.md) lists the commands and their Blood helpers. Keep `rboxb` and `rboxb-services` beside this checkout for integrated builds. The [source loader](platform/rboxb.sh) reads the [pinned revisions](platform/revisions.sh) from their local Git object stores.
 
 All builds require Blood dev [`11902ea0`](https://github.com/anomalyco/blood/commit/11902ea066cac203fd4bf16db17514f1760ec324). The [toolchain check](toolchain.sh) checks the compiler and all files in its standard store against pinned SHA-256 digests. The store must contain no symbolic links. On macOS it reads `~/Library/Caches/rboxb/blood-11902ea066cac203fd4bf16db17514f1760ec324`. Linux uses the matching directory under `/cache` on the read-only `rbd-linux-blood` volume.
 
