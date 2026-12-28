@@ -11,8 +11,13 @@ stage=
 count=0
 
 check_failure() {
-    if bounded "$compile_time" "$compiler" "$@" >log 2>&1 || [[ -e bad ]] ||
-        ! grep -Fq invalid_const_expression log; then
+    local status=0
+    bounded "$compile_time" "$compiler" "$@" >log 2>&1 || status=$?
+    if ((status==124 || status>=128)); then
+        cat log >&2
+        fail_build "$scope $1 compiler timeout or signal (status=$status, limit=${compile_time}s)"
+    fi
+    if ((status==0)) || [[ -e bad ]] || ! grep -Fq invalid_const_expression log; then
         cat log >&2
         fail_build "Expected model refusal at $1 in $scope"
     fi

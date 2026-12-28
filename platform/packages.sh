@@ -9,7 +9,12 @@ LAYOUT="$PAINT layout scene"
 SCREEN="$LAYOUT wire display pma extras"
 NATIVE="$SCREEN deskcalc kit compositor apps2 kit_ext ui_desktop"
 compile_time=180
-if [[ $(uname) == Linux ]]; then compile_time=480; fi
+if [[ $(uname) == Linux ]]; then
+    compile_time=480
+    # A full session check can take more than eight minutes in a TCG
+    # guest. Change only the compiler deadline on that CPU model.
+    if grep -Eq '^model name[[:space:]]*:[[:space:]]*QEMU TCG' /proc/cpuinfo; then compile_time=1200; fi
+fi
 
 atlas() {
     local pkg=$1 name=$2 size

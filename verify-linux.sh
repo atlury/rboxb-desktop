@@ -30,7 +30,18 @@ docker run -i --rm --network=none -e BLOOD_THREADS=2 -e BLOOD_JOBS=2 \
         blood_in "$pkg" test
         blood_in "$pkg" build --release --emit ir -o ir
     done
-    bash /work/tests/negative.sh --staged "$tmp"
+    # Staged sources are read-only from here on. Compile their private
+    # mutations alongside the independent ELF targets and join both gates.
+    cleanup_linux() {
+        workers_cancel
+        if [[ -n $media ]]; then rm -rf -- "$media"; fi
+        rm -rf -- "$tmp"
+    }
+    media=
+    workers_init
+    trap "trap \"\" HUP INT TERM; cleanup_linux" EXIT
+    mkdir "$tmp/negative-cache"
+    worker_start "$tmp" exec env BLOOD_CACHE_DIR="$tmp/negative-cache" bash /work/tests/negative.sh --staged "$tmp"
     echo "=== Linux Kernel ==="
     uname -srvm
     sha256sum "$compiler"
@@ -68,8 +79,6 @@ EOF
     # only the two test programs to an unprivileged account in this container.
     if (( EUID == 0 )); then
         media=$(mktemp -d /tmp/rbd-media.XXXXXX)
-        trap "trap \"\" HUP INT TERM; rm -rf -- $tmp $media" EXIT
-        trap "exit 1" HUP INT TERM
         install -m 0555 "$RBD_HOST" "$tmp/bin/rbd-stream" "$media/"
         chmod 0711 "$media"
         HOME=/tmp RBD_HOST="$media/rbd-host" setpriv --reuid=65534 --regid=65534 --clear-groups \
@@ -175,5 +184,6 @@ EOF
     cp /work/platform/perf_simd_bench.c "$tmp/perf_simd_bench.c"
     gcc -O2 -Wall -Wextra -Werror "$tmp/perf_simd_bench.c" -o "$tmp/bin/perf_simd_bench"
     "$tmp/bin/perf_simd_bench"
+    workers_wait
     echo "=== ALL LINUX VM CHECKS PASSED ==="
   '
