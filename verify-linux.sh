@@ -6,9 +6,12 @@ work=$(mktemp -d)
 trap 'trap "" HUP INT TERM; rm -rf -- "$work"' EXIT
 trap "exit 1" HUP INT TERM
 bash "$ROOT/tests/integration_packages.sh" "$work"
-# The host temp directory need not be shared with the Docker VM.
+# Transfer the fixtures over stdin. Private compiler caches grow beyond
+# the overlay space available on small VMs. Reserve a writable scratch
+# filesystem for the run and allow the unprivileged media peer to use it.
 (cd "$work" && COPYFILE_DISABLE=1 tar -cf - gate-session gate-stream gate-player gate-direct) |
-docker run -i --rm --network=none -e BLOOD_THREADS=2 -e BLOOD_JOBS=2 \
+docker run -i --rm --network=none --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=12g \
+  -e BLOOD_THREADS=2 -e BLOOD_JOBS=2 \
   -v rbd-linux-blood:/cache:ro \
   -v "$ROOT:/work:ro" \
   sha256:cc082a4f361a2860c78b194f7fa186546e3d09e1988b8711f970425793a1c4ed bash -euo pipefail -c '
