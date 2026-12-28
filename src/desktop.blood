@@ -55,8 +55,13 @@ fn shelf_rows(mut s: Shelf,m: WmManager) {
     if s.cursor>=s.count { s.cursor=0 }
 }
 
+// Clear the filter and its row selection without resetting the clock or theme.
+fn shelf_reset(s:Shelf,folded:bool,search:bool) -> Shelf {
+    Shelf { night:s.night,minute:s.minute,folded,search }
+}
+
 fn shelf_key(mut s: Shelf,line: [u8]) -> u8 {
-    if std.bytes.eq(line,b"key esc") { s=Shelf { folded:s.folded }; return 0 }
+    if std.bytes.eq(line,b"key esc") { s=shelf_reset(s,s.folded,false); return 0 }
     if std.bytes.eq(line,b"key enter") && s.count>0 { return s.ids[s.cursor] }
     if std.bytes.eq(line,b"key down") && s.count>0 { s.cursor=(s.cursor+1)%s.count }
     else if std.bytes.eq(line,b"key up") && s.count>0 { s.cursor=(s.cursor+s.count-1)%s.count }

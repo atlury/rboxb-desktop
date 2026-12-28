@@ -447,8 +447,8 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 tray.focus=0
                 if mouse.x>=w-184 && mouse.x<w && mouse.y>=0 {
                     let first=if shelf.search { 96 } else { PANEL_TOP+tray_drop(tray) }
-                    if mouse.y<41 && mouse.x>=w-40 { shelf=Shelf { folded:shelf.search || !shelf.folded } }
-                    else if mouse.y<41 { shelf=Shelf { folded:shelf.folded, search: !shelf.search } }
+                    if mouse.y<41 && mouse.x>=w-40 { shelf=shelf_reset(shelf,shelf.search || !shelf.folded,false) }
+                    else if mouse.y<41 { shelf=shelf_reset(shelf,shelf.folded,!shelf.search) }
                     else if shelf.folded && !shelf.search { continue }
                     else if !shelf.search && mouse.y<70 { pick=if mouse.x<w-92 { PANEL_CALENDAR } else { PANEL_CLOCK } }
                     else if !shelf.search && mouse.y<TRAY_TOP { mark=tray_at(w,mouse.x,mouse.y) }
@@ -477,7 +477,7 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                         break
                     }
                     if mouse.target==0 && pick==0 { pick=shortcut_at(w,h,mouse.x,mouse.y) }
-                    shelf=Shelf { folded:shelf.folded }
+                    shelf=shelf_reset(shelf,shelf.folded,false)
                 }
             }
             if !shelf.search && line.len>6 && std.bytes.eq(line[..6],b"click ") {
@@ -495,7 +495,7 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 if transfer && cur!=0 { m.wins[cur.to_u64()-1].desk=desk-1 }
                 else { m.desk=desk-1 }
                 mouse.target=0
-                shelf=Shelf { folded:shelf.folded }
+                shelf=shelf_reset(shelf,shelf.folded,false)
             } else if pick>0 {
                 tray.focus=0
                 let i=pick.to_u64()-1
@@ -511,9 +511,9 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 }
                 m.wins[i].rolled=false
                 let _=wm_mgr_raise(mut m,pick)
-                shelf=Shelf { folded:shelf.folded }
+                shelf=shelf_reset(shelf,shelf.folded,false)
             } else if std.bytes.eq(line,b"tray") {
-                shelf=Shelf {}
+                shelf=shelf_reset(shelf,false,false)
                 tray.focus=if tray.focus==0 { 1u8 } else { 0u8 }
                 tray.hover=0
             } else if tray_key || mark>0 || typing || std.bytes.eq(line,b"down") {}
@@ -541,8 +541,8 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 else { continue }
                 reshape(mut m.wins[i],old)
             } else if std.bytes.eq(line,b"cancel") { mouse.held=false; mouse.target=0 }
-            else if std.bytes.eq(line,b"deskbar") { mouse.target=0; shelf=Shelf { folded:shelf.search || !shelf.folded } }
-            else if std.bytes.eq(line,b"palette") { mouse.target=0; shelf=Shelf { folded:shelf.folded, search: !shelf.search } }
+            else if std.bytes.eq(line,b"deskbar") { mouse.target=0; shelf=shelf_reset(shelf,shelf.search || !shelf.folded,false) }
+            else if std.bytes.eq(line,b"palette") { mouse.target=0; shelf=shelf_reset(shelf,shelf.folded,!shelf.search) }
             else if shelf.search { continue }
             else if std.bytes.eq(line,b"alttab") {
                 let _=wm_mgr_alt_tab(mut m)
@@ -625,6 +625,9 @@ fn document_motion_case(text:[u8],start:u64,key:[u8],want:u64) -> bool {
 // Check every panel at all layout breakpoints, tab geometry, the initial
 // visibility masks and focus transitions when each extra panel is raised.
 fn session_counterexample() -> u64 {
+    let bar=Shelf { night:true, minute:17, folded:true, search:true, used:1, cursor:2, count:3 }
+    let _=shelf_key(mut bar,b"key esc")
+    if !bar.night || bar.minute!=17 || !bar.folded || bar.search || bar.used!=0 || bar.cursor!=0 || bar.count!=0 { return 1442 }
     let prefs=false
     for i:u64 in 0..WATCHED.len {
         if i>0 && WATCHED[i]<=WATCHED[i-1] { return 1595 }

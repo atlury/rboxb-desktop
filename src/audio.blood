@@ -668,6 +668,9 @@ fn audio_counterexample() -> u64 {
     for _: u64 in 0..1024 { let _ = osc_coupled_next(mut co) }
     let co_r = isqrt_u64((co.x * co.x + co.y * co.y).to_u64()).to_i64()
     if co_r < 16200 || co_r > 16500 { return 24 }
+    let edge=CoupledOsc { c_q15:32768, s_q15:0, x:16383 }
+    let _=osc_coupled_next(mut edge)
+    if edge.x!=edge.target_r { return 25 }
     0
 }
 

@@ -372,6 +372,10 @@ fn region_counterexample() -> u64 {
     // Horizontal coalescing check: rect 0 + rect 2 band [0,2) has 1 span [0,6).
     let hmerged = region_union(region_from_rect(rects[0]), region_from_rect(rects[2]))
     if hmerged.band_len != 2 || hmerged.spans[0].x1 != 0 || hmerged.spans[0].x2 != 6 { return 501 }
+    // A single cutter can span a gap between two intervals on the same row.
+    let pair=region_union(region_from_rect(rect_new(0,0,2,1)),region_from_rect(rect_new(4,0,6,1)))
+    let trimmed=region_subtract(pair,region_from_rect(rect_new(1,0,5,1)))
+    if region_area_i64(trimmed)!=2 || region_contains(trimmed,4,0) || !region_contains(trimmed,5,0) { return 510 }
     // Self-subtraction is empty canonical.
     let self_sub = region_subtract(region_from_rect(rects[0]), region_from_rect(rects[0]))
     if !region_eq(self_sub, region_empty()) { return 502 }

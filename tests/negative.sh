@@ -5,6 +5,7 @@ source "$(dirname "$0")/../platform/packages.sh"
 select_compiler
 work=$(mktemp -d "${TMPDIR:-/tmp}/rbd-negative.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
+trap 'exit 1' HUP INT TERM
 stage=
 count=0
 
@@ -81,12 +82,19 @@ player_cases() {
     mutate LETTERBOX pi_present.blood 'if dh==0 { dh=1 }' 'if dh==0 { dh=0 }' 1
 }
 session_cases() {
+    mutate SESSION documents.blood 'document_printable(ch) && aa_char_adv(ch,size)>room' 'ch!=13 && aa_char_adv(ch,size)>room' 1426
+    mutate SESSION documents.blood 'first-=gb_previous(g.buf[..first])' 'first-=1' 1435
     mutate SESSION session.blood 'on_desk(m,win) && !win.rolled' 'on_desk(m,win)' 1591
     mutate SESSION session.blood 'PANEL_ACTIVITY,PANEL_PREFS,PANEL_MEDIA' 'PANEL_ACTIVITY,PANEL_TASKS,PANEL_MEDIA' 1596
     mutate TASKS observations.blood 'word64(out,2)>=253402300800' 'word64(out,2)>=1' 4
     mutate SESSION documents.blood 'if rows>35 { 35u64 }' 'if rows>36 { 36u64 }' 1428
 }
 model_cases() {
+    mutate KIT kit.blood 'c==0xed && w[1]>=0xa0' 'c==0xed && w[1]>0xa0' 11
+    mutate KIT kit.blood 'c==0xf0 && w[1]<0x90' 'c==0xf0 && w[1]<0x80' 11
+    mutate REGION region.blood 'pb = k' 'pb = k + 1' 510
+    mutate AUDIO audio.blood '{ goal-1 } else { goal }' '{ goal } else { goal }' 25
+    mutate CODEC codec_ext.blood 'blen > expected - raw.len()' 'blen >= expected - raw.len()' 3
     mutate VIEW view_main.blood 'n<=1048576' 'n<1048576' 1
     mutate VIEW view_main.blood 'wav_rd_u16_le(data,12)==1280' 'wav_rd_u16_le(data,12)>=1280' 3
     mutate OLOCMD olo_main.blood 'parse_screen(split_tok(line,1))==1' 'parse_screen(split_tok(line,1))<=1' 1
