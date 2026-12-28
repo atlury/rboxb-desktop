@@ -57,7 +57,7 @@ bash platform/host.sh bin/arm64/rbd-host --pi
 bash platform/diagnostics.sh bin/arm64/rboxb
 ```
 
-The session, Terminal and remote builds read [the pinned rboxb tree](https://github.com/atlury/rboxb/tree/16a3863227216d9309064d43303a8b86382ba6e7) from the adjacent Git repository. Local edits and the currently checked out branch do not affect source selection. The compiler and host tools stay on the build machine. The five Terminal programs are installed separately for the trial.
+The session, Terminal and remote builds read [the pinned rboxb tree](https://github.com/atlury/rboxb/tree/ff76775d4d39894d22c5104f353cec8b1b83ce83) from the adjacent Git repository. Local edits and the currently checked out branch do not affect source selection. The compiler and host tools stay on the build machine. The five Terminal programs are installed separately for the trial.
 
 [diagnostics.sh](diagnostics.sh) probes the target headers, checks the ARM64 utmp layout and uses CLOCK_BOOTTIME for uptime. The build links the pinned CLI Blood stdio callback before the Blood runtime and checks that each tool reports a write error with stdout closed. It requires qemu-aarch64 in the build container. To cross-build additional read-only tools for testing, specify their names and a separate output directory. For example, run `bash platform/diagnostics.sh bin/arm64/probes ps findmnt lsblk`. Test programs outside Terminal are never added to its allowlist.
 
@@ -174,3 +174,9 @@ Renderers have a 32-descriptor limit, a 96 MiB address-space limit and an ARM64 
 ## Optional VC4 game window
 
 See [VC4.md](VC4.md) for the game-side adapter, loader requirement, session modes and frame ownership. The standard USB script continues to launch the ordinary desktop. The [session results](../RESULTS-SESSION.txt) separate physical measurements from headless tests. The [follow-up review](REVIEW-c12458a.md) records changes to the desktop, services and trial launcher.
+
+## Isolated AArch64 smoke test on Apple silicon
+
+Run `bash tests/arm_guest.sh BIN FIXTURES` with the AArch64 desktop programs and all eight workers in BIN, plus the five Terminal applets in BIN/rboxb. The test uses QEMU with HVF. It boots without networking, shared directories or a persistent disk. It runs the six component checks, compares five golden frames, exercises the worker help entry points and checks the Terminal commands. The physical launcher tests above still cover board devices, sound and graphics.
+
+Supply a trusted uncompressed ARM64 Linux Image named `kernel`, a static `busybox`, and the target libraries `ld-linux-aarch64.so.1`, `libc.so.6`, `libm.so.6`, `libgcc_s.so.1`, `libdrm.so.2` and `libasound.so.2` in FIXTURES. The test logs hashes of the files used. The qualification run used Debian bookworm's linux-image-6.1.0-59-arm64 6.1.195-1 and busybox-static 1.35.0-4+deb12u1+b1, with the libraries from the pinned ARM64 builder. These files are local test dependencies.

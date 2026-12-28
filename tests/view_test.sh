@@ -15,9 +15,17 @@ gate() (
     { printf RBS1; block shell; le32 "$(length valid)"; } >desk
     cat desk valid >both
     printf '\013\026\041\377%.0s' 1 2 3 4 >expected
-    for f in valid both; do timed 3 "$viewer" <"$f" | cmp - expected; done
-    count=0
-    for ((i=0;i<44;i++)); do head -c "$i" valid >invalid; bad_view 3 invalid; count=$((count+1)); done
+    # Keep launch failures distinct from rendering a short frame. Allow
+    # for the OS to validate the newly linked viewer on its first launch.
+    timed 15 "$viewer" <valid >frame
+    cmp frame expected
+    timed 3 "$viewer" <both >frame
+    cmp frame expected
+    # BSD head rejects a zero byte count. Exercise the empty prefix explicitly.
+    : >invalid
+    bad_view 3 invalid
+    count=1
+    for ((i=1;i<44;i++)); do head -c "$i" valid >invalid; bad_view 3 invalid; count=$((count+1)); done
     { cat valid; printf x; } >invalid; bad_view 3 invalid
     { head -c 43 valid; printf x; } >invalid; bad_view 3 invalid
     { printf RBV2; tail -c +5 valid; } >invalid; bad_view 3 invalid

@@ -2,7 +2,7 @@ namespace rbd
 
 pub fn main() -> u8 needs { std.sys.Stdio } {
     let gate = THEME_OK.to_u8() + REGION_OK.to_u8() + LAYOUT_OK.to_u8() + SCENE_OK.to_u8()
-        + FONT_OK.to_u8() + RASTER_OK.to_u8() + VECTOR_OK.to_u8()
+        + FONT_OK.to_u8() + RASTER_OK.to_u8() + DRAWING_OK.to_u8() + VECTOR_OK.to_u8()
         + WIRE_OK.to_u8() + DISPLAY_OK.to_u8()
         + DESKCALC_OK.to_u8() + VT500_OK.to_u8() + QUERY_OK.to_u8() + DESK_OK.to_u8()
         + AUTH_OK.to_u8() + SHARE_OK.to_u8() + PQC_OK.to_u8() + LINUX_OK.to_u8()
@@ -15,6 +15,6 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         + AAFN_OK.to_u8() + UIIC_OK.to_u8() + UIDS_OK.to_u8()
         + BRTK_OK.to_u8() + SBOX_OK.to_u8() + OLOL_OK.to_u8()
         + ENTP_OK.to_u8() + PERF_OK.to_u8()
-    let msg = "rboxb-desktop passed 45 finite gates for theme region layout scene font raster vector wire display deskcalc vt500 query desk auth share pqc linux pma kit tile atlas hvif extras live audio comp apps2 bfs codec live24 deep kitx qryx gfxx gpos ddyn dmn aafn uiic uids brtk sbox olol entp perf\n"
+    let msg = "rboxb-desktop passed 46 finite gates for theme region layout scene font raster drawing vector wire display deskcalc vt500 query desk auth share pqc linux pma kit tile atlas hvif extras live audio comp apps2 bfs codec live24 deep kitx qryx gfxx gpos ddyn dmn aafn uiic uids brtk sbox olol entp perf\n"
     try { std.sys.Stdio.write_out(msg)?; gate } catch { std.sys.IoError { .. } => 1 }
 }

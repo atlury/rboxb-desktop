@@ -3,9 +3,10 @@ set -euo pipefail
 umask 077
 source "$(dirname "$0")/../platform/packages.sh"
 select_compiler
+work=
+workers_init
+trap 'trap "" HUP INT TERM; workers_cancel; if [[ $work ]]; then rm -rf -- "$work"; fi' EXIT
 work=$(mktemp -d "${TMPDIR:-/tmp}/rbd-negative.XXXXXXXX")
-trap 'trap "" HUP INT TERM; rm -rf -- "$work"' EXIT
-trap 'exit 1' HUP INT TERM
 stage=
 count=0
 
@@ -16,7 +17,9 @@ check_failure() {
         fail_build "Expected model refusal at $1 in $scope"
     fi
 }
-mutate() {
+run_mutation() {
+    local dir=$1
+    shift
     local scope=$1 target=rbd-core gate=
     case $scope in
         MEDIA|MIX|STREAM) gate=stream ;;
@@ -28,7 +31,6 @@ mutate() {
         KEMENC) target=rbd-pqc-wire ;;
     esac
     if [[ $scope == MEDIA && ${6:-} == player ]]; then gate=player; fi
-    local dir=$work/pkg
     mkdir "$dir"
     if [[ -n $stage ]]; then cp -R "$stage/gate-$gate/." "$dir/"
     else prepare_package "$dir" "${gate:-$target}"; fi
@@ -42,7 +44,22 @@ mutate() {
         echo "$scope $2 rejected check+build case $actual"
     )
     rm -rf -- "$dir"
+}
+
+# Keep at most three private compilations in flight. Publish witness
+# reports in request order, even when the compiler finishes out of order.
+reported=0
+flush_mutations() {
+    workers_wait
+    while ((reported<count)); do
+        reported=$((reported+1))
+        cat "$work/$reported.log"
+    done
+}
+mutate() {
     count=$((count+1))
+    worker_start "$work" run_mutation "$work/pkg.$count" "$@" >"$work/$count.log"
+    if ((count-reported==3)); then flush_mutations; fi
 }
 ffi_refusal() (
     mkdir "$work/ffi"
@@ -268,6 +285,8 @@ model_cases() {
 case $#:$* in
     0:)
         model_cases; stream_cases; session_cases; player_cases
+        flush_mutations
+        [[ $reported == 194 ]] || fail_build "Incomplete mutation set ($reported)"
         ffi_refusal
         echo "Rejected $((count+1)) faulty builds ($count mutations at check+build and one FFI refusal)" ;;
     1:--stream) stream_cases ;;
@@ -278,3 +297,4 @@ case $#:$* in
         stream_cases; session_cases; player_cases ;;
     *) fail_build 'usage: negative.sh [--stream|--session|--player|--staged DIR]' ;;
 esac
+flush_mutations

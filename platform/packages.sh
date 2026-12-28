@@ -158,26 +158,21 @@ prepare_package() {
 # Only invoke this function inside a private, discarded package. Diagnostic
 # replays must neutralize every co-resident gate before evaluating one witness.
 stage_replay_guard() {
-    local scope=$1 call= entry= model= file match ns owner
+    local scope=$1 call= entry= model= ns owner
     local type='(Verified|MediaProof|PlayerVerified|StreamProof)'
     local guard="^const ([A-Za-z0-9_]+)_OK:[[:blank:]]*$type[[:blank:]]*=[[:blank:]]*$type"'\(([a-zA-Z0-9_]+_counterexample\(\))\)'
     [[ $scope =~ ^[A-Z0-9_]+$ ]] || fail_build 'Invalid replay scope'
-    for file in *.blood; do
-        if grep -Eq '^pub fn main\(' "$file"; then
-            [[ -z $entry ]] || fail_build 'Multiple replay entry points'
-            entry=$file
-        fi
-        if grep -Eq "$guard" "$file"; then
-            match=$(sed -nE "s/$guard.*/\\1 \\4/p" "$file" | sed -n "s/^$scope //p")
-            if [[ -n $match ]]; then
-                [[ -z $call && $match != *$'\n'* ]] || fail_build "Ambiguous replay guard $scope"
-                call=$match; model=$file
-            fi
-            sed -E "s/$guard/const \\1_OK: \\2 = \\2(0)/" "$file" >guard.tmp
-            mv guard.tmp "$file"
-        fi
-    done
-    [[ -n $entry && -n $call ]] || fail_build "Missing replay entry for $scope"
+    # Scan the package once per pattern. The old per-file loop forked several
+    # hundred utilities per witness. Reject ambiguous names before editing.
+    entry=$(grep -El '^pub fn main\(' *.blood) || fail_build "Missing replay entry for $scope"
+    model=$(grep -El "^const ${scope}_OK:" *.blood) || fail_build "Missing replay model $scope"
+    [[ $entry != *$'\n'* && $model != *$'\n'* ]] || fail_build "Ambiguous replay files for $scope"
+    call=$(sed -nE "s/$guard.*/\\1 \\4/p" "$model" | sed -n "s/^$scope //p")
+    [[ -n $call && $call != *$'\n'* ]] || fail_build "Missing or ambiguous replay guard $scope"
+    # A nonempty backup suffix works with BSD and GNU sed alike. These
+    # copies and their backups live only in the private witness package.
+    sed -E -i.replay "s/$guard/const \\1_OK: \\2 = \\2(0)/" *.blood
+    rm -f -- *.blood.replay
     if ! grep -Fq .Stdio package.blood; then
         sed -E 's/(caps:[[:blank:]]*\[)/\1.Stdio, /' package.blood >guard.tmp
         grep -Fq .Stdio guard.tmp || fail_build 'Missing package capabilities'

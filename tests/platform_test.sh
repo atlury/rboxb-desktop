@@ -265,7 +265,7 @@ if [[ -z ${RBD_ORACLE:-} ]]; then fixture noise 1 0 </dev/null >/dev/null; fi
 fixture synthesize </dev/null | fixture sweep
 # First half at x=0, second half at x=5. Also test truncation by one byte.
 for left in 0 5; do
-    { head -c "$left" /dev/zero | tr '\000' '\140'
+    { if ((left)); then head -c "$left" /dev/zero | tr '\000' '\140'; fi
       head -c 32 /dev/zero | tr '\000' '\350'
       head -c "$((1888-left))" /dev/zero | tr '\000' '\220'
     } >"$work/row"
