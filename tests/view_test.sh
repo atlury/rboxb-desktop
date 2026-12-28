@@ -1,5 +1,6 @@
 #!/bin/bash
 source "$(dirname "$0")/desktop_io.sh"
+source "$test_dir/../platform/hex.sh"
 scratch
 rect() {
     local edge=${2:-2}
@@ -50,7 +51,7 @@ tree() {
 emit_view() {
     local payload=$work/frame
     if [[ $fmt == rgba ]]; then
-        digest "$payload" | xxd -r -p >"$work/hash"
+        digest_bytes "$payload" >"$work/hash"
         payload=$work/hash
     fi
     printf '%s %s %s %s %s\n' "$fmt" "$1" "$w" "$h" "$(length "$payload")"
@@ -183,7 +184,7 @@ check_views() {
             defaults=1
             continue
         fi
-        digest "$work/pixels" | xxd -r -p >"$work/actual"
+        digest_bytes "$work/pixels" >"$work/actual"
         matched=exact
         if ! cmp -s "$work/actual" "$work/hashes/$tag"; then matched='live data differs'; fi
         printf '%s %d vs %d %s\n' "$tag" "$n" "$(length "$work/pixels")" "$matched"

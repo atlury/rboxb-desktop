@@ -1,6 +1,7 @@
 #!/bin/bash
 source "$(dirname "$0")/fixtures.sh"
 source "$suite/random.sh"
+source "$desktop/platform/hex.sh"
 oracle=$1
 run() { bounded 15 "$oracle" "$@"; }
 seed_rng 20261224
@@ -8,7 +9,7 @@ lengths=(0 1 2 3 31 32 71 72 73 135 136 137 167 168 169 272 336 512)
 for ((idx=0;idx<32;idx++)); do choose 601; lengths+=("$rand"); done
 for n in "${lengths[@]}"; do
     random_bytes "$n"
-    xxd -r -p <<<"$hex" >"$work/input"
+    hex_bytes "$hex" >"$work/input"
     fixture hashes <"$work/input" >"$work/ref"
     for mode in sha3-256 sha3-512 shake128 shake256; do run "$mode" "$hex"; done >"$work/got"
     same "$work/ref" "$work/got"
@@ -17,7 +18,7 @@ for ((idx=0;idx<5;idx++)); do
     random_bytes 32; d=$hex
     random_bytes 32; z=$hex
     random_bytes 32; m=$hex
-    xxd -r -p <<<"$d$z$m" | fixture reference >"$work/ref"
+    hex_bytes "$d$z$m" | fixture reference >"$work/ref"
     run mlkem "$d" "$z" "$m" >"$work/got"
     [[ $(wc -l <"$work/got") -eq 6 ]]
     same "$work/ref" "$work/got"

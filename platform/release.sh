@@ -1,4 +1,5 @@
 #!/bin/bash
+source "$(dirname "${BASH_SOURCE[0]}")/hex.sh"
 # Invoke the release driver under a nonblocking directory flock.
 build_locked() {
     local repo=$1 pkg=$2 out=$3 script=$4
@@ -22,7 +23,7 @@ fingerprint() (
     done | {
         while IFS= read -r -d '' file; do
             printf '%s' "$file"
-            sha256sum <"$file" | cut -c1-64 | xxd -r -p
+            digest_bytes "$file"
         done
     } | sha256sum | cut -d' ' -f1
 )
