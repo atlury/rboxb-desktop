@@ -1,10 +1,11 @@
 #!/bin/bash
 # QEMU monitor exercises for the disposable dual-head KMS image.
 source "$(dirname "$0")/../tests/fixtures.sh"
-socket=$1 log=$2 ppm0=$3 ppm1=$4 out0=$5 out1=$6
+socket=$1 log=$2 ppm0=$3 ppm1=$4 out0=$5 out1=$6 vm=$7
 pin=$(bash "$desktop/toolchain.sh")
 export PATH="$pin:$PATH" BLOOD_STD_STORE="$pin/std-store"
 for ((i=0;i<400;i++)); do
+    kill -0 "$vm" 2>/dev/null || fail_build 'QEMU exited before scanout'
     if [[ -f $log ]]; then
         if grep -Fq '[RBD-KMS-FAIL]' "$log"; then tail -c 2000 "$log" >&2; exit 1; fi
         if grep -Fq '[RBD-KMS-SCANOUT-READY]' "$log"; then break; fi
@@ -28,21 +29,31 @@ exec 7>"$work/request" 8<"$work/reply"
 IFS= read -r -t 10 greeting <&8
 [[ $greeting == *'"QMP"'* ]]
 qmp() {
-    local line
+    local line rc left end=$((SECONDS+10))
     printf '{"execute":"%s"%s}\n' "$1" "${2:-}" >&7
-    while IFS= read -r -t 10 line <&8; do
+    while ((SECONDS<end)); do
+        left=$((end-SECONDS))
+        ((left>0)) || break
+        if IFS= read -r -t "$left" line <&8; then :
+        else
+            rc=$?
+            # Bash 3.2 also returns 1 on timeout. Only an early EOF on quit
+            # can stand in for a reply, and the parent still verifies VM exit.
+            [[ $1 == quit && $rc == 1 && $SECONDS -lt $end ]]
+            return
+        fi
         if [[ $line == *'"error"'* ]]; then fail_build "$line"; fi
         if [[ $line == *'"return"'* ]]; then return; fi
     done
-    [[ $1 == quit ]]
+    fail_build "QMP $1 timed out"
 }
 capture() {
     local head=$1 path=$2 dst=$3
     [[ $path != *'"'* && $path != *'\'* && $path != *$'\n'* ]]
     qmp screendump ",\"arguments\":{\"filename\":\"$path\",\"device\":\"gpu0\",\"head\":$head}"
-    fixture ppm "$head" <"$path" >"$dst"
+    fixture ppm "$head" 7>&- 8<&- <"$path" >"$dst"
     if [[ $head == 0 ]]; then
-        fixture rgb <"$dst" >"$4"
+        fixture rgb 7>&- 8<&- <"$dst" >"$4"
         printf '  head 0 captured: %s (1280x800, %dB)\n' "$4" "$(size "$4")"
     fi
 }
@@ -55,6 +66,7 @@ press() {
 frames() {
     local end=$((SECONDS+8)) n
     while ((SECONDS<end)); do
+        kill -0 "$vm" 2>/dev/null || fail_build 'QEMU exited during redraw'
         if grep -Fq '[RBD-KMS-FAIL]' "$log"; then exit 1; fi
         n=$(grep -Fc '[RBD-KMS-REDRAW]' "$log" || :)
         if [[ $n == "$1" ]]; then return; fi

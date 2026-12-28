@@ -5,6 +5,7 @@
 #   - virtio-sound-pci ALSA /dev/snd/pcmC0D0p
 #   - Cold reboot verifying /data/rbd.wav, user.beos.type xattr, and .olo-bfs.jnl survived!
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/../toolchain.sh"
 stop_boot_child() {
   local qpid=$1 tick limit=$2
   if [[ -n $qpid ]]; then
@@ -21,20 +22,42 @@ stop_qemu() {
   stop_boot_child "$qpid" 10
   qpid=''
 }
+wait_qemu() {
+  local tick status=0
+  for ((tick=0;tick<100;tick++)); do
+    if ! kill -0 "$qpid" 2>/dev/null; then
+      wait "$qpid" 2>/dev/null || status=$?
+      qpid=''
+      return "$status"
+    fi
+    sleep .1
+  done
+  stop_qemu
+  echo 'QEMU did not exit after quit' >&2
+  return 1
+}
 run_qmp() {
+  local grace
+  grace=$(child_budget "$qmp_ticks")
   launching=1
-  "$@" </dev/null &
+  set -m
+  RB_CLEANUP_TICKS=$grace "$@" </dev/null &
   qmp_pid=$!
+  set +m
   launching=0
   if ((pending)); then exit "$pending"; fi
   local status=0
   wait "$qmp_pid" || status=$?
+  if ((status)); then stop_group "$qmp_pid" "$qmp_ticks"; fi
   qmp_pid=''
   return "$status"
 }
 cleanup() {
   trap '' HUP INT TERM
-  stop_boot_child "$qmp_pid" 35
+  if [[ $qmp_pid ]]; then
+    stop_group "$qmp_pid" "$qmp_ticks"
+    wait "$qmp_pid" 2>/dev/null || :
+  fi
   stop_qemu
   rm -rf -- "$WORK"
 }
@@ -44,6 +67,7 @@ boot_interrupt() {
   if ((launching==0)); then exit "$pending"; fi
 }
 boot_init() {
+  qmp_ticks=$(cleanup_budget 90)
   qmp_pid=''
   qpid=''
   launching=0

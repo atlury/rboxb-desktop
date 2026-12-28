@@ -4,6 +4,7 @@ set -eu
 ROOT=$(cd "$(dirname "$0")" && pwd -P)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+trap "exit 1" HUP INT TERM
 bash "$ROOT/tests/integration_packages.sh" "$work"
 # The host temp directory need not be shared with the Docker VM.
 (cd "$work" && COPYFILE_DISABLE=1 tar -cf - gate-session gate-stream gate-player gate-direct) |
@@ -14,6 +15,7 @@ docker run -i --rm --network=none -e BLOOD_THREADS=2 -e BLOOD_JOBS=2 \
     compiler=$(bash /work/toolchain.sh)
     tmp=$(mktemp -d /tmp/rbd-linux.XXXXXX)
     trap "rm -rf $tmp" EXIT
+    trap "exit 1" HUP INT TERM
     export HOME="$tmp" XDG_CACHE_HOME="$tmp/.cache"
     unset BLOOD_STD_SNAPSHOT BLOOD_DB
     export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
@@ -67,6 +69,7 @@ EOF
     if (( EUID == 0 )); then
         media=$(mktemp -d /tmp/rbd-media.XXXXXX)
         trap "rm -rf -- $tmp $media" EXIT
+        trap "exit 1" HUP INT TERM
         install -m 0555 "$RBD_HOST" "$tmp/bin/rbd-stream" "$media/"
         chmod 0711 "$media"
         HOME=/tmp RBD_HOST="$media/rbd-host" setpriv --reuid=65534 --regid=65534 --clear-groups \

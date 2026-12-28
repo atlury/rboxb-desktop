@@ -8,6 +8,7 @@ mkdir -p "$1"
 out=$(cd "$1" && pwd -P)
 work=$(mktemp -d "${TMPDIR:-/tmp}/rbd-services.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
+trap "exit 1" HUP INT TERM
 pinned_sources "$services" "$SERVICE_REV" "$work" build.sh toolchain.sh src
 grep -Fxq "APPLET_REV=$APPLET_REV" "$work/build.sh" || fail_build 'Mismatched applet revision'
 case $2 in

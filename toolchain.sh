@@ -85,7 +85,7 @@ cleanup_budget() {
     printf '%d\n' "$ticks"
 }
 child_budget() {
-    if (($1>30)); then echo "$(($1-20))"
+    if (($1>40)); then echo "$(($1-20))"
     elif (($1>1)); then echo "$(($1/2))"
     else echo 1
     fi
@@ -103,7 +103,10 @@ stop_group() {
 # A timeout must signal the entire command, including a shell's current
 # foreground job. Wait in a separate supervisor that can forward cancellation
 # even when called from another supervised group. Preserve redirected stdin.
-bounded() (
+bounded() ( bounded_child "$@" )
+# For callers already inside a disposable shell (including command substitution).
+# Own the monitor here so the waiting shell cannot die ahead of its cleanup.
+bounded_child() {
     local ticks grace
     ticks=$(cleanup_budget 90)
     grace=$(child_budget "$ticks")
@@ -124,7 +127,7 @@ bounded() (
         if [[ $pending ]]; then wait "$monitor" 2>/dev/null || :; exit "$pending"; fi
     fi
     exit "$status"
-)
+}
 # The wrapper owns its child's process group. Forward signals to all
 # foreground stages, then let the child finish cleanup before removing files.
 release_interrupt() {
@@ -153,7 +156,9 @@ release_child() {
     if [[ -n $release_pending ]]; then release_interrupt "$release_pending"; fi
     local status=0
     wait "$release_pid" || status=$?
+    trap '' HUP INT TERM
     if ((status!=0)); then stop_group "$release_pid" "$release_ticks"; fi
+    release_pid=''
     exit "$status"
 }
 # Parallel build loops opt in to worker supervision. Each
@@ -194,25 +199,25 @@ worker_start() {
     if ((worker_pending)); then workers_interrupt "$worker_pending"; fi
 }
 workers_wait() {
-    local pid i=0
-    for pid in ${worker_pids[@]+"${worker_pids[@]}"}; do
+    local pid i
+    for i in ${worker_pids[@]+"${!worker_pids[@]}"}; do
+        pid=${worker_pids[i]}
         # A failure leaves this group and its peers tracked for EXIT.
         wait "$pid" || return 1
         unset 'worker_pids[i]'
-        i=$((i+1))
     done
     worker_pids=()
 }
 workers_cancel() {
     trap '' HUP INT TERM
-    local pid tick active
+    local pid tick active limit=${worker_ticks:-0}
     for pid in ${worker_pids[@]+"${worker_pids[@]}"}; do
         kill -TERM -- "-$pid" 2>/dev/null || :
         kill -CONT -- "-$pid" 2>/dev/null || :
     done
     # A leader can exit before its compiler or linker. Probe the group
     # through the grace period and reap only the recorded direct children.
-    for ((tick=0;tick<worker_ticks;tick++)); do
+    for ((tick=0;tick<limit;tick++)); do
         active=0
         for pid in ${worker_pids[@]+"${worker_pids[@]}"}; do
             if kill -0 -- "-$pid" 2>/dev/null; then active=1; break; fi

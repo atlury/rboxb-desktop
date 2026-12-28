@@ -53,19 +53,21 @@ fn kem_msg_encode(m32: [u8; 32]) -> [u64; 256] {
     let p: [u64; 256] = [0u64; 256]
     for i: u64 in 0..256 {
         let bit = (m32[i / 8] >> (i & 7).to_u8()) & 1
-        p[i] = if bit != 0 { 1665 } else { 0 }
+        p[i] = bit.to_u64() * 1665
     }
     p
+}
+
+fn kem_msg_bit(c: u64) -> u8 {
+    // Compress_1 on a reduced coefficient, using the same rounding as Compress_4.
+    ((((c << 2) + KEM_Q) / (2 * KEM_Q)) & 1).to_u8()
 }
 
 fn kem_msg_decode(p: [u64; 256]) -> [u8; 32] {
     let m: [u8; 32] = [0u8; 32]
     for i: u64 in 0..256 {
         let c = p[i] % KEM_Q
-        // Distance to 1665 strictly less than distance to 0/3329 => bit 1.
-        let d1 = if c >= 1665 { c - 1665 } else { 1665 - c }
-        let d0 = if c <= 1664 { c } else { KEM_Q - c }
-        if d1 < d0 { m[i / 8] = m[i / 8] | (1u8 << (i & 7).to_u8()) }
+        m[i / 8] |= kem_msg_bit(c) << (i & 7).to_u8()
     }
     m
 }
@@ -197,8 +199,20 @@ fn kem_keygen(d32: [u8; 32], z32: [u8; 32]) -> KemKeyPair {
     kp
 }
 
+// Retain the validated coefficients for the subsequent product.
+fn kem_read_ek(ek: [u8; 1184], mut t_hat: [[u64; 256]; 3]) -> bool {
+    for i: u64 in 0..3 {
+        let tblk: [u8; 384] = [0u8; 384]
+        for b: u64 in 0..384 { tblk[b] = ek[i * 384 + b] }
+        let ti: [u64; 256] = [0u64; 256]
+        if !kem_decode12_checked(tblk, mut ti) { return false }
+        t_hat[i] = ti
+    }
+    true
+}
+
 // Compute inner K-PKE.Encrypt of m32 using ek and coins r32 (u0,u1,u2,v).
-fn kem_encrypt_pke(ek: [u8; 1184], m32: [u8; 32], r32: [u8; 32], mut ct: [u8; 1088]) -> bool {
+fn kem_encrypt_pke(ek: [u8; 1184], t_hat: [[u64; 256]; 3], m32: [u8; 32], r32: [u8; 32], mut ct: [u8; 1088]) {
     let zetas = KEM_TWIDDLES
     let rho: [u8; 32] = [0u8; 32]
     for b: u64 in 0..32 { rho[b] = ek[1152 + b] }
@@ -232,12 +246,7 @@ fn kem_encrypt_pke(ek: [u8; 1184], m32: [u8; 32], r32: [u8; 32], mut ct: [u8; 10
             ct[off + 3] = (((c2 >> 4) & 63) | ((c3 & 3) << 6)).to_u8()
             ct[off + 4] = ((c3 >> 2) & 255).to_u8()
         }
-        // Accumulate t_hat[i] * r_hat[i] for v.
-        let tblk: [u8; 384] = [0u8; 384]
-        for b: u64 in 0..384 { tblk[b] = ek[i * 384 + b] }
-        let ti: [u64; 256] = [0u64; 256]
-        if !kem_decode12_checked(tblk, mut ti) { return false }
-        v_acc = kem_poly_add(v_acc, kem_mul_ntt(ti, r_hat[i]))
+        v_acc = kem_poly_add(v_acc, kem_mul_ntt(t_hat[i], r_hat[i]))
     }
     kem_intt(mut v_acc, zetas)
     let e2 = kem_poly_from_seed(r32, 6)
@@ -249,24 +258,19 @@ fn kem_encrypt_pke(ek: [u8; 1184], m32: [u8; 32], r32: [u8; 32], mut ct: [u8; 10
         let c1 = (((v_acc[2 * g + 1] << 5) + KEM_Q) / (2 * KEM_Q)) & 15
         ct[960 + g] = (c0 | (c1 << 4)).to_u8()
     }
-    true
 }
 
 // Exact FIPS 203 Algorithm 17 ML-KEM-768.Encaps (validates ek modulus < 3329 per §7.2!).
 fn kem_encaps(ek: [u8; 1184], m32: [u8; 32]) -> KemEncap {
-    for i: u64 in 0..3 {
-        let tblk: [u8; 384] = [0u8; 384]
-        for b: u64 in 0..384 { tblk[b] = ek[i * 384 + b] }
-        let ti: [u64; 256] = [0u64; 256]
-        if !kem_decode12_checked(tblk, mut ti) { return KemEncap {} } // zeroed ct/ss, ok=false
-    }
+    let t_hat = [[0u64; 256]; 3]
+    if !kem_read_ek(ek, mut t_hat) { return KemEncap {} }
     let hek = sha3_256(ek)
     let kr = kem_g_mh(m32, hek)
     let ss: [u8; 32] = [0u8; 32]
     let r32: [u8; 32] = [0u8; 32]
     for i: u64 in 0..32 { ss[i] = kr[i]; r32[i] = kr[32 + i] }
     let ct = [0u8; 1088]
-    if !kem_encrypt_pke(ek, m32, r32, mut ct) { return KemEncap {} }
+    kem_encrypt_pke(ek, t_hat, m32, r32, mut ct)
     KemEncap { ok: true, ct, ss }
 }
 
@@ -332,7 +336,9 @@ fn kem_decaps(dk: [u8; 2400], ct: [u8; 1088]) -> [u8; 32] {
     let r_prime: [u8; 32] = [0u8; 32]
     for i: u64 in 0..32 { k_prime[i] = kr_p[i]; r_prime[i] = kr_p[32 + i] }
     let ct_prime = [0u8; 1088]
-    let valid = kem_encrypt_pke(ek, m_prime, r_prime, mut ct_prime)
+    let t_hat = [[0u64; 256]; 3]
+    let valid = kem_read_ek(ek, mut t_hat)
+    if valid { kem_encrypt_pke(ek, t_hat, m_prime, r_prime, mut ct_prime) }
     let diff = if valid { 0u8 } else { 1u8 }
     for i: u64 in 0..1088 { diff = diff | (ct[i] ^ ct_prime[i]) }
     let z: [u8; 32] = [0u8; 32]
@@ -539,7 +545,7 @@ fn pqc_wire_open_v2(k: WireKeysV2, pkt: [u8], last_seq: u64, mut plain_out: std.
 }
 
 fn kem_encoding_counterexample() -> u64 {
-    // 1..5: Exact ByteEncode_12 -> ByteDecode_12 roundtrip + out-of-range rejection.
+    // 1..2: Exact ByteEncode_12 -> ByteDecode_12 roundtrip + out-of-range rejection.
     let poly: [u64; 256] = [0u64; 256]
     for i: u64 in 0..256 { poly[i] = (i * 13 + 5) % KEM_Q }
     let enc: [u8; 384] = [0u8; 384]
@@ -549,6 +555,24 @@ fn kem_encoding_counterexample() -> u64 {
     // Inject invalid coeff 3329 (0xD01) into first slot -> MUST reject.
     enc[0] = 0x01; enc[1] = 0x0d
     if kem_decode12_checked(enc, mut dec) { return 2 }
+    for c: u64 in 0..KEM_Q {
+        let d1 = if c >= 1665 { c - 1665 } else { 1665 - c }
+        let d0 = if c <= 1664 { c } else { KEM_Q - c }
+        if (kem_msg_bit(c) == 1) != (d1 < d0) { return 3 + c }
+    }
+    for block: u64 in 0..8 {
+        let bytes = [0u8; 32]
+        for j: u64 in 0..32 { bytes[j] = (block * 32 + j).to_u8() }
+        let p = kem_msg_encode(bytes)
+        let back = kem_msg_decode(p)
+        for j: u64 in 0..32 {
+            if back[j] != bytes[j] { return 3400 + block * 32 + j }
+            for k: u64 in 0..8 {
+                let set = (bytes[j] & (1u8 << k.to_u8())) != 0
+                if p[8*j+k] != (if set { 1665u64 } else { 0u64 }) { return 3700 + block * 32 + j }
+            }
+        }
+    }
 
     0
 }

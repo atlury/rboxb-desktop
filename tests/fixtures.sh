@@ -14,7 +14,7 @@ fixture() {
         pkg=$(mktemp -d "$work/pkg.XXXXXXXX")
         export RBD_ORACLE=$pkg/oracle
         cp "$suite"/oracle/*.blood "$pkg/"
-        (cd "$pkg" && bounded 120 "$compiler" build --release --opt z -o "$RBD_ORACLE" >&2)
+        (cd "$pkg" && bounded_child 120 "$compiler" build --release --opt z -o "$RBD_ORACLE" >&2)
     fi
     "$RBD_ORACLE" "$@"
 }

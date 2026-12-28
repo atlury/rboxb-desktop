@@ -10,6 +10,7 @@ out=$(cd "$(dirname "$1")" && pwd -P)/${1##*/}
 [[ ! -d $out ]]
 pkg=$(mktemp -d "$(dirname "$out")/.host.XXXXXXXX")
 trap 'rm -rf -- "$pkg"' EXIT
+trap "exit 1" HUP INT TERM
 cp "$platform"/host/*.blood "$pkg/"
 if [[ ${2:-} == --pi || $(uname) == Linux ]]; then
     cp "$platform"/host/linux/*.blood "$pkg/"

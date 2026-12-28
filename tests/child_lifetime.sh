@@ -32,11 +32,19 @@ case $2 in
         boot_init
         start_qemu /bin/bash ../probe
         wait "$qpid" ;;
-    qmp)
+    qmp|fixture)
         source "$1/platform/full-qemu-ci.sh"
         boot_init
         start_qemu /bin/bash -c 'echo "$$" >vm; exec sleep 30'
-        run_qmp /bin/bash ../probe ;;
+        if [[ $2 == qmp ]]; then run_qmp /bin/bash ../probe
+        else
+            run_qmp /bin/bash -c '
+                source "$1"
+                trap "exit 143" TERM
+                trap ": >clean" EXIT
+                (bounded_child 120 /bin/bash ../probe)
+            ' qmp "$1/toolchain.sh"
+        fi ;;
     release)
         trap 'rmdir "$WORK"' EXIT
         release_child /bin/bash ../supervisor "$1" workers ;;
@@ -52,7 +60,7 @@ case $2 in
         workers_wait ;;
 esac
 SUPERVISOR
-for kind in boot qmp release bounded; do
+for kind in boot qmp fixture release bounded; do
     mkdir -p "$work/$kind/active"
     cd "$work/$kind"
     export WORK=$PWD/active
@@ -68,7 +76,8 @@ for kind in boot qmp release bounded; do
     if [[ $rc != 143 || ! -f stopped || -d $WORK ]]; then cat log >&2; exit 1; fi
     IFS= read -r child <ready
     if kill -0 "$child" 2>/dev/null; then exit 1; fi
-    if [[ $kind == qmp ]]; then
+    if [[ $kind == fixture ]]; then [[ -f clean ]]; fi
+    if [[ $kind == qmp || $kind == fixture ]]; then
         IFS= read -r vm <vm
         if kill -0 "$vm" 2>/dev/null; then exit 1; fi
     fi
@@ -76,6 +85,7 @@ done
 
 # Escalate a stubborn worker before the outer release kills its coordinator.
 (
+    trap 'exit 1' HUP INT TERM
     cd "$work"
     mkdir stubborn
     cd stubborn

@@ -87,6 +87,7 @@ arm_link() (
     local app
     app=$(mktemp "$out.XXXXXXXX")
     trap 'rm -rf -- "$dir"; rm -f -- "$app"' EXIT
+    trap "exit 1" HUP INT TERM
     mkdir "$dir/objs"
     blood_in "$pkg" check
     if [[ $name == rbd-session ]]; then blood_in "$pkg" test; fi
@@ -115,6 +116,7 @@ arm_link() (
 set -eu
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
+trap "exit 1" HUP INT TERM
 cd "$d"
 tar xf -
 aarch64-linux-gnu-gcc -Os -mcpu=cortex-a53 -Wall -Werror -Wextra -Wmissing-prototypes -D_FORTIFY_SOURCE=2 \
@@ -131,6 +133,7 @@ LINK
 set -eu
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
+trap "exit 1" HUP INT TERM
 cd "$d"
 tar xf -
 startup=
@@ -166,6 +169,7 @@ arm_program() (
     local name=$1 out=$2 pkg
     pkg=$(mktemp -d "${TMPDIR:-/tmp}/rbd-a53.XXXXXXXX")
     trap 'rm -rf -- "$pkg"' EXIT
+    trap "exit 1" HUP INT TERM
     prepare_package "$pkg" "$name"
     arm_link "$pkg" "$out" "$name"
 )

@@ -20,6 +20,7 @@ out=$(cd "$out" && pwd -P)
 if ((pi)); then arm_program "$name" "$out/$name"; exit; fi
 pkg=$(mktemp -d "$out/.stage.XXXXXXXX")
 trap 'rm -rf -- "$pkg"' EXIT
+trap "exit 1" HUP INT TERM
 link_package "$pkg" "$name"
 blood_in "$pkg" check
 if [[ $name == rbd-stream* ]]; then blood_in "$pkg" test; fi
