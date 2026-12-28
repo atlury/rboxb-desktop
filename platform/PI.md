@@ -2,6 +2,12 @@
 
 Use the data USB port and an already authorized Bootstrapo management channel. The board can remain headless. The launcher is site-local. Keep credentials, host pins and device addresses outside this repository. The headless checks require no boot edits, persistent installation, DRM master, keyboard or mouse. The optional USB trial takes over one HDMI output.
 
+## December 28 hardware run
+
+The Zero 2 W Rev 1.0 ran Linux 7.2.11-zero2w-r48 on AArch64 with 4 KiB pages. The staged programs ran under an unprivileged account. Seven golden PNGs, live output and a private agent action passed. Both 1280×800 Vulkan nearest-neighbour comparisons matched exactly. The ALSA clock reported 24,016 played frames in 500,062 µs.
+
+The session exercised all 27 applications with 19 filtered brokers and eight broker-free clients. HDMI PCM continued while the renderer was suspended and reached frame 20 in 13 commits. A separate 18-second foreground trial validated 1920×1080 at 60 Hz and recorded five page flips. The timed trial restored the previous desktop service. Its running state and original bundle checksum were verified before the private trial directory was removed. This was a live trial on the existing installation. Fresh-media installation and unattended endurance were outside this run.
+
 ## Build
 
 Start with the verified compiler and reference binaries from `sh verify.sh`. On the build host select the same pinned Blood and standard store. Provide Apple Clang with an AArch64 backend and Docker with a Linux x86-64 builder. Review the [builder recipe](arm64.Dockerfile) and retain the approved image ID. Reuse that ID for repeat links. Rebuilding can change transitive packages.
@@ -58,7 +64,7 @@ bash platform/diagnostics.sh bin/arm64/rboxb
 bash platform/diagnostics.sh bin/arm64/private chroot
 ```
 
-The session, Terminal and remote builds read [the pinned rboxb tree](https://github.com/atlury/rboxb/tree/d4dea732a3a474b2267971b749d73c7fa1a4e22c) from the adjacent Git repository. Local edits and the currently checked out branch do not affect source selection. The compiler and host tools stay on the build machine. The five Terminal programs are installed separately for the trial.
+The session, Terminal and remote builds read [the pinned rboxb tree](https://github.com/atlury/rboxb/tree/dcfff17edd3b216dfd7abe995ce2c495548a6d1e) from the adjacent Git repository. Local edits and the currently checked out branch do not affect source selection. The compiler and host tools stay on the build machine. The five Terminal programs are installed separately for the trial.
 
 [diagnostics.sh](diagnostics.sh) probes the target headers, checks the ARM64 utmp layout and uses CLOCK_BOOTTIME for uptime. The build links the pinned CLI Blood stdio callback before the Blood runtime and checks that each tool reports a write error with stdout closed. It requires qemu-aarch64 in the build container. To cross-build additional read-only tools for testing, specify their names and a separate output directory. For example, run `bash platform/diagnostics.sh bin/arm64/probes ps findmnt lsblk`. Test programs outside Terminal are never added to its allowlist.
 
