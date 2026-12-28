@@ -23,6 +23,17 @@ if test -e rbd-audio || test -L rbd-audio; then
     test "$(stat -c '%u:%h:%a' rbd-audio)" = 0:1:755
     must="$must rbd-audio"
 fi
+# BusyBox chpst accepts one group. Use the pinned operator-only applet
+# when staged, keeping it outside the five programs offered by Terminal.
+if test -e private/chroot || test -L private/chroot; then
+    test -f private/chroot && test ! -L private/chroot || exit 1
+    test "$(stat -c '%u:%a' private)" = 0:700
+    test "$(stat -c '%u:%h:%a' private/chroot)" = 0:1:700
+    must="$must private/chroot"
+    set -- "$PWD/private/chroot" --userspec=nobody:video --groups=input,audio /
+else
+    set -- chpst -u nobody:video:input:audio
+fi
 test -f SHA256SUMS && test ! -L SHA256SUMS || exit 1
 # Reject NULs before the shell reads individual records.
 test "$(wc -c <SHA256SUMS)" -eq "$(tr -d '\000' <SHA256SUMS | wc -c)"
@@ -45,6 +56,18 @@ for tool in uname date id uptime whoami; do
     test "$(stat -c '%u:%a' "rboxb/$tool")" = 0:755
     grep -q "  rboxb/$tool\$" SHA256SUMS
 done
+# Test the actual credential transition before taking down the old desktop.
+uid=$(id -u nobody)
+test "$uid" -ne 0
+setpriv --nnp "$@" /bin/sh -ec '
+    test "$(id -u)" = "$1" && test "$(id -gn)" = video || exit 1
+    groups=$(id -Gn)
+    for g in input audio; do
+        case " $groups " in *" $g "*) ;; *) exit 1 ;; esac
+    done
+    for g in $groups; do case $g in video|input|audio) ;; *) exit 1 ;; esac; done
+    grep -q "^NoNewPrivs:[[:space:]]*1$" /proc/self/status
+' probe "$uid" 9>&- || { echo "trial user or device groups unavailable" >&2; exit 1; }
 test "$(cat /sys/class/net/usb0/carrier)" = 1
 if test -p private/control; then unlink private/control; fi
 mkfifo private/control
@@ -138,8 +161,6 @@ for i in $(seq 1 15); do
             child=
             return "$rc"
         }
-        uid=$(id -u nobody)
-        test "$uid" -ne 0
         if ! test -e "$home"; then mkdir -m 700 "$home"; chmod 755 "$home"; fi
         test -d "$home" && test ! -L "$home" || exit 1
         test "$(stat -c %u "$home")" = 0
@@ -163,7 +184,7 @@ for i in $(seq 1 15); do
         esac
         # Each launcher execs its successor. Arm the parent-death guard
         # in the unprivileged session after the last UID change.
-        run setpriv --nnp chpst -u nobody:video:input:audio sh -c \
+        run setpriv --nnp "$@" /bin/sh -c \
             'cd "$1" && exec "$2" --trial "$3" "$4"' trial \
             "$home" "$PWD/rbd-session" "$$" "$duration" 9>&- <>private/control
         exit 0

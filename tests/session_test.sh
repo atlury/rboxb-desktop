@@ -38,7 +38,8 @@ filtered() {
 service() {
     local pid=$1 absent=${2:-0} path rows child ack
     for path in /proc/[0-9]*/status; do
-        if ! rows=$(<"$path"); then continue; fi
+        # Short-lived helpers can exit between the glob and the status read.
+        if ! { rows=$(<"$path"); } 2>/dev/null; then continue; fi
         [[ $'\n'$rows$'\n' == *$'\nPPid:\t'"$pid"$'\n'* && $'\n'$rows$'\n' == *$'\nName:\trbd-service\n'* ]] || continue
         [[ $absent == 0 ]] || { echo "Unexpected broker for $pid" >&2; exit 1; }
         child=${path#/proc/}; child=${child%/status}

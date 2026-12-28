@@ -162,18 +162,27 @@ cat >"$work/launch/args" <<'ARGS'
 home=$PWD
 duration=18
 run() {
-    test "$#" = 13
-    test "$1" = setpriv
-    test "$6" = sh
-    shift 5
+    test "$1" = setpriv && test "$2" = --nnp || exit 1
+    shift 2
+    case $1 in
+        chpst) test "$2 $3" = "-u nobody:video:input:audio"; shift 3 ;;
+        "$PWD/private/chroot") test "$2 $3 $4" = "--userspec=nobody:video --groups=input,audio /"; shift 4 ;;
+        *) exit 1 ;;
+    esac
+    test "$#" = 8 && test "$1" = /bin/sh || exit 1
     "$@" &
     child=$!
     wait "$child"
 }
 ARGS
-sed -n '/^        run setpriv /,/private\/control$/p' "$trial" >>"$work/launch/args"
-(cd "$work/launch" && bounded 5 sh -eu args)
-[[ $(cat "$work/launch/launched") == ok ]]
+for launcher in chpst private/chroot; do
+    cp "$work/launch/args" "$work/launch/invoke"
+    grep -F "set -- " "$trial" | grep -F "$launcher" >>"$work/launch/invoke"
+    sed -n '/^        run setpriv /,/private\/control$/p' "$trial" >>"$work/launch/invoke"
+    (cd "$work/launch" && bounded 5 sh -eu invoke)
+    [[ $(cat "$work/launch/launched") == ok ]]
+    rm "$work/launch/launched"
+done
 sed -n '/^        run() {/,/^        }$/p' "$trial" >"$work/run"
 cat >>"$work/run" <<'RUN'
 stopping=0 child= duration=$1

@@ -3,12 +3,12 @@
 set -euo pipefail
 source "$(dirname "$0")/arm64.sh"
 terminal='uname id whoami date uptime'
-tools="$terminal tar zip unzip rb-seal ps lsblk findmnt free vmstat iostat lsusb ip ss rfkill ntpdig ssh ssh-keygen gpgv zpk"
+tools="$terminal chroot tar zip unzip rb-seal ps lsblk findmnt free vmstat iostat lsusb ip ss rfkill ntpdig ssh ssh-keygen gpgv zpk"
 [[ $# -ge 1 ]] || fail_build "usage: $0 --check | OUT [$tools]"
 out=$1; shift
 if [[ $out == --check ]]; then
     [[ $# == 0 ]]
-    set -- uptime
+    set -- uptime chroot
 else
     select_compiler
     mkdir -p "$out"
@@ -62,7 +62,7 @@ fi
 for name do
     pkg=$(mktemp -d "$work/applet.XXXXXXXX")
     bash "$work/packages/stage.sh" linux "$name" "$pkg" aarch64
-    if [[ " $terminal tar zip unzip " != *" $name "* ]]; then
+    if [[ " $terminal chroot tar zip unzip " != *" $name "* ]]; then
         { echo 'namespace rb'
           sed -nE '/^const O_(DIRECTORY|NOFOLLOW):/{s/^const O_/const /;s/DIRECTORY:/DIR_ONLY:/;p;}' "$RBOX_ABI"
         } >"$pkg/open_flags.blood"

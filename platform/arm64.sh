@@ -82,12 +82,12 @@ check_session_abi() (
     grep -hE '^[[:space:]]*declare[[:space:]].*@"?rbd_' "$@" | sort -u | diff -u <(sort -u "$expected") -
 )
 arm_link() (
-    local pkg=$1 out=$2 name=$3 startup=${4:-} help=${5:-} ir dir shard libs= expected=0 script
+    local pkg=$1 out=$2 name=$3 startup=${4:-} help=${5:-} ir shard libs= expected=0 write_error=1 script
     dir=$(mktemp -d "${TMPDIR:-/tmp}/rbd-link.XXXXXXXX")
-    local app
-    app=$(mktemp "$out.XXXXXXXX")
-    trap 'trap "" HUP INT TERM; rm -rf -- "$dir"; rm -f -- "$app"' EXIT
+    app=
+    trap 'trap "" HUP INT TERM; rm -rf -- "$dir"; if [[ $app ]]; then rm -f -- "$app"; fi' EXIT
     trap "exit 1" HUP INT TERM
+    app=$(mktemp "$out.XXXXXXXX")
     mkdir "$dir/objs"
     blood_in "$pkg" check
     if [[ $name == rbd-session ]]; then blood_in "$pkg" test; fi
@@ -101,6 +101,7 @@ arm_link() (
     done
     if [[ -n $startup ]]; then cp "$startup" "$dir/objs/stdio.obj"; fi
     case $name in
+        chroot) write_error=125 ;;
         rbd-view) expected=1 ;;
         rbd-present|rbd-present-ipc)
             cp "$platform/client-abi/rbd_client.c" "$dir/objs/bridge.c"
@@ -128,7 +129,7 @@ cat app
 LINK
 )
     else
-        script=$(printf 'libs=%s\nexpected=%s\nargs=%s\n' "$libs" "$expected" "$help"
+        script=$(printf 'libs=%s\nexpected=%s\nwrite_error=%s\nargs=%s\n' "$libs" "$expected" "$write_error" "$help"
             cat <<'LINK'
 set -eu
 d=$(mktemp -d)
@@ -150,7 +151,7 @@ test "$rc" = "$expected"
 if test -n "$startup"; then
     rc=0
     qemu-aarch64 -L /usr/aarch64-linux-gnu -cpu cortex-a53 ./app $args </dev/null >&- 2>/dev/null || rc=$?
-    test "$rc" = 1
+    test "$rc" = "$write_error"
 fi
 cat app
 LINK
@@ -166,7 +167,7 @@ LINK
     printf '%s %d\n' "$name" "$(wc -c <"$out")"
 )
 arm_program() (
-    local name=$1 out=$2 pkg
+    local name=$1 out=$2
     pkg=$(mktemp -d "${TMPDIR:-/tmp}/rbd-a53.XXXXXXXX")
     trap 'trap "" HUP INT TERM; rm -rf -- "$pkg"' EXIT
     trap "exit 1" HUP INT TERM
