@@ -101,7 +101,7 @@ fn pma_find(p: PackedArray, attr: u32, val: u64) -> u32 {
         }
         let s = p.slots[probe]
         if pma_key_eq(s, target) { return s.arena_off }
-        if pma_key_lt(s, target) { lo = probe + 1 } else { hi = probe }
+        if pma_key_lt(s, target) { lo = probe + 1 } else { hi = mid }
     }
     PMA_EMPTY
 }

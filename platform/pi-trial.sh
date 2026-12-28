@@ -93,7 +93,7 @@ restore() {
     echo "restore pending" >&2
     exit 1
 }
-trap restore EXIT
+trap 'trap "" HUP INT TERM; restore' EXIT
 trap stop_trial HUP INT TERM
 if test -f "$home/documents.img"; then
     test "$(stat -c '%u:%a' "$home")" = 0:755

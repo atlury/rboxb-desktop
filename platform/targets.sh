@@ -11,7 +11,7 @@ compile_target() (
     printf 'BUILT %s (%dB) %s\n' "$2" "$(wc -c <"$binary")" "$(sha_file "$binary")"
 )
 workers_init
-trap workers_cancel EXIT
+trap 'trap "" HUP INT TERM; workers_cancel' EXIT
 for ((i=0; i<${#targets[@]}; i+=3)); do
     for name in "${targets[@]:i:3}"; do
         worker_start "$1" compile_target "$1" "$name" >"$1/$name.log"

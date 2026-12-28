@@ -5,7 +5,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 MODE=${1:-desk}
 umask 077
 work=$(mktemp -d "${TMPDIR:-/tmp}/rbd-preview.XXXXXXXX")
-trap 'rm -rf -- "$work"' EXIT
+trap 'trap "" HUP INT TERM; rm -rf -- "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 OUT="$work/preview.png"
 case "$MODE" in

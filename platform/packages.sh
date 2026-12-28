@@ -213,7 +213,7 @@ blood_in() (
     local dir=$1 output scope
     shift
     cd "$dir"
-    if ! output=$(bounded "$compile_time" "$compiler" "$@" 2>&1); then
+    if ! output=$(bounded_child "$compile_time" "$compiler" "$@" 2>&1); then
         printf '%s\n' "$output" >&2
         if [[ $output == *invalid_const_expression* ]]; then
             if scope=$(replay_scope "$output"); then

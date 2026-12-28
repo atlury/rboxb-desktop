@@ -327,18 +327,14 @@ fn kem_decaps(dk: [u8; 2400], ct: [u8; 1088]) -> [u8; 32] {
     }
     let m_prime = kem_msg_decode(kem_poly_sub(v, s_dot_u))
     // Fujisaki-Okamoto re-encryption check + constant-time implicit rejection.
-    let ek: [u8; 1184] = [0u8; 1184]
-    for b: u64 in 0..1184 { ek[b] = dk[1152 + b] }
-    let hek: [u8; 32] = [0u8; 32]
-    for b: u64 in 0..32 { hek[b] = dk[2336 + b] }
-    let kr_p = kem_g_mh(m_prime, hek)
+    let kr_p = kem_g_mh(m_prime, hek_want)
     let k_prime: [u8; 32] = [0u8; 32]
     let r_prime: [u8; 32] = [0u8; 32]
     for i: u64 in 0..32 { k_prime[i] = kr_p[i]; r_prime[i] = kr_p[32 + i] }
     let ct_prime = [0u8; 1088]
     let t_hat = [[0u64; 256]; 3]
-    let valid = kem_read_ek(ek, mut t_hat)
-    if valid { kem_encrypt_pke(ek, t_hat, m_prime, r_prime, mut ct_prime) }
+    let valid = kem_read_ek(ek_chk, mut t_hat)
+    if valid { kem_encrypt_pke(ek_chk, t_hat, m_prime, r_prime, mut ct_prime) }
     let diff = if valid { 0u8 } else { 1u8 }
     for i: u64 in 0..1088 { diff = diff | (ct[i] ^ ct_prime[i]) }
     let z: [u8; 32] = [0u8; 32]
@@ -588,6 +584,23 @@ fn pqc_wire_counterexample() -> u64 {
     let m32: [u8; 32] = [0x5au8; 32]
     let kp = kem_keygen(d32, z32)
     let cap = kem_encaps(kp.ek, m32)
+    if !cap.ok { return 13 }
+    let rejected=kem_reject_j(z32,cap.ct)
+    for block:u64 in 0..3 {
+        // Noncanonical encoding of the modulus in the first coefficient.
+        let off=block*384
+        let invalid_ek=kp.ek
+        invalid_ek[off]=1;invalid_ek[off+1]=(invalid_ek[off+1]&240)|13
+        if kem_encaps(invalid_ek,m32).ok { return 14 }
+        let embedded=kp.dk
+        let digest=sha3_256(invalid_ek)
+        for i:u64 in 0..1184 { embedded[1152+i]=invalid_ek[i] }
+        for i:u64 in 0..32 { embedded[2336+i]=digest[i] }
+        if !digest_eq(kem_decaps(embedded,cap.ct),rejected) { return 15 }
+        let invalid_sk=kp.dk
+        invalid_sk[off]=1;invalid_sk[off+1]=(invalid_sk[off+1]&240)|13
+        if !digest_eq(kem_decaps(invalid_sk,cap.ct),rejected) { return 16 }
+    }
     let ss_bob = kem_decaps(kp.dk, cap.ct)
     if !digest_eq(cap.ss, ss_bob) { return 10 }
     // Fujisaki-Okamoto implicit rejection: flipping 1 ciphertext byte yields different secret!

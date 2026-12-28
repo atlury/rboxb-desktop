@@ -4,6 +4,7 @@ namespace rbd
 // Calls pure Blood bfs_wal.blood + query_ext.blood directly against real Linux files & xattrs!
 
 extern service TrkSys {
+    fn random(limit: u32) -> u32 = "arc4random_uniform"
     fn open_file(path: std.ffi.CStr, flags: i32, mode: u32) -> i32 fails { std.os.Errno } = "open"
     fn flock_fd(fd: i32, op: i32) -> i32 fails { std.os.Errno } = "flock"
     fn fsetxa(fd: i32, name: std.ffi.CStr, val: [u8], flags: i32) -> i32 fails { std.os.Errno } = "fsetxattr"
@@ -51,17 +52,26 @@ fn unlock_and_close(lfd: i32) needs { TrkSys } {
     let _ = TrkSys.close_fd(lfd)
 }
 
-fn run_tracker_live() needs { TrkSys, std.mem.Arena } fails { std.os.Errno, std.Malformed } {
+fn run_tracker_live() needs { TrkSys, std.os.Libc, std.mem.Arena } fails { std.os.Errno, std.Malformed } {
+    let nonce=TrkSys.random(4294967295)
+    let dir="/tmp/rbd-tracker-$nonce"
+    let lock_p=std.ffi.CStr.from_bytes("$dir/wal.bin.lock")?
+    let p=std.ffi.CStr.from_bytes("$dir/wal.bin")?
+    let tmp_p=std.ffi.CStr.from_bytes("$dir/wal.bin.tmp")?
+    let tx_p=std.ffi.CStr.from_bytes("$dir/atomic.wal")?
+    // Exclusive creation is the ownership check. Never reuse a stale tree.
+    std.os.mkdir_bytes(dir,448)?
+    defer std.os.rmdir_bytes(dir)?
+    defer { let _=TrkSys.unlink_p(lock_p); let _=TrkSys.unlink_p(p)
+        let _=TrkSys.unlink_p(tmp_p); let _=TrkSys.unlink_p(tx_p) }
     // O_RDWR | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK (2|64|512|131072|524288|2048).
     let open_flags = 2 | 64 | 512 | 131072 | 524288 | 2048
     let lock_flags = 2 | 64 | 131072 | 524288 | 2048
     let dir_flags = 0 | 65536 | 524288 // O_RDONLY | O_DIRECTORY | O_CLOEXEC
-    let lock_p = std.ffi.CStr.from_bytes(b"/tmp/rbd-tracker-wal.bin.lock")?
     let lfd = TrkSys.open_file(lock_p, lock_flags, 384)?
     let lk_ok = try { let _ = TrkSys.flock_fd(lfd, 2)?; true } catch { std.os.Errno { .. } => false }
     if !lk_ok { let _ = TrkSys.close_fd(lfd); fail std.os.Errno { code: 11 } }
 
-    let p = std.ffi.CStr.from_bytes(b"/tmp/rbd-tracker-wal.bin")?
     let fd = try { TrkSys.open_file(p, open_flags, 384)? } catch { std.os.Errno { code } => { unlock_and_close(lfd); fail std.os.Errno { code } } }
 
     let k = std.ffi.CStr.from_bytes(b"user.beos.type")?
@@ -93,8 +103,6 @@ fn run_tracker_live() needs { TrkSys, std.mem.Arena } fails { std.os.Errno, std.
     if cres.written != 1 || cres.overflow || compacted.len() != valid_len {
         let _ = TrkSys.close_fd(fd); unlock_and_close(lfd); fail std.os.Errno { code: 5 }
     }
-    let tmp_p = std.ffi.CStr.from_bytes(b"/tmp/rbd-tracker-wal.bin.tmp")?
-    let _ = TrkSys.unlink_p(tmp_p) // clear stale tmp from prior test run before O_EXCL
     let tmp_flags = 2 | 64 | 128 | 131072 | 524288 // O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC
     let tfd = try { TrkSys.open_file(tmp_p, tmp_flags, 384)? } catch { std.os.Errno { code } => { let _ = TrkSys.close_fd(fd); unlock_and_close(lfd); fail std.os.Errno { code } } }
     // Preserve user.beos.type xattr across atomic rename onto new inode!
@@ -111,7 +119,7 @@ fn run_tracker_live() needs { TrkSys, std.mem.Arena } fails { std.os.Errno, std.
     let ren_ok = try { let _ = TrkSys.rename_p(tmp_p, p)?; true } catch { std.os.Errno { .. } => false }
     if !ren_ok { let _ = TrkSys.unlink_p(tmp_p); unlock_and_close(lfd); fail std.os.Errno { code: 5 } }
     // fsync parent directory so atomic rename is durable across power loss!
-    let dir_p = std.ffi.CStr.from_bytes(b"/tmp")?
+    let dir_p = std.ffi.CStr.from_bytes(dir)?
     let dfd = try { TrkSys.open_file(dir_p, dir_flags, 0)? } catch { std.os.Errno { code } => { unlock_and_close(lfd); fail std.os.Errno { code } } }
     let _ = try { TrkSys.fsync_fd(dfd)? } catch { std.os.Errno { .. } => 0 }
     let _ = TrkSys.close_fd(dfd)
@@ -128,7 +136,6 @@ fn run_tracker_live() needs { TrkSys, std.mem.Arena } fails { std.os.Errno, std.
 
     // Real on-disk ARIES atomic multi-attr transaction rollback + CRC-32C check!
     if crc32c_castagnoli(b"123456789") != 0xe3069283u32 { unlock_and_close(lfd); fail std.os.Errno { code: 5 } }
-    let tx_p = std.ffi.CStr.from_bytes(b"/tmp/rbd-tracker-atomic.wal")?
     let txfd = try { TrkSys.open_file(tx_p, open_flags, 384)? } catch { std.os.Errno { code } => { unlock_and_close(lfd); fail std.os.Errno { code } } }
     let tx = std.bytes.Bytes.new()
     wal_v2_init(mut tx)

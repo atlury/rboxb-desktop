@@ -9,7 +9,7 @@ location=$(checked_compiler)
 RBD_LEAN=$(checked_lean "${RBD_LEAN:-}")
 export RBD_LEAN
 work=$(mktemp -d "${TMPDIR:-/tmp}/rbd-verify.XXXXXXXX")
-trap 'rm -rf -- "$work"' EXIT
+trap 'trap "" HUP INT TERM; rm -rf -- "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 export HOME="$work" XDG_CACHE_HOME="$work/.cache" BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
 unset BLOOD_STD_SNAPSHOT BLOOD_DB BLOOD_CC BLOOD_PKG_CACHE

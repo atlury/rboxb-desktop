@@ -9,7 +9,8 @@ source "$here/../packages.sh"
 select_compiler
 umask 077
 pkg=$(mktemp -d "$here/.bake.XXXXXXXX")
-trap 'rm -rf -- "$pkg"' EXIT
+trap 'trap "" HUP INT TERM; rm -rf -- "$pkg"' EXIT
+trap 'exit 1' HUP INT TERM
 cp "$here/bake.blood" "$pkg/"
 cat >"$pkg/package.blood" <<'PACKAGE'
 Package { name:"atlas",entry:"atlas.main",caps:[.Env,.Stdio],

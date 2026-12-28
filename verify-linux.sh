@@ -3,7 +3,7 @@
 set -eu
 ROOT=$(cd "$(dirname "$0")" && pwd -P)
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+trap 'trap "" HUP INT TERM; rm -rf -- "$work"' EXIT
 trap "exit 1" HUP INT TERM
 bash "$ROOT/tests/integration_packages.sh" "$work"
 # The host temp directory need not be shared with the Docker VM.
@@ -14,7 +14,7 @@ docker run -i --rm --network=none -e BLOOD_THREADS=2 -e BLOOD_JOBS=2 \
   sha256:cc082a4f361a2860c78b194f7fa186546e3d09e1988b8711f970425793a1c4ed bash -euo pipefail -c '
     compiler=$(bash /work/toolchain.sh)
     tmp=$(mktemp -d /tmp/rbd-linux.XXXXXX)
-    trap "rm -rf $tmp" EXIT
+    trap "trap \"\" HUP INT TERM; rm -rf $tmp" EXIT
     trap "exit 1" HUP INT TERM
     export HOME="$tmp" XDG_CACHE_HOME="$tmp/.cache"
     unset BLOOD_STD_SNAPSHOT BLOOD_DB
@@ -68,7 +68,7 @@ EOF
     # only the two test programs to an unprivileged account in this container.
     if (( EUID == 0 )); then
         media=$(mktemp -d /tmp/rbd-media.XXXXXX)
-        trap "rm -rf -- $tmp $media" EXIT
+        trap "trap \"\" HUP INT TERM; rm -rf -- $tmp $media" EXIT
         trap "exit 1" HUP INT TERM
         install -m 0555 "$RBD_HOST" "$tmp/bin/rbd-stream" "$media/"
         chmod 0711 "$media"
@@ -144,7 +144,7 @@ EOF
     mkdir -p "$dtk"
     for m in check font bfs_wal query_ext; do cp "/work/src/$m.blood" "$dtk/$m.blood"; done
     cp /work/tests/rbd_tracker_live.blood "$dtk/main.blood"
-    printf "Package { name: \"rbd\", entry: \"rbd.main\", caps: [.Stdio, .Fs], ffi: Ffi { symbols: [\"open\", \"flock\", \"fsetxattr\", \"fgetxattr\", \"fsync\", \"rename\", \"unlink\", \"write\", \"read\", \"lseek\", \"close\"] } }\n" > "$dtk/package.blood"
+    printf "Package { name: \"rbd\", entry: \"rbd.main\", caps: [.Stdio, .Fs], ffi: Ffi { symbols: [\"arc4random_uniform\",\"open\", \"flock\", \"fsetxattr\", \"fgetxattr\", \"fsync\", \"rename\", \"unlink\", \"write\", \"read\", \"lseek\", \"close\"] } }\n" > "$dtk/package.blood"
     (cd "$dtk" && blood check >/dev/null && blood build --release --opt z -o "$tmp/bin/rbd-tracker-live" >/dev/null)
     "$tmp/bin/rbd-tracker-live"
     echo "=== Cross-Arch Bit-Identical Golden PNG Check (macOS arm64 vs Linux x86_64) ==="

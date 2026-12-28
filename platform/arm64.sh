@@ -86,7 +86,7 @@ arm_link() (
     dir=$(mktemp -d "${TMPDIR:-/tmp}/rbd-link.XXXXXXXX")
     local app
     app=$(mktemp "$out.XXXXXXXX")
-    trap 'rm -rf -- "$dir"; rm -f -- "$app"' EXIT
+    trap 'trap "" HUP INT TERM; rm -rf -- "$dir"; rm -f -- "$app"' EXIT
     trap "exit 1" HUP INT TERM
     mkdir "$dir/objs"
     blood_in "$pkg" check
@@ -115,7 +115,7 @@ arm_link() (
         script=$(cat <<'LINK'
 set -eu
 d=$(mktemp -d)
-trap 'rm -rf "$d"' EXIT
+trap 'trap "" HUP INT TERM; rm -rf "$d"' EXIT
 trap "exit 1" HUP INT TERM
 cd "$d"
 tar xf -
@@ -132,7 +132,7 @@ LINK
             cat <<'LINK'
 set -eu
 d=$(mktemp -d)
-trap 'rm -rf "$d"' EXIT
+trap 'trap "" HUP INT TERM; rm -rf "$d"' EXIT
 trap "exit 1" HUP INT TERM
 cd "$d"
 tar xf -
@@ -168,7 +168,7 @@ LINK
 arm_program() (
     local name=$1 out=$2 pkg
     pkg=$(mktemp -d "${TMPDIR:-/tmp}/rbd-a53.XXXXXXXX")
-    trap 'rm -rf -- "$pkg"' EXIT
+    trap 'trap "" HUP INT TERM; rm -rf -- "$pkg"' EXIT
     trap "exit 1" HUP INT TERM
     prepare_package "$pkg" "$name"
     arm_link "$pkg" "$out" "$name"

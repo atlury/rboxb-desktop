@@ -32,6 +32,22 @@ fn check_surface()->bool needs { SurfaceFixture,std.os.Libc,std.sys.Fs } fails {
         std.SharedRwPin.release(move pin)
         if !ok { return false }
     }
+    // Match the private framebuffer on a clipped row, retaining both ends.
+    for night in [false,true] {
+        let local=fb_new(6,2,bg)
+        fb_fill_rect(mut fb,clip,clip,bg)
+        let sky=rect_new(1,-2,5,3)
+        paint_sky(mut local,night,sky)
+        paint_sky(mut fb,night,sky)
+        if fb.failed || local.failed { return false }
+        let .Some(pin)=fb.surface.try_pin() else { return false }
+        let ok=true
+        for i:u64 in 0..12 {
+            if pin.load_u32_le(4*i).to_u64()!=wav_rd_u32_le(local.pixels.view_of(),4*i) { ok=false }
+        }
+        std.SharedRwPin.release(move pin)
+        if !ok { return false }
+    }
     true
 }
 pub fn main()->u8 needs { std.os.Libc,std.sys.Fs } {

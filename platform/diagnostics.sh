@@ -17,7 +17,7 @@ if [[ $# == 0 ]]; then set -- $terminal; fi
 for name do [[ " $tools " == *" $name "* ]] || fail_build "Unknown diagnostic $name"; done
 umask 077
 work=$(mktemp -d "${TMPDIR:-/tmp}/rbd-diagnostics.XXXXXXXX")
-trap 'rm -rf -- "$work"' EXIT
+trap 'trap "" HUP INT TERM; rm -rf -- "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 pinned_sources "$cli" "$APPLET_REV" "$work" toolchain.sh src linux packages vendor zpk
 if [[ $out == --check ]]; then
@@ -54,7 +54,7 @@ _Static_assert(sizeof(struct utmp)==400 && offsetof(struct utmp,ut_type)==0 &&
 ARM
 } | builder 30 sh -ec 'set -eu
 d=$(mktemp -d)
-trap '\''rm -rf "$d"'\'' EXIT
+trap '\''trap "" HUP INT TERM; rm -rf "$d"'\'' EXIT; trap "exit 1" HUP INT TERM
 aarch64-linux-gnu-gcc -Wall -Werror -x c -o "$d/probe" -
 qemu-aarch64 -cpu cortex-a53 -L /usr/aarch64-linux-gnu "$d/probe"' | bash "$work/linux/target.sh" --constants >"$RBOX_ABI"
 bash "$work/packages/startup.sh" "$work" "$target_abi"

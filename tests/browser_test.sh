@@ -9,7 +9,8 @@ cleanup_browser() {
     if [[ -n $session ]]; then curl -q --noproxy '*' -fsS -X DELETE --max-time 5 "$base/session/$session" >/dev/null || :; fi
     cleanup_test
 }
-trap cleanup_browser EXIT
+trap 'trap "" HUP INT TERM; cleanup_browser' EXIT
+trap 'exit 1' HUP INT TERM
 chromedriver --port=0 >"$work/driver" 2>&1 &
 background=$!
 for ((i=0;i<100;i++)); do

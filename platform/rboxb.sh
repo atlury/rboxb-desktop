@@ -39,7 +39,7 @@ pinned_sources() (
     ((${#existing[@]}==0)) || fail_build "Expected empty directory $dst"
     umask 077
     manifest=$(mktemp "${TMPDIR:-/tmp}/rbd-sources.XXXXXXXX")
-    trap 'rm -f -- "$manifest"' EXIT
+    trap 'trap "" HUP INT TERM; rm -f -- "$manifest"' EXIT
     trap "exit 1" HUP INT TERM
     for path do pinned_path "$path"; done
     pinned_git "$repo" ls-tree --full-tree -r -z "$rev" -- "$@" >"$manifest"
@@ -57,7 +57,7 @@ include_applets() (
     [[ $group =~ ^[A-Z][A-Z0-9_]*$ && -d $pkg && ! -L $pkg ]]
     umask 077
     groups=$(mktemp "${TMPDIR:-/tmp}/rbd-modules.XXXXXXXX")
-    trap 'rm -f -- "$groups"' EXIT
+    trap 'trap "" HUP INT TERM; rm -f -- "$groups"' EXIT
     trap "exit 1" HUP INT TERM
     pinned_file "$cli" "$APPLET_REV" linux/components.sh >"$groups"
     source "$groups"

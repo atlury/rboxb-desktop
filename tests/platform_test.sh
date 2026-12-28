@@ -218,7 +218,7 @@ ALARM
     printf '%s\n' 'stopping=0 child= duration=1' 'run "$1" "$$"' >>"$work/timed"
     bounded 6 sh -eu "$work/timed" "$work/alarm/timer" </dev/null
 fi
-sed -n '/^volume=$/,/^trap restore EXIT/{ /trap restore EXIT/!p; }' "$trial" >"$work/restore"
+sed -n '/^volume=$/,/^trap .*restore.* EXIT/{ /trap .*restore.* EXIT/!p; }' "$trial" >"$work/restore"
 cat >>"$work/restore" <<'RESTORE'
 child=fixture
 kills=0

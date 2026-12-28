@@ -22,7 +22,7 @@ snapshot() {
 src_hash=$(snapshot)
 stage=$(mktemp -d "$desktop/.stage-XXXXXXXX")
 temp=$(mktemp -d)
-trap 'rm -rf -- "$stage" "$temp"' EXIT
+trap 'trap "" HUP INT TERM; rm -rf -- "$stage" "$temp"' EXIT
 trap 'exit 1' HUP INT TERM
 report=$temp/results
 {
@@ -56,7 +56,7 @@ while read -r name; do
     if grep -Ew '_(fork|execvp|execve|posix_spawn|posix_spawnp|pthread_create|socket|system|dlopen|unlinkat|renameatx_np|fchmod|fchown|kill|pwrite)' "$temp/imports"; then fail_build "Forbidden imports in $name"; fi
 done <"$temp/targets"
 for name in rbd-core rbd-auth rbd-share rbd-pqc rbd-pqc-wire rbd-mldsa; do
-    output=$(bounded 10 "$stage/$name")
+    output=$(bounded_child 10 "$stage/$name")
     printf 'Binary run: %s\n' "$output" | tee -a "$report"
     if [[ $name == rbd-core ]]; then echo 'Mach-O arm64, libSystem-only, codesign verified, zero forbidden imports' >>"$report"; fi
 done

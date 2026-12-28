@@ -4,7 +4,7 @@ umask 077
 source "$(dirname "$0")/../platform/packages.sh"
 select_compiler
 work=$(mktemp -d "${TMPDIR:-/tmp}/rbd-negative.XXXXXXXX")
-trap 'rm -rf -- "$work"' EXIT
+trap 'trap "" HUP INT TERM; rm -rf -- "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 stage=
 count=0

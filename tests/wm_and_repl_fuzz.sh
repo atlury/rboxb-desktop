@@ -4,7 +4,8 @@ source "$suite/random.sh"
 mkfifo "$work/in" "$work/out"
 "$1" --live-repl <"$work/in" >"$work/out" 2>"$work/errors" &
 pid=$!
-trap 'kill -KILL "$pid" 2>/dev/null || :; wait "$pid" || :; rm -rf "$work"' EXIT
+trap 'trap "" HUP INT TERM; kill -KILL "$pid" 2>/dev/null || :; wait "$pid" || :; rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
 exec 6>"$work/in" 7<"$work/out"
 send() {
     printf '%s\n' "$1" >&6
@@ -114,7 +115,8 @@ while kill -0 "$pid" 2>/dev/null; do
 done
 status=0
 wait "$pid" || status=$?
-trap 'rm -rf -- "$work"' EXIT
+trap 'trap "" HUP INT TERM; rm -rf -- "$work"' EXIT
+trap 'exit 1' HUP INT TERM
 ((status==0)) || fail_build "REPL exited $status"
 wire=
 if [[ $# -ge 2 ]]; then

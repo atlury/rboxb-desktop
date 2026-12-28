@@ -29,7 +29,7 @@ static int eval_usb_allow(unsigned vid, unsigned pid, unsigned cls) {
 }
 
 static int mk_mock_dev(const char *dir, const char *vid, const char *pid, const char *cls) {
-    mkdir(dir, 0700);
+    if (mkdir(dir, 0700) != 0) return -1;
     const char *fs[3] = { "idVendor", "idProduct", "bDeviceClass" };
     const char *vs[3] = { vid, pid, cls };
     for (int i = 0; i < 3; i++) {
@@ -42,8 +42,24 @@ static int mk_mock_dev(const char *dir, const char *vid, const char *pid, const 
     return 0;
 }
 
+static char root[] = "/tmp/rbd-usb.XXXXXX";
+static const char *devs[] = { "kbd", "stick", "bad" };
+static void cleanup(void) {
+    for (int i = 0; i < 3; i++) {
+        if (chdir(devs[i]) != 0) continue;
+        unlink("idVendor");
+        unlink("idProduct");
+        unlink("bDeviceClass");
+        if (chdir(root) != 0) return;
+        rmdir(devs[i]);
+    }
+    if (chdir("/") == 0) rmdir(root);
+}
+
 int main(void) {
-    const char *devs[3] = { "/tmp/rbd-usb-kbd", "/tmp/rbd-usb-stick", "/tmp/rbd-usb-bad" };
+    if (!mkdtemp(root)) return 1;
+    if (chdir(root) != 0) { rmdir(root); return 1; }
+    if (atexit(cleanup) != 0) { cleanup(); return 1; }
     if (mk_mock_dev(devs[0], "05ac\n", "024f\n", "03\n") != 0) return 1;
     if (mk_mock_dev(devs[1], "0781\n", "5583\n", "08\n") != 0) return 2;
     if (mk_mock_dev(devs[2], "feed\n", "bad0\n", "03\n") != 0) return 3;

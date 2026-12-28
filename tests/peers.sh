@@ -8,7 +8,7 @@ prepare_peers() {
     select_compiler
     umask 077
     work=$(mktemp -d)
-    trap 'rm -rf -- "$work"' EXIT
+    trap 'trap "" HUP INT TERM; rm -rf -- "$work"' EXIT
     trap "exit 1" HUP INT TERM
     export mode=$1 peer=$2 work
     cp "$suite"/peers/*.blood "$work/"
@@ -24,7 +24,7 @@ cleanup_peers() {
 attached_peers() {
     [[ ${mode:-} == "$1" && -n ${peer:-} && -d ${work:-} && -O $work ]]
     running=()
-    trap cleanup_peers EXIT
+    trap 'trap "" HUP INT TERM; cleanup_peers' EXIT
     trap "exit 1" HUP INT TERM
 }
 wait_peers() {

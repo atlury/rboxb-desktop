@@ -36,7 +36,7 @@ fn transcript_room(n:u64) -> u64 { GB_CAP-11-n } // prompt and two line breaks
 
 // Keep whole recent exchanges in the fixed terminal buffer.
 fn run_tool(mut app: PanelState,cmd: [u8]) needs { PanelIO } {
-    if cmd.len>128 { app.status=-1; return }
+    if cmd.len>128 { app.status=-4; return }
     let output: [u8;4096]=[0u8;4096]
     let n=PanelIO.tool(cmd,mut output)
     let row=std.bytes.Bytes.new()
@@ -50,7 +50,7 @@ fn run_tool(mut app: PanelState,cmd: [u8]) needs { PanelIO } {
         let suffix=b"\n[truncated]"
         row.push_bytes(output[..room-suffix.len])
         row.push_bytes(suffix)
-        app.status=-4
+        app.status=-7
     }
     else { row.push_bytes(output[..n.to_u64()]) }
     row.push_byte(10)
@@ -269,8 +269,9 @@ fn paint_document(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs 
     document_text(mut fb,text,cursor,term,ink,t.accent,area,mut line,mut col)
     if term {
         let style=t
-        if app.status<0 { style.ok=if app.status== -4 { t.warn } else { t.err } }
-        let status:[u8]=if app.status== -4 { b"Output truncated"[..] } else if app.status<0 { b"Command unavailable"[..] } else { b"Ready"[..] }
+        if app.status<0 { style.ok=if app.status== -4 || app.status== -7 { t.warn } else { t.err } }
+        let status:[u8]=if app.status== -4 { b"Input limit reached"[..] }
+            else if app.status== -7 { b"Output truncated"[..] } else if app.status<0 { b"Command unavailable"[..] } else { b"Ready"[..] }
         ui_statusbar(mut fb,rect_new(0,c.y2-24,c.x2,c.y2),b"5 tools    /    Read-only diagnostics",status,style,c)
         return
     }

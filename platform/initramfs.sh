@@ -30,7 +30,8 @@ archive() (
 )
 source "$(dirname "$0")/../tests/fixtures.sh"
 tmp=$(mktemp "$2.XXXXXXXX")
-trap 'rm -rf -- "$work"; rm -f -- "$tmp"' EXIT
+trap 'trap "" HUP INT TERM; rm -rf -- "$work"; rm -f -- "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
 (cd -- "$1" && find . -mindepth 1 -print0) | sort -z | archive "$1" >"$work/initrd"
 fixture gzip <"$work/initrd" >"$tmp"
 mv -f -- "$tmp" "$2"

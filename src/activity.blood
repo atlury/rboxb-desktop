@@ -311,7 +311,7 @@ fn filter_text(mut app: PanelState,line: [u8]) -> bool {
     if std.bytes.eq(line,b"key esc") { app.input=GapBuffer {} }
     else if std.bytes.eq(line,b"key backspace") { if !gb_backspace(mut app.input) { return false } }
     else {
-        let q: [u8]=if line.len==5 && std.bytes.eq(line[..4],b"key ") { line[4..] }
+        let q: [u8]=if std.bytes.eq(line,b"key space") { b" "[..] } else if line.len==5 && std.bytes.eq(line[..4],b"key ") { line[4..] }
             else if line.len>5 && std.bytes.eq(line[..5],b"text ") { line[5..] } else { line[..0] }
         if q.len==0 || q.len+app.input.gap_start>15 || !gb_insert_bytes(mut app.input,q) { return false }
     }

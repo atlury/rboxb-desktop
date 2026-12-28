@@ -22,7 +22,7 @@ scratch() {
     work=$(mktemp -d "${TMPDIR:-/tmp}/rbd-check.XXXXXXXX")
     work=$(cd "$work" && pwd -P)
     background=
-    trap cleanup_test EXIT
+    trap 'trap "" HUP INT TERM; cleanup_test' EXIT
     trap "exit 1" HUP INT TERM
 }
 length() { local n; n=$(wc -c <"$1"); printf '%d\n' "$n"; }

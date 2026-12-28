@@ -13,7 +13,8 @@ socket_session() (
         if [[ -n $server ]]; then kill -TERM "$server" 2>/dev/null || :; wait "$server" 2>/dev/null || :; fi
         rm -rf -- "$dir"
     }
-    trap cleanup_agent EXIT
+    trap 'trap "" HUP INT TERM; cleanup_agent' EXIT
+    trap 'exit 1' HUP INT TERM
     mkfifo "$dir/ready" "$dir/connected" "$dir/hold"
     if [[ ${1:-} == busy ]]; then
         target=$dir/blocked
@@ -34,6 +35,12 @@ BLOCKED
     server=$!
     IFS= read -r -t 10 line <"$dir/ready"
     [[ $line == *listening* ]]
+    if [[ ${1:-} == interrupt ]]; then
+        printf '%s\n%s\n' "$dir" "$server" >"$work/interrupt"
+        # Signal this subshell while the actual server is running.
+        bash -c 'kill -TERM "$PPID"'
+        exit 2
+    fi
     exec 9<>"$dir/hold"
     send() { bounded 10 bash "$daemon" send "$socket" "$@"; }
     if [[ ${1:-} == busy ]]; then
@@ -72,6 +79,11 @@ BLOCKED
 )
 socket_session
 socket_session busy
+rc=0
+socket_session interrupt || rc=$?
+{ read -r interrupted_dir; read -r interrupted_pid; } <"$work/interrupt"
+[[ $rc == 1 && ! -e $interrupted_dir ]]
+if kill -0 "$interrupted_pid" 2>/dev/null; then exit 1; fi
 bounded 15 "$olo" >"$work/out"
 [[ $(head -n 1 "$work/out") == 'start screen=1 controller=agent size=640x400' ]]
 grep '^node screen=1 ' "$work/out" >"$work/nodes"

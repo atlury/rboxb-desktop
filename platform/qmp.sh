@@ -1,5 +1,26 @@
 #!/bin/bash
 # QEMU monitor exercises for the disposable dual-head KMS image.
+qmp() {
+    local line rc left end=$((SECONDS+${3:-10}))
+    printf '{"execute":"%s"%s}\n' "$1" "${2:-}" >&7
+    while ((SECONDS<end)); do
+        left=$((end-SECONDS))
+        ((left>0)) || break
+        if IFS= read -r -t "$left" line <&8; then :
+        else
+            rc=$?
+            # Bash 3.2 also returns 1 on timeout. Only an early EOF on quit
+            # can stand in for a reply, and the parent still verifies VM exit.
+            if [[ $1 == quit && $rc == 1 && $SECONDS -lt $end ]]; then return 0; fi
+            if ((SECONDS>=end || rc>128)); then fail_build "QMP $1 timed out"; fi
+            fail_build "QMP $1 unexpected EOF or read failure (rc=$rc)"
+        fi
+        if [[ $line == *'"error"'* ]]; then fail_build "$line"; fi
+        if [[ $line == *'"return"'* ]]; then return; fi
+    done
+    fail_build "QMP $1 timed out"
+}
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then return 0; fi
 source "$(dirname "$0")/../tests/fixtures.sh"
 socket=$1 log=$2 ppm0=$3 ppm1=$4 out0=$5 out1=$6 vm=$7
 pin=$(bash "$desktop/toolchain.sh")
@@ -28,25 +49,6 @@ if ((pending)); then exit "$pending"; fi
 exec 7>"$work/request" 8<"$work/reply"
 IFS= read -r -t 10 greeting <&8
 [[ $greeting == *'"QMP"'* ]]
-qmp() {
-    local line rc left end=$((SECONDS+10))
-    printf '{"execute":"%s"%s}\n' "$1" "${2:-}" >&7
-    while ((SECONDS<end)); do
-        left=$((end-SECONDS))
-        ((left>0)) || break
-        if IFS= read -r -t "$left" line <&8; then :
-        else
-            rc=$?
-            # Bash 3.2 also returns 1 on timeout. Only an early EOF on quit
-            # can stand in for a reply, and the parent still verifies VM exit.
-            [[ $1 == quit && $rc == 1 && $SECONDS -lt $end ]]
-            return
-        fi
-        if [[ $line == *'"error"'* ]]; then fail_build "$line"; fi
-        if [[ $line == *'"return"'* ]]; then return; fi
-    done
-    fail_build "QMP $1 timed out"
-}
 capture() {
     local head=$1 path=$2 dst=$3
     [[ $path != *'"'* && $path != *'\'* && $path != *$'\n'* ]]

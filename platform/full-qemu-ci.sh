@@ -23,8 +23,8 @@ stop_qemu() {
   qpid=''
 }
 wait_qemu() {
-  local tick status=0
-  for ((tick=0;tick<100;tick++)); do
+  local tick status=0 limit=${1:-100}
+  for ((tick=0;tick<limit;tick++)); do
     if ! kill -0 "$qpid" 2>/dev/null; then
       wait "$qpid" 2>/dev/null || status=$?
       qpid=''
@@ -72,7 +72,7 @@ boot_init() {
   qpid=''
   launching=0
   pending=0
-  trap cleanup EXIT
+  trap 'trap "" HUP INT TERM; cleanup' EXIT
   trap 'boot_interrupt 129' HUP
   trap 'boot_interrupt 130' INT
   trap 'boot_interrupt 143' TERM
@@ -168,18 +168,20 @@ run_boot() {
     -audiodev none,id=snd0 -device virtio-sound-pci,audiodev=snd0 \
     -kernel "$KCACHE/vmlinuz-virt" -initrd "$WORK/initramfs.cpio.gz" \
     -append "console=ttyS0 loglevel=3" >"$log" 2>&1
-  status=1
   for attempt in $(seq 1 400); do
     if grep -Eq '\[RBD-CI-(DONE|FAIL)\]' "$log" 2>/dev/null; then
-      grep -F '[RBD-CI-' "$log"
-      if ! grep -Fq '[RBD-CI-FAIL]' "$log"; then status=0; fi
       break
     fi
     kill -0 "$qpid" 2>/dev/null || break
     sleep 0.15
   done
   stop_qemu
-  if [ "$status" -ne 0 ]; then tail -c 2000 "$log" >&2; return 1; fi
+  # Decide only after the last console write, including a fast VM exit.
+  if ! grep -Fq '[RBD-CI-DONE]' "$log" || grep -Fq '[RBD-CI-FAIL]' "$log"; then
+    tail -c 2000 "$log" >&2
+    return 1
+  fi
+  grep -F '[RBD-CI-' "$log"
 }
 
 run_boot "3/4 Boot #1" "$WORK/b1.log"

@@ -142,21 +142,22 @@ fn compose_windows(mut fb:Framebuffer,m:WmManager,shelf:Shelf,tray:Tray,mouse:Se
 // Higher client interiors remain in the committed framebuffer. For the
 // visible bands, redraw decorations over the new pixels so a translucent
 // shadow is applied exactly once. Fall back on resize or region overflow.
-fn repaint_bands(mut fb:Framebuffer,m:WmManager,t:UiTheme,id:u8)->bool needs { SessionIO } {
+fn repaint_bands(mut fb:Framebuffer,m:WmManager,t:UiTheme,id:u8)->Option<Rect> needs { SessionIO } {
     let win=m.wins[id.to_u64()-1]
     let c=client_rect(win)
-    if !panel_active(m,win) || c.x2>fb.width.to_i32()-192 { return false }
+    if !panel_active(m,win) || c.x2>fb.width.to_i32()-192 { return .None }
     let visible=region_from_rect(c)
     let first=0u64
     while first<m.count && m.wins[m.order[first].to_u64()].id!=id { first+=1 }
-    if first==m.count { return false }
+    if first==m.count { return .None }
     first+=1
     for i:u64 in first..m.count {
         let w=m.wins[m.order[i].to_u64()]
         if !panel_active(m,w) || !rect_intersects(c,client_rect(w)) { continue }
         visible=region_subtract(visible,region_from_rect(client_rect(w)))
-        if visible.overflow { return false }
+        if visible.overflow { return .None }
     }
+    if visible.band_len==0 { return .Some(Rect {}) }
     let focused=panel_focus(m)
     let len=fb.pixels.len()
     for j:u64 in 0..visible.band_len {
@@ -165,7 +166,7 @@ fn repaint_bands(mut fb:Framebuffer,m:WmManager,t:UiTheme,id:u8)->bool needs { S
             let span=visible.spans[band.span_off+k]
             let part=rect_new(span.x1,band.y1,span.x2,band.y2)
             if SessionIO.copy_clip(id.to_u32(),mut fb.pixels.slice_mut(0,len),c.x1,c.y1,
-                part.x1,part.y1,part.x2,part.y2)!=1 { return false }
+                part.x1,part.y1,part.x2,part.y2)!=1 { return .None }
             for i:u64 in first..m.count {
                 let w=m.wins[m.order[i].to_u64()]
                 if !on_desk(m,w) { continue }
@@ -174,7 +175,7 @@ fn repaint_bands(mut fb:Framebuffer,m:WmManager,t:UiTheme,id:u8)->bool needs { S
             }
         }
     }
-    true
+    .Some(c)
 }
 
 fn session_paint(mut fb: Framebuffer,bg: [u8],m: WmManager,shelf: Shelf,tray: Tray,changed: u8,mouse: Seat,work: Rect) -> bool needs { SessionIO } {
@@ -186,8 +187,9 @@ fn session_paint(mut fb: Framebuffer,bg: [u8],m: WmManager,shelf: Shelf,tray: Tr
         let win=m.wins[changed.to_u64()-1]
         if !panel_copy(mut fb,win,t) { return false }
         area=client_rect(win)
-    } else if changed!=0 && mouse.target==0 && repaint_bands(mut fb,m,t,changed) {
-        area=client_rect(m.wins[changed.to_u64()-1])
+    } else if changed!=0 && mouse.target==0 && repaint_bands(mut fb,m,t,changed) is .Some(damage) {
+        if rect_empty(damage) { return true }
+        area=damage
     } else {
         let _=under(mut fb,Rect {},0)
         fb.pixels.clear()
@@ -349,6 +351,14 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 } else { let _=SessionIO.input(id.to_u32(),line) }
                 continue
             }
+            let clicking=line.len>=6 && std.bytes.eq(line[..6],b"click ")
+            if clicking {
+                let cur=panel_focus(m)
+                if line.len==6 || captured || shelf.search || tray.focus!=0 || mouse.held || cur==0 || m.wins[cur.to_u64()-1].rolled {
+                    let _=SessionIO.describe(b"refused")
+                    continue
+                }
+            }
             let toggle=std.bytes.eq(line,b"game")
             if captured {
                 let _=SessionIO.game(0)
@@ -480,9 +490,8 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                     shelf=shelf_reset(shelf,shelf.folded,false)
                 }
             }
-            if !shelf.search && line.len>6 && std.bytes.eq(line[..6],b"click ") {
+            if clicking {
                 let cur=panel_focus(m)
-                if cur==0 || m.wins[cur.to_u64()-1].rolled { continue }
                 let link=SessionIO.input(cur.to_u32(),line)
                 if link!=PANEL_ACTIVITY.to_i32() && link!=PANEL_TASKS.to_i32() { continue }
                 pick=link.to_u8()
@@ -628,6 +637,13 @@ fn session_counterexample() -> u64 {
     let bar=Shelf { night:true, minute:17, folded:true, search:true, used:1, cursor:2, count:3 }
     let _=shelf_key(mut bar,b"key esc")
     if !bar.night || bar.minute!=17 || !bar.folded || bar.search || bar.used!=0 || bar.cursor!=0 || bar.count!=0 { return 1442 }
+    let filter=PanelState {id:PANEL_TASKS}
+    for key in ["key D","key space","key S"] {
+        let _=shelf_key(mut bar,key)
+        if !filter_text(mut filter,key) { return 1443 }
+    }
+    if bar.used!=3 || !std.bytes.eq(bar.query[..3],b"D S") ||
+       !std.bytes.eq(filter.input.buf[..filter.input.gap_start],b"D S") { return 1444 }
     let prefs=false
     for i:u64 in 0..WATCHED.len {
         if i>0 && WATCHED[i]<=WATCHED[i-1] { return 1595 }

@@ -3,7 +3,8 @@ set -euo pipefail
 source "$(dirname "$0")/../toolchain.sh"
 suite=$(cd "$(dirname "$0")" && pwd -P)
 frame=$(mktemp)
-trap 'rm -f "$frame"' EXIT
+trap 'trap "" HUP INT TERM; rm -f -- "$frame"' EXIT
+trap 'exit 1' HUP INT TERM
 compare() {
     local label=$1 hash
     shift

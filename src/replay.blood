@@ -170,6 +170,23 @@ pub fn replay(data:[u8],mut pixels:std.bytes.Bytes,hd:bool) -> bool {
     true
 }
 
+test "session size limits round trip through RBV1" {
+    for w:u32 in [800u32,2560] {
+        let h=if w==800 { 600u32 } else { 1600u32 }
+        let bounds=rect_new(0,0,w.to_i32(),h.to_i32())
+        let rec=Framebuffer {width:w,height:h,pixels:std.bytes.Bytes.new(),surface:std.SharedRwHandle.empty(),recording:true}
+        view_start(mut rec)
+        fb_fill_rect(mut rec,bounds,bounds,Rgba {r:17,g:52,b:91})
+        assert !rec.failed
+        rec.pixels.push_byte(0)
+        let pixels=std.bytes.Bytes.new()
+        if w>1280 { assert !replay(rec.pixels.view_of(),mut pixels,false) }
+        assert replay(rec.pixels.view_of(),mut pixels,w>1280)
+        assert pixels.len()==w.to_u64()*h.to_u64()*4
+        assert pixels.byte(0)==17 && pixels.byte(pixels.len()-2)==91
+    }
+}
+
 test "clipped percentage gradient and erf shadow replay as exact filled bands" {
     let bg=Rgba {r:230,g:224,b:211}
     let top=Rgba {r:12,g:75,b:143,a:90}

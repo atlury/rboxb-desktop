@@ -21,7 +21,7 @@ esac
 fail_build() { printf '%s\n' "$*" >&2; exit 1; }
 sha_file() { sha256sum <"$1" | cut -d' ' -f1; }
 hash_store() (
-    cd "$1"
+    cd -- "$1"
     [[ -d std-store && ! -L std-store ]] || fail_build "Expected std-store at $PWD"
     local bad
     bad=$(find std-store ! -type d ! -type f -print -quit)
@@ -32,7 +32,7 @@ checked_compiler() {
     local root
     [[ -n $compiler_sha ]] || fail_build 'Unsupported Blood host'
     if (( $# == 0 )); then set -- "${BLOOD_DIR:-$blood_cache/blood-$BLOOD_REV}"; fi
-    root=$(cd "$1" && pwd -P) || return 1
+    root=$(cd -- "$1" && pwd -P) || return 1
     [[ -f $root/blood && -x $root/blood && ! -L $root/blood ]] || fail_build "Expected Blood in $root"
     [[ $(sha_file "$root/blood") == "$compiler_sha" ]] || fail_build "Expected Blood $BLOOD_REV"
     [[ $(hash_store "$root") == "$store_sha" ]] || fail_build 'Wrong Blood standard store'
@@ -43,9 +43,9 @@ select_compiler() {
     [[ ${BLOOD_TOOLCHAIN:-local} == local && ${BLOOD_TOOLCHAIN_AUTO:-0} == 0 && -z ${BLOOD_STD_SNAPSHOT:-} ]] ||
         fail_build 'Use the pinned local compiler with automatic toolchain selection disabled'
     exe=$(type -P blood) || fail_build "Blood $BLOOD_REV required on PATH"
-    location=$(checked_compiler "$(dirname "$exe")") || return 1
+    location=$(checked_compiler "$(dirname -- "$exe")") || return 1
     if [[ -n ${BLOOD_STD_STORE:-} ]]; then
-        [[ $(cd "$BLOOD_STD_STORE" && pwd -P) == "$location/std-store" ]] || fail_build 'Mismatched Blood compiler and store'
+        [[ $(cd -- "$BLOOD_STD_STORE" && pwd -P) == "$location/std-store" ]] || fail_build 'Mismatched Blood compiler and store'
     fi
     compiler=$location/blood
     export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off BLOOD_STD_STORE="$location/std-store"
@@ -55,7 +55,7 @@ checked_lean() {
     local exe=${1:-} version
     if [[ ! $exe ]]; then exe=$(ELAN_TOOLCHAIN=leanprover/lean4:v4.37.1 elan which lean) || return 1; fi
     [[ $exe == /* && -f $exe && -x $exe ]] || fail_build 'Expected an absolute path to a Lean executable'
-    version=$(bounded 15 "$exe" --version) || return 1
+    version=$(bounded_child 15 "$exe" --version) || return 1
     [[ $version == 'Lean (version 4.37.1,'* ]] || fail_build "Expected Lean 4.37.1, found $version"
     printf '%s\n' "$exe"
 }

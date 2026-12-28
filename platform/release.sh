@@ -6,7 +6,7 @@ build_locked() {
     [[ ! -L $out ]]
     mkdir -p "$out"
     lock_work=$(mktemp -d)
-    trap 'rm -rf -- "$lock_work"' EXIT
+    trap 'trap "" HUP INT TERM; rm -rf -- "$lock_work"' EXIT
     trap 'exit 1' HUP INT TERM
     cp "$pkg"/*.blood "$lock_work/"
     (unset BLOOD_CC; cd "$lock_work" && bounded 120 "$compiler" build --release --opt z -o lock)

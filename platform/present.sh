@@ -14,7 +14,7 @@ case $#:$* in
     *) fail_build 'usage: present.sh OUT [--pi [--audio-service]]' ;;
 esac
 pkg=$(mktemp -d "$out/.stage.XXXXXXXX")
-trap 'rm -rf -- "$pkg"' EXIT
+trap 'trap "" HUP INT TERM; rm -rf -- "$pkg"' EXIT
 trap "exit 1" HUP INT TERM
 present_package "$pkg" mac
 blood_in "$pkg" check

@@ -69,7 +69,7 @@ fn serve_agent(exe:str,path:str,parent:str) needs { Host,std.os.Libc,std.sys.Env
     let p=child([exe.clone(),"--agent-repl"],[],"",[])?
     defer stop(mut p)?
     let blocked=Signals {};let prior=Signals {}
-    blocked.words[0]=2|16384
+    blocked.words[0]=1|2|16384
     let _=Host.block(if std.os.linux() { 0 } else { 1 },mut blocked,mut prior)?
     let list=clients(8)
     defer close_clients(list.view_of())

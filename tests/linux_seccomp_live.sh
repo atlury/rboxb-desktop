@@ -6,7 +6,8 @@ list=$(sed -n '/^const SECCOMP_ALLOW_LIST: \[u32; 8\] = \[/,/^\]/{ /^const/d; /^
 read -ra names <<<"$list"
 [[ ${#names[@]} == 8 ]]
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'trap "" HUP INT TERM; rm -rf -- "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
 {
 cat <<'SEC'
 #define _GNU_SOURCE

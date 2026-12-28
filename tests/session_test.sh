@@ -299,7 +299,10 @@ frames 3 8 'key up' 'key enter'
 tree 3 3.9 Command
 frames 3 10 'run unknown'
 tree 3 3.10 'Command (attention)'
-send palette 'key 4'
+step 'click ' refused
+send palette
+step 'click 3.9 Command' refused
+send 'key 4'
 tree 4 4.6 Expression
 printf -v long '%097d' 0; send "${long//0/x}open Terminal"
 tree 4 4.6 Expression
@@ -324,13 +327,15 @@ frames 4 13 'key esc' 'text 1/0' 'key enter'
 tree 4 4.15 'Expression (attention)'
 # Keep one resize pending while that renderer cannot answer.
 kill -STOP "${children[4]}"
-trap 'kill -CONT "${children[4]}" 2>/dev/null || :; cleanup_test' EXIT
+trap 'trap "" HUP INT TERM; kill -CONT "${children[4]}" 2>/dev/null || :; cleanup_test' EXIT
+trap 'exit 1' HUP INT TERM
 mouse
 step "drag $ticket ResizeSE -16 -8" moved
 send 'resize 12 8' tree
 expect refused
 kill -CONT "${children[4]}"
-trap cleanup_test EXIT
+trap 'trap "" HUP INT TERM; cleanup_test' EXIT
+trap 'exit 1' HUP INT TERM
 expect 'frame 4 16'
 tree 4 4.16 'Expression (attention)'
 send 'workspace 1'

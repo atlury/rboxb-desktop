@@ -106,6 +106,23 @@ fn sky_mix(a:Rgba,b:Rgba,y:i32,lo:i32,hi:i32)->Rgba {
         g:((a.g.to_u32()*v+b.g.to_u32()*t+d/2)/d).to_u8(),
         b:((a.b.to_u32()*v+b.b.to_u32()*t+d/2)/d).to_u8() }
 }
+@inline
+fn sky_pixel(col:SkyColumn,palette:[Rgba;6],y:i32,c:Rect) -> Rgba {
+    let edge=col.rim[0]/256
+    if y<col.start { sky_mix(col.top,col.edge,y,c.y1,edge) }
+        else if y<edge { sky_mix(col.glow,col.horizon,y,col.start,edge) }
+        else {
+            let j=if y>=col.rim[2]/256 { 2u64 } else if y>=col.rim[1]/256 { 1u64 } else { 0u64 }
+            let lo=col.rim[j]/256
+            let hi=if j==2 { c.y2 } else { col.rim[j+1]/256 }
+            let fill=sky_mix(palette[2*j],palette[2*j+1],y,lo,hi)
+            if y==lo {
+                let prev=if j==0 { col.horizon } else { palette[2*j-1] }
+                prev.a=(col.rim[j]%256).to_u8()
+                blend_over(fill,prev)
+            } else { fill }
+        }
+}
 fn paint_sky(mut fb: Framebuffer,night: bool,c: Rect) {
     if fb.recording { view_op(mut fb,V_SKY,c,c,rgba_black(),if night { 1u32 } else { 0u32 },b""); return }
     let visible=rect_intersect(c,fb_bounds(fb))
@@ -147,24 +164,19 @@ fn paint_sky(mut fb: Framebuffer,night: bool,c: Rect) {
     // and the fractional coverage of each ridge.
     for y:i32 in visible.y1..visible.y2 {
         let off=(y.to_u64()*fb.width.to_u64()+visible.x1.to_u64())*4
-        for i:u64 in 0..n {
-            let col=columns[i]
-            let edge=col.rim[0]/256
-            let pixel=if y<col.start { sky_mix(col.top,col.edge,y,c.y1,edge) }
-                else if y<edge { sky_mix(col.glow,col.horizon,y,col.start,edge) }
-                else {
-                    let j=if y>=col.rim[2]/256 { 2u64 } else if y>=col.rim[1]/256 { 1u64 } else { 0u64 }
-                    let lo=col.rim[j]/256
-                    let hi=if j==2 { c.y2 } else { col.rim[j+1]/256 }
-                    let fill=sky_mix(palette[2*j],palette[2*j+1],y,lo,hi)
-                    if y==lo {
-                        let prev=if j==0 { col.horizon } else { palette[2*j-1] }
-                        prev.a=(col.rim[j]%256).to_u8()
-                        blend_over(fill,prev)
-                    } else { fill }
-                }
-            if fb.pixels.len()!=0 { fb.pixels.put_u32_le(off+4*i,opaque_word(pixel)) }
-            else { fb_span(mut fb,off+4*i,4,pixel) }
+        if fb.pixels.len()!=0 {
+            for i:u64 in 0..n { fb.pixels.put_u32_le(off+4*i,opaque_word(sky_pixel(columns[i],palette,y,c))) }
+        } else {
+            match fb.surface.try_pin() {
+                Option.None=>{ fb.failed=true;return },
+                Option.Some(pin)=>{
+                    for i:u64 in 0..n {
+                        if !pin.store_u32_le(off+4*i,opaque_word(sky_pixel(columns[i],palette,y,c))) { fb.failed=true;break }
+                    }
+                    std.SharedRwPin.release(move pin)
+                    if fb.failed { return }
+                },
+            }
         }
     }
 }

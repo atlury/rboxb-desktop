@@ -2,11 +2,37 @@
 # Exercise real supervisor traps with short-lived shell children only.
 source "$(dirname "$0")/fixtures.sh"
 tools=$desktop/toolchain.sh
+# Use the same QMP reply parser as the KMS test. Only quit permits early EOF.
+(
+    source "$desktop/platform/qmp.sh"
+    exec 7>/dev/null
+    qmp quit 8</dev/null
+    if (qmp query-status 8</dev/null) 2>"$work/eof"; then exit 1; fi
+    grep -q 'unexpected EOF' "$work/eof"
+    mkfifo "$work/no-reply"
+    exec 9<>"$work/no-reply"
+    if (qmp quit "" 1 8<&9) 2>"$work/timeout"; then exit 1; fi
+    grep -q 'timed out' "$work/timeout"
+)
+(
+    source "$desktop/platform/full-qemu-ci.sh"
+    WORK=$work/vm-timeout
+    mkdir "$WORK"
+    boot_init
+    start_qemu bash -c 'trap "" TERM; : >"$1/ready"; exec sleep 30' vm "$WORK"
+    vm=$qpid
+    for ((i=0;i<100;i++)); do [[ -f $WORK/ready ]] && break; sleep .02; done
+    [[ -f $WORK/ready ]]
+    if wait_qemu 1 2>"$WORK/log"; then exit 1; fi
+    grep -q 'did not exit' "$WORK/log"
+    [[ -z $qpid ]]
+    if kill -0 "$vm" 2>/dev/null; then exit 1; fi
+)
 # A timed out shell must finish its EXIT handler and reap the program it was waiting for.
 cat >"$work/timed" <<'TIMED'
 set -eu
-trap 'exit 143' TERM
-trap ': >"$1/cleaned"' EXIT
+trap 'exit 143' HUP INT TERM
+trap 'trap "" HUP INT TERM; : >"$1/cleaned"' EXIT
 bash -c 'echo "$$" >"$1/leaf"; exec sleep 30' timed "$1"
 TIMED
 rc=0
@@ -40,22 +66,22 @@ case $2 in
         else
             run_qmp /bin/bash -c '
                 source "$1"
-                trap "exit 143" TERM
-                trap ": >clean" EXIT
+                trap "exit 143" HUP INT TERM
+                trap "trap \"\" HUP INT TERM; : >clean" EXIT
                 (bounded_child 120 /bin/bash ../probe)
             ' qmp "$1/toolchain.sh"
         fi ;;
     release)
-        trap 'rmdir "$WORK"' EXIT
+        trap 'trap "" HUP INT TERM; rmdir "$WORK"' EXIT
         release_child /bin/bash ../supervisor "$1" workers ;;
     bounded)
-        trap 'rmdir "$WORK"' EXIT
+        trap 'trap "" HUP INT TERM; rmdir "$WORK"' EXIT
         release_child /bin/bash ../supervisor "$1" timer ;;
     timer)
         bounded 30 /bin/bash ../probe ;;
     workers)
         workers_init
-        trap workers_cancel EXIT
+        trap 'trap "" HUP INT TERM; workers_cancel' EXIT
         worker_start "$WORK" exec /bin/bash ../probe
         workers_wait ;;
 esac
@@ -92,13 +118,14 @@ done
     cat >coordinator <<'COORD'
 source "$1"
 workers_init
-trap 'workers_cancel; : >clean' EXIT
+trap 'trap "" HUP INT TERM; workers_cancel; : >clean' EXIT
 worker_start "$PWD" exec /bin/bash -c 'trap "" TERM; echo "$$" >leaf; exec sleep 30'
 workers_wait
 COORD
     /bin/bash -c 'source "$1"; release_child /bin/bash coordinator "$1"' test "$tools" >log 2>&1 &
     owner=$!
-    trap 'kill -TERM "$owner" 2>/dev/null || :; wait "$owner" 2>/dev/null || :' EXIT
+    trap 'trap "" HUP INT TERM; kill -TERM "$owner" 2>/dev/null || :; wait "$owner" 2>/dev/null || :' EXIT
+    trap 'exit 1' HUP INT TERM
     for ((i=0; i<200; i++)); do
         if [[ -s leaf ]] || ! kill -0 "$owner" 2>/dev/null; then break; fi
         sleep .02
