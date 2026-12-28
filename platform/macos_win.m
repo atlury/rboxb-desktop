@@ -7,13 +7,56 @@
 // Build: clang -O2 -fobjc-arc -framework AppKit platform/macos_win.m -o platform/rbd-macos-window
 // Run:   ./platform/rbd-macos-window [path/to/olo-screen] [--smoke]
 
-#import <AppKit/AppKit.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+// Move every endpoint clear of stdio before either dup2. The parent may
+// start with any combination of standard streams closed.
+static int rbdPipe(int p[2]) {
+    if (pipe(p) != 0) return -1;
+    for (int i = 0; i < 2; ++i) {
+        if (p[i] < 3) {
+            int high = fcntl(p[i], F_DUPFD_CLOEXEC, 3);
+            if (high < 0) goto fail;
+            close(p[i]);
+            p[i] = high;
+        } else if (fcntl(p[i], F_SETFD, FD_CLOEXEC) < 0) goto fail;
+    }
+    return 0;
+fail:
+    close(p[0]); close(p[1]);
+    return -1;
+}
+
+static int rbdMapPipes(int input, int output) {
+    if (dup2(input, STDIN_FILENO) != STDIN_FILENO) return -1;
+    if (dup2(output, STDOUT_FILENO) != STDOUT_FILENO) return -1;
+    return 0;
+}
+
+#ifdef RBD_PIPE_CHECK
+// Exercise the POSIX handoff without starting an application or a window.
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    int mask = atoi(argv[1]), input[2], output[2];
+    for (int fd = 0; fd < 3; ++fd) if (mask & (1 << fd)) close(fd);
+    if (rbdPipe(input) || rbdPipe(output)) return 1;
+    if (rbdMapPipes(input[0], output[1])) return 1;
+    close(input[0]); close(output[1]);
+    char byte;
+    if (fcntl(0, F_GETFD) != 0 || fcntl(1, F_GETFD) != 0 ||
+        write(input[1], "x", 1) != 1 || read(0, &byte, 1) != 1 || byte != 'x' ||
+        write(1, "y", 1) != 1 || read(output[0], &byte, 1) != 1 || byte != 'y') return 1;
+    if (rbdMapPipes(-1, 1) == 0 || rbdMapPipes(0, -1) == 0) return 1;
+    return 0;
+}
+#else
+#import <AppKit/AppKit.h>
 
 @interface RbdClient : NSObject
 @property (assign) FILE *toChild;
@@ -27,9 +70,11 @@
 
 @implementation RbdClient
 - (BOOL)startWithBinary:(NSString *)binPath {
+    const char *path = binPath.fileSystemRepresentation;
+    if (!path) return NO;
     int inPipe[2], outPipe[2];
-    if (pipe(inPipe) != 0) return NO;
-    if (pipe(outPipe) != 0) {
+    if (rbdPipe(inPipe) != 0) return NO;
+    if (rbdPipe(outPipe) != 0) {
         close(inPipe[0]); close(inPipe[1]);
         return NO;
     }
@@ -40,11 +85,10 @@
         return NO;
     }
     if (pid == 0) {
-        dup2(inPipe[0], STDIN_FILENO);
-        dup2(outPipe[1], STDOUT_FILENO);
+        if (rbdMapPipes(inPipe[0], outPipe[1]) != 0) _exit(126);
         close(inPipe[0]); close(inPipe[1]);
         close(outPipe[0]); close(outPipe[1]);
-        execl(binPath.UTF8String, binPath.UTF8String, "--repl", (char *)NULL);
+        execl(path, path, "--repl", (char *)NULL);
         _exit(127);
     }
     close(inPipe[0]);
@@ -264,3 +308,4 @@ int main(int argc, const char *argv[]) {
     }
     return 0;
 }
+#endif

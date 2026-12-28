@@ -10,6 +10,39 @@ for pkg in "$platform/lock" "$suite/peers"; do
     grep -Eq 'fn (exec|launch)\(path:std\.ffi\.CStr,@ptr argv:\[u64\]\).* = "execv"' "$pkg/main.blood"
     grep -Fq '"execv"' "$pkg/package.blood"
 done
+# Compile only the window adapter's POSIX pipe helpers. No AppKit or GUI.
+cc -x c -DRBD_PIPE_CHECK -Wall -Wextra -Werror "$platform/macos_win.m" -o "$work/pipe-check"
+for mask in 0 1 2 3 4 5 6 7; do bounded 5 "$work/pipe-check" "$mask"; done
+bounded 20 /bin/bash "$suite/child_lifetime.sh"
+if [[ $(uname) == Darwin ]]; then
+    mkdir "$work/guard" "$work/release"
+    cp "$platform"/lock/*.blood "$work/guard/"
+    blood_in "$work/guard" build -o "$work/lock"
+    (
+        cd "$work"
+        printf 'exit 0\n' >second
+        cat >first <<'LOCK'
+set -eu
+[[ $1 == --locked ]]
+hold=10
+: <&$hold
+[[ -d /dev/fd/10 ]]
+# The runtime can reserve a closed standard stream with /dev/null.
+if [[ $slot == 0 ]]; then [[ ! -e /dev/fd/0 || /dev/fd/0 -ef /dev/null ]]; fi
+if [[ $slot == 6 ]] && ( : 5<&6 ) 2>/dev/null; then exit 1; fi
+exec 6<>/dev/null 7<>/dev/null 8<>/dev/null 9<>/dev/null
+rc=0
+./lock release second 10<&- || rc=$?
+[[ $rc == 1 ]]
+LOCK
+        # Exercise a closed standard stream, a test pipe slot and fd 10 itself.
+        slot=0 ./lock release first 0<&- 10<&-
+        slot=6 ./lock release first 3</dev/null 4</dev/null 5</dev/null 6<&- 10<&-
+        slot=10 ./lock release first 3</dev/null 4</dev/null 5</dev/null \
+            6</dev/null 7</dev/null 8</dev/null 9</dev/null 10<&-
+        ./lock release second
+    )
+fi
 [[ $(replay_scope 'invalid_const_expression rb.MEDIA_FRAME_2_OK') == MEDIA_FRAME_2 ]]
 mkdir "$work/guards"
 prepare_package "$work/guards" player

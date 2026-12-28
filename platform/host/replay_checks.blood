@@ -46,7 +46,33 @@ fn replay_check() fails { std.os.Errno } {
     require((try command(long.view_of())).ok() is .None)?
     require(same(command(b"pointer 1279 799")?.view_of(),b"pointer 1279 799\n"))?
 }
+fn browser_event_check() needs { Host,std.os.Libc } fails { std.os.Errno } {
+    // Check a successful event, an invalid tag, a failed link and a client
+    // that disconnects before reading its acknowledgement.
+    for mode:u64 in 0..4 {
+        let client=pair(1)?;defer both(client)
+        let link=pair(1)?;defer both(link)
+        let request=bytes(b"POST /event HTTP/1.1\r\nHost: local\r\nOrigin: http://local\r\n")
+        request.push_bytes(b"Authorization: Bearer test\r\nContent-Length: 2\r\n\r\n")
+        request.push_bytes(if mode==1 { b"?x" } else { b"Cx" })
+        output(client.wr,request.view_of())?
+        if mode==2 { close(link.rd);link.rd= -1 }
+        if mode==3 { close(client.wr);client.wr= -1 }
+        let c=Client { fd:client.rd,end:now()?+1000 }
+        let result=0u8
+        while result==0 {
+            result=try { route_http(mut c,"","local","Bearer test",true,link.wr)? } catch { _=>255u8 }
+        }
+        if mode==2 { require(result==255 && !ready(client.wr,1,now()?)?)?;continue }
+        require(result==1)?
+        if mode==1 { require(!ready(link.rd,1,now()?)?)?;continue }
+        let p=packet(link.rd,now()?+1000)?
+        require(p.tag==67 && same(p.data.view_of(),b"x"))?
+        if mode==0 { require(same(exact(client.wr,15,now()?+1000)?.view_of(),b"HTTP/1.1 200 OK"))? }
+    }
+}
 fn protocol_check() needs { Host,std.os.Libc,std.sys.Env } fails { std.os.Errno } {
+    browser_event_check()?
     // Cancel an unread producer with much more than a pipe buffer outstanding.
     let p=child(["/bin/dd","if=/dev/zero","bs=4000000","count=1"],[],"",[])?
     pause(100)?;stop(mut p)?

@@ -22,6 +22,7 @@ src_hash=$(snapshot)
 stage=$(mktemp -d "$desktop/.stage-XXXXXXXX")
 temp=$(mktemp -d)
 trap 'rm -rf -- "$stage" "$temp"' EXIT
+trap 'exit 1' HUP INT TERM
 report=$temp/results
 {
     "$compiler" --version

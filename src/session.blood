@@ -615,6 +615,13 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
     1
 }
 
+fn document_motion_case(text:[u8],start:u64,key:[u8],want:u64) -> bool {
+    let g=GapBuffer {}
+    if !gb_insert_bytes(mut g,text) { return false }
+    while g.gap_start>start { let _=gb_move_left(mut g) }
+    if g.gap_start!=start || document_move(mut g,key)!=(start!=want) || g.gap_start!=want { return false }
+    std.bytes.eq(g.buf[..want],text[..want]) && std.bytes.eq(g.buf[g.gap_end..],text[want..])
+}
 // Check every panel at all layout breakpoints, tab geometry, the initial
 // visibility masks and focus transitions when each extra panel is raised.
 fn session_counterexample() -> u64 {
@@ -748,6 +755,13 @@ fn session_counterexample() -> u64 {
     if mul_div_u64_safe(2308,18014398509481983u64,18014398509481983u64)!=2308 { return 1424 }
     if panel_layout(1280,800).wins[PANEL_TERM.to_u64()-1].min_w!=528 { return 1425 }
     if document_wrap(13,0,0) || !document_wrap(10,0,0) { return 1426 }
+    if !document_motion_case(b"abc\n\xc3\xa9",6,b"key home",4) { return 1432 }
+    if !document_motion_case(b"abc\n\xf0\x9f\x98\x80",8,b"key home",4) { return 1433 }
+    if !document_motion_case(b"line1\nx\n\xe2\x82\xac\xe2\x82\xac",14,b"key up",7) { return 1434 }
+    if !document_motion_case(b"\xe2\x82\xac\n123456",3,b"key down",5) { return 1435 }
+    if !document_motion_case(b"\xc3\xa9",2,b"key up",2) { return 1436 }
+    if !document_motion_case(b"\n\nx",3,b"key up",1) { return 1437 }
+    if !document_motion_case(b"ab\n\xf0\x9f\x98\x80\xc3\xa9x",2,b"key down",9) { return 1438 }
     for n:u64 in 0..129 {
         if transcript_room(n)+n+11!=GB_CAP { return 1427 }
     }

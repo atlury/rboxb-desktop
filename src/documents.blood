@@ -75,11 +75,16 @@ fn document_move(mut g: GapBuffer,line: [u8]) -> bool {
     let up=std.bytes.eq(line,b"key up")
     let down=std.bytes.eq(line,b"key down")
     let start=g.gap_start
+    let first=start
     let col=0u64
-    while col<start && g.buf[start-1-col]!=10 { col+=1 }
+    // Gap offsets are bytes. Each horizontal move consumes a whole scalar.
+    while first>0 && g.buf[first-1]!=10 {
+        first-=1
+        if !is_utf8_cont(g.buf[first]) { col+=1 }
+    }
     if up || std.bytes.eq(line,b"key home") {
-        if up && col==start { return false }
-        for _: u64 in 0..col { let _=gb_move_left(mut g) }
+        if up && first==0 { return false }
+        while g.gap_start>first { let _=gb_move_left(mut g) }
         if up {
             let _=gb_move_left(mut g)
             while g.gap_start>0 && g.buf[g.gap_start-1]!=10 { let _=gb_move_left(mut g) }

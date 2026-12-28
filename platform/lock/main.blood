@@ -4,6 +4,8 @@ namespace buildlock
 extern service Guard {
     fn open(path:std.ffi.CStr,flags:i32,...mode:i32)->i32 = "open"
     fn acquire(fd:i32,op:i32)->i32 = "flock"
+    fn duplicate(fd:i32,to:i32)->i32 = "dup2"
+    fn close(fd:i32)->i32 = "close"
     fn exec(path:std.ffi.CStr,@ptr argv:[u64])->i32 = "execv"
 }
 fn run(dir:[u8],script:[u8])->u8 needs { Guard,std.mem.Arena } {
@@ -11,6 +13,8 @@ fn run(dir:[u8],script:[u8])->u8 needs { Guard,std.mem.Arena } {
     let file=try { std.ffi.CStr.from_bytes(script)? } catch { _=>return 1 }
     let fd=Guard.open(target,1048832,0) // Darwin O_DIRECTORY|O_NOFOLLOW
     if fd<0 || Guard.acquire(fd,6)!=0 { return 1 }
+    // Keep the directory out of standard streams and test pipe slots 6..9.
+    if fd!=10 && (Guard.duplicate(fd,10)!=10 || Guard.close(fd)!=0) { return 1 }
     let argv=[c"bash".as_ptr(),file.as_ptr(),c"--locked".as_ptr(),0u64]
     let _=Guard.exec(c"/bin/bash",argv)
     1

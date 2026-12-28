@@ -23,31 +23,59 @@ fn wire(kind:u32,epoch:u32,value:u32) -> std.bytes.Bytes {
     for n in [MAGIC,kind,28u32,epoch,value] { b.push_u32_le(n) }
     b
 }
+const MSG_NOSIGNAL:i32=0x4000
+const MSG_CMSG_CLOEXEC:i32=0x40000000
+// recvmsg installs SCM_RIGHTS even on a short or truncated record. The
+// 32-byte control buffer fits one nonempty LP64 cmsg and at most four fds.
+fn take_surface(data:[u8],n:i64,control:u64,flags:i32,mut fds:[i32])
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let owned=[-1i32;4]
+    let adopted=false
+    defer { if !adopted { close_all(owned) } }
+    let size=std.bytes.load_u64_le(data,16)
+    let end=if control>32 { 32u64 } else { control }
+    if size<end { end=size }
+    if end>=16 && std.bytes.load_u32_le(data,24)==1 && std.bytes.load_u32_le(data,28)==1 {
+        for i:u64 in 0..(end-16)/4 { owned[i]=std.bytes.load_i32_le(data,32+4*i) }
+    }
+    // Linux can echo MSG_CMSG_CLOEXEC in msg_flags.
+    require(n==20 && (flags==0 || flags==MSG_CMSG_CLOEXEC) && control==32 && size==28 &&
+        owned[0]>=0 && owned[1]>=0 && owned[2]>=0 && same(data[48..68],wire(1,1,SURFACE).view_of()))?
+    for i:u64 in 0..3 { fds[i]=owned[i] }
+    adopted=true
+}
 // Linux LP64 iovec, control header with three SCM_RIGHTS and 20-byte
 // little-endian RBD2 header live in a single 72-byte allocation.
 fn transfer(fd:i32,mut fds:[i32],sending:bool) needs { Host,SurfaceIO,std.os.Libc } fails { std.os.Errno } {
-    require(fds.len==3 && ready(fd,if sending { 4 } else { 1 },now()?+6000)?)?
+    require(fds.len==3)?
     let mem=SurfaceIO.alloc(72)
     require(mem!=0)?
     defer SurfaceIO.release(mem)
     let buf=std.bytes.Bytes.new()
     buf.push_u64_le(mem+48);buf.push_u64_le(20)
-    buf.push_u64_le(28);buf.push_u32_le(1);buf.push_u32_le(1)
-    if sending { for v in fds { buf.push_u32_le(v.to_u32()) } }
+    if sending {
+        buf.push_u64_le(28);buf.push_u32_le(1);buf.push_u32_le(1)
+        for v in fds { buf.push_u32_le(v.to_u32()) }
+    }
     buf.resize(48,0)
-    let expected=wire(1,1,SURFACE)
-    if sending { buf.push_bytes(expected.view_of()) }
+    if sending { buf.push_bytes(wire(1,1,SURFACE).view_of()) }
+    buf.resize(72,0)
     let _=SurfaceIO.copy_out(mem,buf.view_of())
-    let m=Message { vec:mem,control:mem+16 }
-    if sending { require(SurfaceIO.send(fd,m,0)?==20)?;return }
-    require(SurfaceIO.receive(fd,mut m,0)?==20 && m.flags==0 && m.len==32)?
-    let data=[0u8;72]
-    let _=SurfaceIO.copy_in(mut data,mem,72)
-    require(std.bytes.load_u64_le(data,16)==28 && std.bytes.load_u32_le(data,24)==1 &&
-        std.bytes.load_u32_le(data,28)==1 && same(data[48..68],expected.view_of()))?
-    for i:u64 in 0..3 {
-        fds[i]=std.bytes.load_i32_le(data,32+4*i)
-        require(fds[i]>=0)?
+    let until=now()?+6000
+    loop {
+        require(now()?<until && ready(fd,if sending { 4 } else { 1 },until)?)?
+        let m=Message { vec:mem,control:mem+16 }
+        let n=try {
+            if sending { SurfaceIO.send(fd,m,MSG_NOSIGNAL)? }
+            else { SurfaceIO.receive(fd,mut m,MSG_CMSG_CLOEXEC)? }
+        } catch {
+            std.os.Errno { code }=>{ if code==std.os.EINTR { continue };fail std.os.Errno { code } },
+        }
+        if sending { require(n==20)?;return }
+        let data=[0u8;72]
+        let _=SurfaceIO.copy_in(mut data,mem,72)
+        take_surface(data,n,m.len,m.flags,mut fds)?
+        return
     }
 }
 fn datagram(fd:i32,n:u64,ms:u64) -> std.bytes.Bytes needs { Host,std.os.Libc } fails { std.os.Errno } {
@@ -75,6 +103,42 @@ fn launch(args:[str],pass:[i32],cwd:str,err:i32) -> Child
     p
 }
 fn log_fd() -> i32 needs { SurfaceIO } fails { std.os.Errno } { SurfaceIO.memory(c"rbd-test-log",0)? }
+// Send a fixture through the kernel so rejection exercises the actual
+// installed descriptors, including a fifth right beyond the control buffer.
+fn surface_fixture(fd:i32,right:i32,count:u64,length:u64,bad:bool)
+    needs { SurfaceIO } fails { std.os.Errno } {
+    let mem=SurfaceIO.alloc(80);require(mem!=0)?
+    defer SurfaceIO.release(mem)
+    let b=std.bytes.Bytes.new()
+    b.push_u64_le(mem+56);b.push_u64_le(length)
+    b.push_u64_le(16+4*count);b.push_u32_le(1);b.push_u32_le(1)
+    for i:u64 in 0..count { b.push_u32_le(right.to_u32()) }
+    b.resize(56,0)
+    b.push_bytes(wire(1,1,if bad { 0u32 } else { SURFACE }).view_of());b.resize(80,0)
+    let _=SurfaceIO.copy_out(mem,b.view_of())
+    let m=Message { vec:mem,control:mem+16,len:16+4*count }
+    require(SurfaceIO.send(fd,m,MSG_NOSIGNAL)?==length.to_i64())?
+}
+fn surface_check() needs { Host,SurfaceIO,std.os.Libc } fails { std.os.Errno } {
+    let sock=pair(5)?;defer both(sock)
+    let right=log_fd()?;defer close(right)
+    let from=[right;3];let received=[-1i32;3];defer close_all(received)
+    transfer(sock.wr,mut from,true)?
+    transfer(sock.rd,mut received,false)?
+    for fd in received { require(std.os.Libc.fcntl(fd,1,0)?&1==1)? }
+    // No other thread allocates descriptors in this helper. Record the next
+    // four free slots and check that every failed receive gives them back.
+    let slots=[-1i32;4]
+    for i:u64 in 0..4 { slots[i]=log_fd()? }
+    close_all(slots)
+    for row in [[3u64,19,0],[3u64,21,0],[3u64,20,1],[2u64,20,0],[4u64,20,0],[5u64,20,0]] {
+        surface_fixture(sock.wr,right,row[0],row[1],row[2]!=0)?
+        let out=[-1i32;3]
+        require((try transfer(sock.rd,mut out,false)).ok() is .None)?
+        for fd in out { require(fd== -1)? }
+        for fd in slots { require(is_closed(fd))? }
+    }
+}
 fn log_bytes(fd:i32) -> std.bytes.Bytes needs { std.os.Libc } fails { std.os.Errno } {
     let data=std.bytes.Bytes.zeroed(65536)
     let n=std.os.Libc.pread(fd,mut data.slice_mut(0,65536),0)?

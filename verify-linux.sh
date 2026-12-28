@@ -54,6 +54,7 @@ EOF
     echo "=== Runtime Suites ==="
     export RBD_HOST="$tmp/bin/rbd-host" RBD_ORACLE="$tmp/fixture"
     bash /work/platform/host.sh "$RBD_HOST"
+    "$RBD_HOST" surface-check
     mkdir "$tmp/oracle"; cp /work/tests/oracle/*.blood "$tmp/oracle/"
     (cd "$tmp/oracle" && blood build --release -o "$RBD_ORACLE")
     bash /work/tests/desk_test.sh "$tmp/bin/rbd-desk"

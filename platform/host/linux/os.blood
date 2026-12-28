@@ -8,6 +8,7 @@ fn seal(mut f:Files,first:i32) needs { Host } fails { std.os.Errno } {
 fn linux_test(a:[str]) needs { Host,SurfaceIO,Watch,std.os.Libc,std.sys.Env } fails { std.os.Errno } {
     require(Host.signal(13,1)!=std.u64.MAX && Host.signal(std.os.SIGCHLD,0)!=std.u64.MAX)?
     if a[0]=="brokers" { brokers()?;return }
+    if a[0]=="surface-check" && a.len==1 { surface_check()?;return }
     require(Host.uid()!=0)?
     if a[0]=="game-test" && a.len==3 { game(a[1],a[2])? }
     else if a[0]=="pressure" && a.len==2 {
@@ -20,7 +21,7 @@ fn linux_test(a:[str]) needs { Host,SurfaceIO,Watch,std.os.Libc,std.sys.Env } fa
 pub fn main() -> u8 needs { std.sys.Env,std.os.Libc } {
     let a=std.os.args()
     provide { std.sys.Dns.Live,Host,Watch,SurfaceIO } {
-        if a.len()>0 && (a[0]=="brokers" || a[0]=="game-test" || a[0]=="pressure" || a[0]=="presentation") {
+        if a.len()>0 && (a[0]=="brokers" || a[0]=="surface-check" || a[0]=="game-test" || a[0]=="pressure" || a[0]=="presentation") {
             try { linux_test(a.view_of())?;0u8 } catch { std.os.Errno { code }=>exit_code(code) }
         } else { run_adapter() }
     }

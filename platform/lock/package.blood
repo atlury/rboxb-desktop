@@ -1,1 +1,1 @@
-Package { name:"buildlock",entry:"buildlock.main",caps:[.Env],ffi:Ffi { symbols:["open","flock","execv"] } }
+Package { name:"buildlock",entry:"buildlock.main",caps:[.Env],ffi:Ffi { symbols:["open","flock","dup2","close","execv"] } }

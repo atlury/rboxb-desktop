@@ -10,14 +10,14 @@ compile_target() (
     blood_in "$pkg" build --release --opt z -o "$binary"
     printf 'BUILT %s (%dB) %s\n' "$2" "$(wc -c <"$binary")" "$(sha_file "$binary")"
 )
+workers_init
+trap workers_cancel EXIT
 for ((i=0; i<${#targets[@]}; i+=3)); do
-    jobs=()
     for name in "${targets[@]:i:3}"; do
-        compile_target "$1" "$name" >"$1/$name.log" &
-        jobs+=("$!")
+        worker_start "$1" compile_target "$1" "$name" >"$1/$name.log"
     done
     failed=0
-    for pid in "${jobs[@]}"; do wait "$pid" || failed=1; done
+    workers_wait || failed=1
     for name in "${targets[@]:i:3}"; do cat "$1/$name.log"; done
     ((failed == 0))
 done

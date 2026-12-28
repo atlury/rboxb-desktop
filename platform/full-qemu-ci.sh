@@ -5,6 +5,48 @@
 #   - virtio-sound-pci ALSA /dev/snd/pcmC0D0p
 #   - Cold reboot verifying /data/rbd.wav, user.beos.type xattr, and .olo-bfs.jnl survived!
 set -euo pipefail
+stop_qemu() {
+  local tick
+  if [[ -n $qpid ]]; then
+    kill -TERM "$qpid" 2>/dev/null || :
+    for ((tick=0; tick<10; tick++)); do
+      kill -0 "$qpid" 2>/dev/null || break
+      sleep 0.1 || break
+    done
+    if kill -0 "$qpid" 2>/dev/null; then kill -KILL "$qpid" 2>/dev/null || :; fi
+    wait "$qpid" 2>/dev/null || :
+    qpid=''
+  fi
+}
+cleanup() {
+  trap '' HUP INT TERM
+  stop_qemu
+  rm -rf -- "$WORK"
+}
+boot_interrupt() {
+  pending=$1
+  # If interrupted during launch, record $! before entering EXIT cleanup.
+  if ((launching==0)); then exit "$pending"; fi
+}
+boot_init() {
+  qpid=''
+  launching=0
+  pending=0
+  trap cleanup EXIT
+  trap 'boot_interrupt 129' HUP
+  trap 'boot_interrupt 130' INT
+  trap 'boot_interrupt 143' TERM
+}
+start_qemu() {
+  launching=1
+  "$@" </dev/null &
+  qpid=$!
+  launching=0
+  if ((pending)); then exit "$pending"; fi
+}
+# The process lifetime fixture sources these functions without booting a VM.
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then return 0; fi
+
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 KCACHE="$HOME/Library/Caches/rboxb-desktop/kernel-x86_64-ci-signed-c64c687c"
 mkdir -p "$KCACHE"
@@ -41,8 +83,7 @@ if [ ! -f "$KCACHE/vmlinuz-virt" ] || [ ! -f "$KCACHE/.stamp" ]; then
 fi
 
 WORK=$(mktemp -d "$ROOT/.ci-work.XXXXXX")
-cleanup() { rm -rf "$WORK"; }
-trap cleanup EXIT INT TERM
+boot_init
 
 cp "$KCACHE/template-ext4.img" "$WORK/data.img"
 mkdir -p "$WORK/initrd"
@@ -80,13 +121,12 @@ QEMU_BIN="/opt/homebrew/bin/qemu-system-x86_64"
 run_boot() {
   label=$1; log=$2
   echo "[$label] Launching QEMU x86_64 (virtio-blk ext4 + virtio-net + virtio-snd)..."
-  "$QEMU_BIN" -accel tcg -cpu max -m 256M -display none -nographic \
+  start_qemu "$QEMU_BIN" -accel tcg -cpu max -m 256M -display none -nographic \
     -netdev user,id=net0 -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
     -drive "file=$WORK/data.img,if=none,format=raw,id=hd0" -device virtio-blk-pci,drive=hd0 \
     -audiodev none,id=snd0 -device virtio-sound-pci,audiodev=snd0 \
     -kernel "$KCACHE/vmlinuz-virt" -initrd "$WORK/initramfs.cpio.gz" \
-    -append "console=ttyS0 loglevel=3" </dev/null >"$log" 2>&1 &
-  qpid=$!
+    -append "console=ttyS0 loglevel=3" >"$log" 2>&1
   status=1
   for attempt in $(seq 1 400); do
     if grep -Eq '\[RBD-CI-(DONE|FAIL)\]' "$log" 2>/dev/null; then
@@ -96,8 +136,7 @@ run_boot() {
     fi
     sleep 0.15
   done
-  kill "$qpid" 2>/dev/null || true
-  wait "$qpid" 2>/dev/null || true
+  stop_qemu
   if [ "$status" -ne 0 ]; then tail -c 2000 "$log" >&2; return 1; fi
 }
 

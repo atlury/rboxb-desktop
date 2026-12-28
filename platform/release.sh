@@ -1,17 +1,18 @@
 #!/bin/bash
 # Invoke the release driver under a nonblocking directory flock.
-build_locked() (
-    local repo=$1 pkg=$2 out=$3 script=$4 tmp
+build_locked() {
+    local repo=$1 pkg=$2 out=$3 script=$4
     [[ $(uname -sm) == 'Darwin arm64' ]]
     [[ ! -L $out ]]
     mkdir -p "$out"
-    tmp=$(mktemp -d)
-    trap 'rm -rf -- "$tmp"' EXIT
-    cp "$pkg"/*.blood "$tmp/"
-    (unset BLOOD_CC; cd "$tmp" && bounded 120 "$compiler" build --release --opt z -o lock)
+    lock_work=$(mktemp -d)
+    trap 'rm -rf -- "$lock_work"' EXIT
+    trap 'exit 1' HUP INT TERM
+    cp "$pkg"/*.blood "$lock_work/"
+    (unset BLOOD_CC; cd "$lock_work" && bounded 120 "$compiler" build --release --opt z -o lock)
     cd "$repo"
-    "$tmp/lock" "$out" "$script"
-)
+    release_child "$lock_work/lock" "$out" "$script"
+}
 # Fingerprint raw bytes and relative file names, including new drivers and data.
 fingerprint() (
     local file

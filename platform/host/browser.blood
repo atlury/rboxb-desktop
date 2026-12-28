@@ -94,7 +94,8 @@ fn response(fd:i32,extra:str) needs { Host,std.os.Libc } fails { std.os.Errno } 
     b.push_str(extra);b.push_bytes(b"\r\n\r\n")
     output(fd,b.view_of())?
 }
-fn http(mut c:Client,cfg:Config,host:str,auth:str,claimed:bool,w:i32) -> u8
+enum HttpResult { More, Close, Claim, Event { packet:Packet } }
+fn http(mut c:Client,assets:str,host:str,auth:str,claimed:bool) -> HttpResult
     needs { Host,std.os.Libc } fails { std.os.Errno } {
     let buf:[u8;8192]=[0u8;8192]
     let got=read_part(c.fd,mut buf,c.end)?
@@ -105,7 +106,7 @@ fn http(mut c:Client,cfg:Config,host:str,auth:str,claimed:bool,w:i32) -> u8
         let i=0u64
         while i+4<=raw.len && !same(raw[i..i+4],b"\r\n\r\n") { i+=1 }
         require(i<=8192)?
-        if i+4>raw.len { return 0 }
+        if i+4>raw.len { return .More }
         let rows=std.text.split(ascii(raw[..i])?,"\r\n")
         require(rows.len()!=0)?
         let names:Vec<str>=Vec.new()
@@ -127,29 +128,43 @@ fn http(mut c:Client,cfg:Config,host:str,auth:str,claimed:bool,w:i32) -> u8
         let get=rows[0]
         if get=="GET / HTTP/1.1" || get=="GET /viewer.js HTTP/1.1" || get=="GET /web-controls.js HTTP/1.1" {
             let name=if get=="GET / HTTP/1.1" { "viewer.html" } else if get=="GET /viewer.js HTTP/1.1" { "viewer.js" } else { "web-controls.js" }
-            let file=std.os.Libc.open(join(cfg.assets,name),0,0)?
+            let file=std.os.Libc.open(join(assets,name),0,0)?
             defer close(file)
             let body=read_limit(file,MAX,0)?
             response(c.fd,if name=="viewer.html" { "Content-Type: text/html; charset=utf-8" } else { "Content-Type: text/javascript" })?
             output(c.fd,body.view_of())?
-            return 1
+            return .Close
         }
         require(origin && authorized && digits(length))?
         let size=num(length)?
         if get=="POST /view HTTP/1.1" && !claimed && size==0 {
             require(raw.len==i+4)?
-            return 2
+            return .Claim
         }
         require(get=="POST /event HTTP/1.1" && claimed && size>=1 && size<=97)?
         c.data.consume(i+4);c.needed=size;c.end=now()?+3000
     }
-    if c.data.len()<c.needed { return 0 }
+    if c.data.len()<c.needed { return .More }
     let data=c.data.view_range(0,c.needed)
     let tag=data[0]
     require(tag==65 || tag==67 || tag==80 || tag==83 || tag==74 || tag==81)?
-    send(w,tag,data[1..])?
-    response(c.fd,"Content-Length: 0")?
-    1
+    .Event { packet:Packet { tag,data:bytes(data[1..]) } }
+}
+fn route_http(mut c:Client,assets:str,host:str,auth:str,claimed:bool,w:i32) -> u8
+    needs { Host,std.os.Libc } fails { std.os.Errno } {
+    let result=try { http(mut c,assets,host,auth,claimed)? } catch { _=>return 1u8 }
+    match result {
+        .More=>0u8,
+        .Close=>1u8,
+        .Claim=>2u8,
+        .Event { packet }=>{
+            // A failed link write can leave an incomplete frame. End the session
+            // before a subsequent request can append bytes to that frame.
+            send(w,packet.tag,packet.data.view_of())?
+            let _=(try response(c.fd,"Content-Length: 0")).ok()
+            1u8
+        },
+    }
 }
 fn browser(cfg:Config,link:Child) needs { Host,std.os.Libc,std.sys.Env } fails { std.os.Errno } {
     let key:[u8;32]=[0u8;32]
@@ -185,7 +200,7 @@ fn browser(cfg:Config,link:Child) needs { Host,std.os.Libc,std.sys.Env } fails {
             if i==owner { if input { return };continue }
             if t>=list[i].end { drop_client(mut list[i]);continue }
             if !input { continue }
-            let result=try { http(mut list[i],cfg,host,auth,owner<12,link.input)? } catch { _=>1u8 }
+            let result=route_http(mut list[i],cfg.assets,host,auth,owner<12,link.input)?
             if result==1 { drop_client(mut list[i]) }
             if result==2 {
                 owner=i
