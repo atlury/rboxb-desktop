@@ -128,8 +128,9 @@ fn http(mut c:Client,assets:str,host:str,auth:str,claimed:bool) -> HttpResult
         let get=rows[0]
         if get=="GET / HTTP/1.1" || get=="GET /viewer.js HTTP/1.1" || get=="GET /web-controls.js HTTP/1.1" {
             let name=if get=="GET / HTTP/1.1" { "viewer.html" } else if get=="GET /viewer.js HTTP/1.1" { "viewer.js" } else { "web-controls.js" }
-            let file=std.os.Libc.open(join(assets,name),0,0)?
+            let file=std.os.Libc.open(join(assets,name),std.os.O_CLOEXEC|std.os.O_NONBLOCK|std.os.o_nofollow(),0)?
             defer close(file)
+            require(std.sys.stat_mode(status(file)?)&0o170000==0o100000)?
             let body=read_limit(file,MAX,0)?
             response(c.fd,if name=="viewer.html" { "Content-Type: text/html; charset=utf-8" } else { "Content-Type: text/javascript" })?
             output(c.fd,body.view_of())?

@@ -4,15 +4,26 @@ set -euo pipefail
 source "$(dirname "$0")/arm64.sh"
 terminal='uname id whoami date uptime'
 tools="$terminal tar zip unzip rb-seal ps lsblk findmnt free vmstat iostat lsusb ip ss rfkill ntpdig ssh ssh-keygen gpgv zpk"
-[[ $# -ge 1 ]] || fail_build "usage: $0 OUT [$tools]"
+[[ $# -ge 1 ]] || fail_build "usage: $0 --check | OUT [$tools]"
 out=$1; shift
+if [[ $out == --check ]]; then
+    [[ $# == 0 ]]
+    set -- uptime
+else
+    select_compiler
+    mkdir -p "$out"
+fi
 if [[ $# == 0 ]]; then set -- $terminal; fi
 for name do [[ " $tools " == *" $name "* ]] || fail_build "Unknown diagnostic $name"; done
-select_compiler
-mkdir -p "$out"
+umask 077
 work=$(mktemp -d "${TMPDIR:-/tmp}/rbd-diagnostics.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
+trap 'exit 1' HUP INT TERM
 pinned_sources "$cli" "$APPLET_REV" "$work" toolchain.sh src linux packages vendor zpk
+if [[ $out == --check ]]; then
+    # Stage only. No binary can be built from the unexpanded ABI template.
+    export RBOX_ABI=$work/src/darwin.blood
+else
 export RBOX_ABI=$work/target-abi
 {
     bash "$work/linux/target.sh" --probe
@@ -47,6 +58,7 @@ trap '\''rm -rf "$d"'\'' EXIT
 aarch64-linux-gnu-gcc -Wall -Werror -x c -o "$d/probe" -
 qemu-aarch64 -cpu cortex-a53 -L /usr/aarch64-linux-gnu "$d/probe"' | bash "$work/linux/target.sh" --constants >"$RBOX_ABI"
 bash "$work/packages/startup.sh" "$work" "$target_abi"
+fi
 for name do
     pkg=$(mktemp -d "$work/applet.XXXXXXXX")
     bash "$work/packages/stage.sh" linux "$name" "$pkg" aarch64
@@ -57,10 +69,9 @@ for name do
         [[ $(grep -c '^const ' "$pkg/open_flags.blood") == 2 ]]
     fi
     if [[ $name == uptime ]]; then
-        sed 's/384/400/g' "$pkg/sessions.blood" >"$work/temp"
-        mv "$work/temp" "$pkg/sessions.blood"
-        replace_once "$pkg/sessions.blood" 'word(b,340,4)' 'word(b,344,8)'
-        replace_once "$pkg/sessions.blood" '        if sec >= 2147483648 { sec -= 4294967296 }' ''
+        grep -Fxq 'const UTMP_WIDE: bool=true' "$pkg/target.blood"
+        grep -Fq 'utmp_layout(UTMP_WIDE)' "$pkg/sessions.blood"
+        [[ -s $pkg/utmp_layout.blood ]]
         replace_once "$pkg/uptime.blood" 'if p.ids.len()==0 { posix_boot() } else { 0i64 }' '0i64'
         replace_once "$pkg/uptime.blood" 'if elapsed(now,boot) is .Some(n)' '
     let up=elapsed(now,boot)
@@ -70,6 +81,7 @@ for name do
     }
     if up is .Some(n)'
     fi
+    if [[ $out == --check ]]; then continue; fi
     flag=--help
     if [[ " $terminal " == *" $name "* ]]; then flag=; fi
     arm_link "$pkg" "$out/$name" "$name" "$work/stdio.obj" "$flag"

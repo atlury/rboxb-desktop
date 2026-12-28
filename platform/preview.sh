@@ -3,9 +3,11 @@
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 MODE=${1:-desk}
-RAW=$(mktemp "${TMPDIR:-/tmp}/rbd-preview.XXXXXX")
-OUT="${RAW}.png"
-mv "$RAW" "$OUT"
+umask 077
+work=$(mktemp -d "${TMPDIR:-/tmp}/rbd-preview.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+OUT="$work/preview.png"
 case "$MODE" in
     classic|classic-light) "$ROOT/bin/rbd-render" classic-light > "$OUT" ;;
     classic-dark) "$ROOT/bin/rbd-render" classic-dark > "$OUT" ;;
@@ -14,9 +16,11 @@ case "$MODE" in
     2x) "$ROOT/bin/rbd-render" classic-light 2x > "$OUT" ;;
     agent) "$ROOT/bin/olo-screen" --look > "$OUT" ;;
     desk) "$ROOT/bin/rbd-desk" --look > "$OUT" ;;
-    *) echo "Usage: $0 [classic-light|classic-dark|beos-light|beos-dark|2x|agent|desk]" >&2; rm -f "$OUT"; exit 2 ;;
+    *) echo "Usage: $0 [classic-light|classic-dark|beos-light|beos-dark|2x|agent|desk]" >&2; exit 2 ;;
 esac
 echo "Rendered $OUT ($(wc -c < "$OUT" | tr -d ' ') bytes)"
 if [ "$(uname -s)" = "Darwin" ] && [ "${RBD_NO_OPEN:-0}" != "1" ]; then
     /usr/bin/open -a Preview "$OUT"
 fi
+# The printed path is the output. Preview may open it asynchronously.
+trap - EXIT HUP INT TERM

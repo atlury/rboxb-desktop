@@ -1,6 +1,21 @@
 #!/bin/bash
 # Exercise real supervisor traps with short-lived shell children only.
 source "$(dirname "$0")/fixtures.sh"
+tools=$desktop/toolchain.sh
+# A timed out shell must finish its EXIT handler and reap the program it was waiting for.
+cat >"$work/timed" <<'TIMED'
+set -eu
+trap 'exit 143' TERM
+trap ': >"$1/cleaned"' EXIT
+bash -c 'echo "$$" >"$1/leaf"; exec sleep 30' timed "$1"
+TIMED
+rc=0
+(
+    release_child /bin/bash -c 'source "$1"; bounded 1 /bin/bash "$2/timed" "$2"' release "$tools" "$work"
+) >"$work/timed.log" 2>&1 || rc=$?
+if [[ $rc != 124 || ! -f $work/cleaned || ! -s $work/leaf ]]; then cat "$work/timed.log" >&2; exit 1; fi
+IFS= read -r leaf <"$work/leaf"
+if kill -0 "$leaf" 2>/dev/null; then exit 1; fi
 cat >"$work/probe" <<'PROBE'
 set -eu
 trap 'if [[ -d $WORK ]]; then : >stopped; fi; exit 0' TERM
@@ -20,6 +35,11 @@ case $2 in
     release)
         trap 'rmdir "$WORK"' EXIT
         release_child /bin/bash ../supervisor "$1" workers ;;
+    bounded)
+        trap 'rmdir "$WORK"' EXIT
+        release_child /bin/bash ../supervisor "$1" timer ;;
+    timer)
+        bounded 30 /bin/bash ../probe ;;
     workers)
         workers_init
         trap workers_cancel EXIT
@@ -27,7 +47,7 @@ case $2 in
         workers_wait ;;
 esac
 SUPERVISOR
-for kind in boot release; do
+for kind in boot release bounded; do
     mkdir -p "$work/$kind/active"
     cd "$work/$kind"
     export WORK=$PWD/active

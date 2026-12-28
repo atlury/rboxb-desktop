@@ -17,7 +17,7 @@ fn backpressure(exe:str,stall:bool) needs { Host,SurfaceIO,std.os.Libc,std.sys.E
     let fds=[-1i32,-1i32,release.wr]
     defer { close(fds[0]);close(fds[1]) }
     for i:u64 in 0..2 {
-        fds[i]=SurfaceIO.memory(c"present-test",2)?
+        fds[i]=SurfaceIO.memory(c"present-test",MFD_CLOEXEC|2)?
         let _=SurfaceIO.size(fds[i],SURFACE.to_i64())?
         let _=std.os.Libc.fcntl(fds[i],1033,7)?
     }

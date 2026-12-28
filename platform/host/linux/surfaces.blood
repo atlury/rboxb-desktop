@@ -102,7 +102,8 @@ fn launch(args:[str],pass:[i32],cwd:str,err:i32) -> Child
     p.input=a.wr;p.out=b.rd;ok=true
     p
 }
-fn log_fd() -> i32 needs { SurfaceIO } fails { std.os.Errno } { SurfaceIO.memory(c"rbd-test-log",0)? }
+const MFD_CLOEXEC:u32=1
+fn log_fd() -> i32 needs { SurfaceIO } fails { std.os.Errno } { SurfaceIO.memory(c"rbd-test-log",MFD_CLOEXEC)? }
 // Send a fixture through the kernel so rejection exercises the actual
 // installed descriptors, including a fifth right beyond the control buffer.
 fn surface_fixture(fd:i32,right:i32,count:u64,length:u64,bad:bool)

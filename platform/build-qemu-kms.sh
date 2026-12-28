@@ -49,13 +49,8 @@ QMP_SOCK="$WORK/qmp.sock"
 SERIAL_LOG="$WORK/serial.log"
 PPM0="$WORK/h0.ppm"
 PPM1="$WORK/h1.ppm"
-QPID=""
-cleanup() {
-  [ -n "$QPID" ] && kill "$QPID" 2>/dev/null || true
-  rm -f "$QMP_SOCK"
-  rm -rf "$WORK"
-}
-trap cleanup EXIT INT TERM
+source "$ROOT/platform/full-qemu-ci.sh"
+boot_init
 
 mkdir -p "$WORK/initrd"
 cp -R "$KCACHE/mods" "$WORK/initrd/mods"
@@ -93,7 +88,7 @@ echo "[3/4] Booting qemu-system-x86_64 (dual-head virtio-gpu-pci + virtio-keyboa
 QEMU_BIN="/opt/homebrew/bin/qemu-system-x86_64"
 [ -x "$QEMU_BIN" ] || QEMU_BIN="qemu-system-x86_64"
 
-"$QEMU_BIN" \
+start_qemu "$QEMU_BIN" \
   -nic none -accel tcg -cpu max -m 256M -display none -vga none \
   -device virtio-gpu-pci,id=gpu0,max_outputs=2,xres=1280,yres=800 \
   -device virtio-keyboard-pci \
@@ -103,10 +98,9 @@ QEMU_BIN="/opt/homebrew/bin/qemu-system-x86_64"
   -kernel "$KCACHE/vmlinuz-virt" \
   -initrd "$WORK/initramfs.cpio.gz" \
   -append "console=ttyS0 loglevel=4 video=Virtual-2:e" \
-  </dev/null >"$SERIAL_LOG" 2>&1 &
-QPID=$!
+  >"$SERIAL_LOG" 2>&1
 
 echo "[4/4] Waiting for [RBD-KMS-SCANOUT-READY], injecting live QMP key event, capturing both heads..."
 bash "$ROOT/platform/qmp.sh" "$QMP_SOCK" "$SERIAL_LOG" "$PPM0" "$PPM1" "$OUT0" "$OUT1"
-wait "$QPID" 2>/dev/null || true
-QPID=""
+wait "$qpid" 2>/dev/null || :
+qpid=""

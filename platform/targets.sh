@@ -17,7 +17,7 @@ for ((i=0; i<${#targets[@]}; i+=3)); do
         worker_start "$1" compile_target "$1" "$name" >"$1/$name.log"
     done
     failed=0
-    workers_wait || failed=1
+    workers_wait || { failed=1; workers_cancel; }
     for name in "${targets[@]:i:3}"; do cat "$1/$name.log"; done
     ((failed == 0))
 done

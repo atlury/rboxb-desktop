@@ -5,6 +5,7 @@ cd "$(dirname "$0")"
 source platform/packages.sh
 source platform/release.sh
 : "${RBD_LEAN:?Run ./verify.sh to select the pinned compiler and proof checker}"
+RBD_LEAN=$(checked_lean "$RBD_LEAN")
 select_compiler
 if [[ $# == 0 ]]; then
     build_locked "$desktop" "$platform/lock" "$desktop/bin" "$desktop/build.sh"

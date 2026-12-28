@@ -291,7 +291,11 @@ int rbd_recv_attach_dbl(int sock, RbdWireHdr *hdr, int out_fds[3]) {
     for (struct cmsghdr *c=first;c;c=CMSG_NXTHDR(&msg,c)) {
         if (c->cmsg_len<CMSG_LEN(0) || c->cmsg_len>(size_t)(u.buf+msg.msg_controllen-(char *)c)) break;
         if (c->cmsg_level==SOL_SOCKET && c->cmsg_type==SCM_RIGHTS)
-            for (size_t i=0;i<(c->cmsg_len-CMSG_LEN(0))/sizeof(int);i++) close(((int *)CMSG_DATA(c))[i]);
+            for (size_t i=0;i<(c->cmsg_len-CMSG_LEN(0))/sizeof(int);i++) {
+                int fd;
+                memcpy(&fd,CMSG_DATA(c)+i*sizeof fd,sizeof fd);
+                close(fd);
+            }
     }
     return -1;
 }

@@ -50,24 +50,68 @@ select_compiler() {
     export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off BLOOD_STD_STORE="$location/std-store"
     unset BLOOD_DB BLOOD_STD_SNAPSHOT BLOOD_PKG_CACHE
 }
-bounded() {
-    # Keep timeout and its command in the supervised group.
-    if [[ ${RB_BUILD_WORKER:-} == 1 || ${RB_RELEASE_CHILD:-} == 1 ]]; then
-        set -- --foreground --kill-after=1 "$@"
-    fi
-    if type -P timeout >/dev/null; then command timeout "$@"
-    elif type -P gtimeout >/dev/null; then command gtimeout "$@"
-    else fail_build 'Install GNU timeout or gtimeout for bounded builds'
-    fi
+checked_lean() {
+    local exe=${1:-} version
+    if [[ ! $exe ]]; then exe=$(ELAN_TOOLCHAIN=leanprover/lean4:v4.37.1 elan which lean) || return 1; fi
+    [[ $exe == /* && -f $exe && -x $exe ]] || fail_build 'Expected an absolute path to a Lean executable'
+    version=$(bounded 15 "$exe" --version) || return 1
+    [[ $version == 'Lean (version 4.37.1,'* ]] || fail_build "Expected Lean 4.37.1, found $version"
+    printf '%s\n' "$exe"
 }
+driver_destination() {
+    local path=${1:-} parent=.
+    if [[ $path == */* ]]; then parent=${path%/*}; parent=${parent:-/}; fi
+    [[ -n $path && $path != */ && ! -d $path && ! -L $path && -d $parent ]] ||
+        fail_build "Expected a driver file path, got '$path'"
+    parent=$(cd -- "$parent" && pwd -P) || return 1
+    printf '%s/%s\n' "$parent" "${path##*/}"
+}
+# A driver and its destination share a filesystem. Recheck the final name
+# after compilation so an existing directory cannot absorb the new binary.
+driver_publish() {
+    local dst
+    dst=$(driver_destination "$2") || return 1
+    chmod 700 "$1"
+    mv -f -- "$1" "$dst"
+}
+stop_group() {
+    local group=$1 tick
+    kill -TERM -- "-$group" 2>/dev/null || return 0
+    kill -CONT -- "-$group" 2>/dev/null || :
+    for ((tick=0;tick<50;tick++)); do
+        kill -0 -- "-$group" 2>/dev/null || return 0
+        sleep .1 || break
+    done
+    kill -KILL -- "-$group" 2>/dev/null || :
+}
+# A timeout must signal the entire command, including a shell's current
+# foreground job. Wait in a separate supervisor that can forward cancellation
+# even when called from another supervised group. Preserve redirected stdin.
+bounded() (
+    local timer monitor='' pending='' status=0
+    timer=$(type -P timeout || type -P gtimeout) || fail_build 'Install GNU timeout or gtimeout for bounded builds'
+    trap 'pending=129' HUP
+    trap 'pending=130' INT
+    trap 'pending=143' TERM
+    set -m
+    "$timer" --kill-after=5 "$@" <&0 &
+    monitor=$!
+    set +m
+    if [[ ! $pending ]]; then wait "$monitor" 2>/dev/null || status=$?; fi
+    if [[ $pending || $status != 0 ]]; then
+        trap '' HUP INT TERM
+        stop_group "$monitor"
+        if [[ $pending ]]; then wait "$monitor" 2>/dev/null || :; exit "$pending"; fi
+    fi
+    exit "$status"
+)
 # The wrapper owns its child's process group. Forward signals to all
 # foreground stages, then let the child finish cleanup before removing files.
 release_interrupt() {
     release_pending=$1
     if [[ -n $release_pid ]]; then
         trap '' HUP INT TERM
-        kill -TERM -- "-$release_pid" 2>/dev/null || :
-        kill -CONT -- "-$release_pid" 2>/dev/null || :
+        stop_group "$release_pid"
         wait "$release_pid" 2>/dev/null || :
         exit "$release_pending"
     fi
@@ -84,7 +128,10 @@ release_child() {
     release_pid=$!
     set +m
     if [[ -n $release_pending ]]; then release_interrupt "$release_pending"; fi
-    if wait "$release_pid"; then exit 0; else exit "$?"; fi
+    local status=0
+    wait "$release_pid" || status=$?
+    if ((status!=0)); then stop_group "$release_pid"; fi
+    exit "$status"
 }
 # Parallel build loops opt in to worker supervision. Each
 # owning script calls workers_cancel in its EXIT trap before deleting files.
@@ -140,7 +187,7 @@ workers_cancel() {
     done
     # A leader can exit before its compiler or linker. Probe the group
     # through the grace period and reap only the recorded direct children.
-    for ((tick=0;tick<10;tick++)); do
+    for ((tick=0;tick<60;tick++)); do
         active=0
         for pid in ${worker_pids[@]+"${worker_pids[@]}"}; do
             if kill -0 -- "-$pid" 2>/dev/null; then active=1; break; fi
