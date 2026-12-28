@@ -32,7 +32,8 @@ set -e
 /bin/busybox mount -t sysfs sysfs /sys
 /bin/busybox mount -t devtmpfs devtmpfs /dev
 /bin/busybox --install -s /bin
-trap 'echo "ARM64 checks failed"; poweroff -f' EXIT
+trap 'trap "" HUP INT TERM; echo "ARM64 checks failed"; poweroff -f' EXIT
+trap 'exit 1' HUP INT TERM
 cd /checks
 uname -srm
 test "$(uname -m)" = aarch64

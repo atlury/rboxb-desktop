@@ -248,7 +248,8 @@ model_cases() {
     mutate ENTP enterprise_rt.blood 'if p.composite_hid_storage { return USB_VERDICT_DENY }' 'if false { return USB_VERDICT_DENY }' 19
     mutate PERF perf_rt.blood 'let bias0 = if is_top_left_edge(ax, ay, bx, by)' 'let bias0 = if !is_top_left_edge(ax, ay, bx, by)' 18
     mutate BFS bfs_wal.blood 'reflected_table(0x82f63b78)' 'reflected_table(0x82f63b79)' 44
-    mutate BFS bfs_wal.blood 'if in_txn { r.torn_tail = true }' 'if in_txn { r.torn_tail = false }' 45
+    # Omit the final rollback check without clearing a prior parse error.
+    mutate BFS bfs_wal.blood 'if in_txn { r.torn_tail = true }' 'if false { r.torn_tail = true }' 45
     mutate DMN daemon_core.blood 'if b.children[i].half_open {' 'if false {' 28
     mutate PERF perf_rt.blood 'by > ay || (by == ay && bx < ax)' 'by > ay || (by == ay && bx > ax)' 900
     mutate SBOX sandbox_rt.blood 'if w.counts[bucket] == 65535' 'if w.counts[bucket] == 65534' 900
