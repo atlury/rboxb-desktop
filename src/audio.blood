@@ -28,15 +28,6 @@ fn clamp_i16(v: i64) -> i16 {
 
 fn abs_i64_a(v: i64) -> i64 { if v < 0 { -v } else { v } }
 
-// Integer isqrt for radius-stabilized coupled-form quadrature oscillator (Lyons DSP).
-fn isqrt_u64_a(n: u64) -> u64 {
-    if n == 0 { return 0 }
-    let x = n
-    let y = (x + 1) / 2
-    while y < x { x = y; y = (x + n / x) / 2 }
-    x
-}
-
 // Radius-stabilized coupled-form oscillator (zero amplitude drift over arbitrary duration!).
 @derive(Copy)
 struct CoupledOsc {
@@ -56,7 +47,7 @@ fn osc_coupled_next(mut o: CoupledOsc) -> i16 {
     let goal=o.target_r
     let r=if goal>1 && goal<=32767 && r2>=((goal-1)*(goal-1)).to_u64() && r2<((goal+1)*(goal+1)).to_u64() {
         if r2<(goal*goal).to_u64() { goal-1 } else { goal }
-    } else { isqrt_u64_a(r2).to_i64() }
+    } else { isqrt_u64(r2).to_i64() }
     if r>0 && r==goal { o.x=nx;o.y=ny;return clamp_i16(ny) }
     if r > 0 {
         nx = (nx * o.target_r) / r
@@ -675,7 +666,7 @@ fn audio_counterexample() -> u64 {
     // 7. Radius-stabilized coupled-form oscillator holds amplitude within 1% across 1024 samples!
     let co = CoupledOsc {}
     for _: u64 in 0..1024 { let _ = osc_coupled_next(mut co) }
-    let co_r = isqrt_u64_a((co.x * co.x + co.y * co.y).to_u64()).to_i64()
+    let co_r = isqrt_u64((co.x * co.x + co.y * co.y).to_u64()).to_i64()
     if co_r < 16200 || co_r > 16500 { return 24 }
     0
 }

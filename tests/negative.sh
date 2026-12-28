@@ -159,7 +159,7 @@ model_cases() {
     mutate LINUX linux_abi.blood 'st.console_evdev += 1' 'st.agent_evdev += 1' 32
     mutate PMA pma.blood 'if k <= mem { return j.to_i64() }' 'if k <= mem { return j.to_i64()+1 }' 100
     mutate PMA pma.blood 'let run = m_prev[j - 1] + 4' 'let run = m_prev[j - 1]' 203
-    mutate KIT kit.blood 'if !is_utf8_cont(ch) { break }' break 3
+    mutate KIT kit.blood 'if gb_width(w[i..])==w.len-i' 'if false' 3
     mutate KIT kit.blood 'if (w.active_mask & (1u64 << w.cur.to_u64())) == 0 { return 0 }' 'if true { return 0 }' 45
     mutate TILE tile.blood 'CSR_NTILES * CSR_MAX_PRIMS' 128 7
     mutate ATLAS atlas.blood $'a.hand=(a.hand+1)%RH_CAP\n        let keep0' $'a.hand=0\n        let keep0' 12

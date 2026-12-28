@@ -462,7 +462,7 @@ fn font_counterexample() -> u64 {
         if isqrt_u64(sq) != k { return 1 + k }
         if k > 0 && isqrt_u64(sq - 1) != k - 1 { return 65 + k }
     }
-    if isqrt_u64(1000000000000) != 1000000 { return 130 }
+    if isqrt_u64(1000000000000) != 1000000 || isqrt_u64(std.u64.MAX) != 4294967295 { return 130 }
     // 140..145: Wang Bezier step bounds (collinear == 1, curved in [1, 64]).
     if wang_quad_steps_q8(0, 0, 256, 0, 512, 0) != 1 { return 140 }
     let wq = wang_quad_steps_q8(0, 0, 256, 2048, 512, 0)

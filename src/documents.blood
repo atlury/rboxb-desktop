@@ -79,8 +79,8 @@ fn document_move(mut g: GapBuffer,line: [u8]) -> bool {
     let col=0u64
     // Gap offsets are bytes. Each horizontal move consumes a whole scalar.
     while first>0 && g.buf[first-1]!=10 {
-        first-=1
-        if !is_utf8_cont(g.buf[first]) { col+=1 }
+        first-=gb_previous(g.buf[..first])
+        col+=1
     }
     if up || std.bytes.eq(line,b"key home") {
         if up && first==0 { return false }
@@ -182,8 +182,18 @@ fn paint_tracker(mut fb: Framebuffer,app: PanelState,t: UiTheme,c: Rect) needs {
 }
 
 // Keep results exact and readable on the next key press.
+fn document_printable(ch:u8) -> bool { ch>=32 && ch<=126 }
 fn document_wrap(ch:u8,size:i32,room:i32) -> bool {
-    ch==10 || (ch!=13 && aa_char_adv(ch,size)>room)
+    ch==10 || (document_printable(ch) && aa_char_adv(ch,size)>room)
+}
+struct DocumentStep { wrap:bool, origin:i32, next:i32 }
+fn document_step(text:[u8],i:u64,size:i32,left:i32,right:i32,x:i32) -> DocumentStep {
+    let ch=if i<text.len { text[i] } else { 0u8 }
+    let kern=if i>0 && document_printable(ch) && document_printable(text[i-1]) { aa_kern_px(text[i-1],ch,size) } else { 0 }
+    let wrap=document_wrap(ch,size,right-x-kern)
+    let origin=if wrap { left } else { x+kern }
+    let next=if document_printable(ch) { origin+aa_char_adv(ch,size) } else { origin }
+    DocumentStep { wrap,origin,next }
 }
 
 // Measure the caret and emit visible runs using the same kerning as RBV1.
@@ -197,10 +207,11 @@ fn document_text(mut fb:Framebuffer,text:[u8],cursor:u64,term:bool,ink:Rgba,care
     let y=top
     for i: u64 in 0..cursor {
         let ch=text[i]
-        let kern=if i>0 { aa_kern_px(text[i-1],ch,size) } else { 0 }
-        if document_wrap(ch,size,area.x2-16-x-kern) { x=left; y+=step } else { x+=kern }
+        let advance=document_step(text,i,size,left,area.x2-16,x)
+        if advance.wrap { y+=step }
+        x=advance.next
         if ch==10 { line+=1; col=1 }
-        if ch>=32 && ch<=126 { x+=aa_char_adv(ch,size); col+=1 }
+        if document_printable(ch) { col+=1 }
     }
     x=left
     y=if y+step>area.y2 { top+area.y2-y-step } else { top }
@@ -208,18 +219,17 @@ fn document_text(mut fb:Framebuffer,text:[u8],cursor:u64,term:bool,ink:Rgba,care
     let pen=left
     for i:u64 in 0..text.len+1 {
         let ch=if i<text.len { text[i] } else { 0u8 }
-        let printable=ch>=32 && ch<=126
-        let kern=if i>0 { aa_kern_px(text[i-1],ch,size) } else { 0 }
-        let wrap=document_wrap(ch,size,area.x2-16-x-kern)
-        if !printable || wrap || i==cursor {
+        let printable=document_printable(ch)
+        let advance=document_step(text,i,size,left,area.x2-16,x)
+        if !printable || advance.wrap || i==cursor {
             if start<i && y+64>area.y1 && y-32<area.y2 { aa_draw_text(mut fb,pen,y,text[start..i],size,false,ink,area) }
             if i==cursor { fb_fill_rect(mut fb,rect_new(x,y-2,x+(if term { 7 } else { 2 }),y+14),area,caret) }
             if i==text.len { break }
             start=if printable { i } else { i+1 }
         }
-        if wrap { x=left; y+=step } else { x+=kern }
-        if i==start { pen=x }
-        if printable { x+=aa_char_adv(ch,size) }
+        if advance.wrap { y+=step }
+        if i==start { pen=advance.origin }
+        x=advance.next
     }
 }
 

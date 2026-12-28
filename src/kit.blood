@@ -33,44 +33,48 @@ fn gb_insert_bytes(mut gb: GapBuffer, data: [u8]) -> bool {
     true
 }
 
-// Move cursor left strictly across one whole UTF-8 codepoint.
+// Keep disk bytes intact. Every malformed or incomplete byte is its own
+// unit, so moving in either direction preserves the same boundaries.
+fn gb_width(w:[u8]) -> u64 {
+    if w.len==0 { return 0 }
+    let c=w[0]
+    if c<0xc2 || c>0xf4 { return 1 }
+    let width=if c<0xe0 { 2u64 } else if c<0xf0 { 3u64 } else { 4u64 }
+    if w.len<width { return 1 }
+    for i:u64 in 1..width { if !is_utf8_cont(w[i]) { return 1 } }
+    if (c==0xe0 && w[1]<0xa0) || (c==0xed && w[1]>=0xa0) ||
+        (c==0xf0 && w[1]<0x90) || (c==0xf4 && w[1]>=0x90) { return 1 }
+    width
+}
+fn gb_previous(w:[u8]) -> u64 {
+    if w.len==0 { return 0 }
+    let i=w.len-1
+    while i>0 && w.len-i<4 && is_utf8_cont(w[i]) { i-=1 }
+    if gb_width(w[i..])==w.len-i { return w.len-i }
+    1
+}
 fn gb_move_left(mut gb: GapBuffer) -> bool {
-    if gb.gap_start == 0 { return false }
-    loop {
-        if gb.gap_start == 0 { break }
-        gb.gap_start -= 1
-        gb.gap_end -= 1
-        let ch = gb.buf[gb.gap_start]
-        gb.buf[gb.gap_end] = ch
-        if !is_utf8_cont(ch) { break }
+    let n=gb_previous(gb.buf[..gb.gap_start])
+    for _:u64 in 0..n {
+        gb.gap_start-=1
+        gb.gap_end-=1
+        gb.buf[gb.gap_end]=gb.buf[gb.gap_start]
     }
-    true
+    n!=0
 }
-
-// Move cursor right strictly across one whole UTF-8 codepoint.
 fn gb_move_right(mut gb: GapBuffer) -> bool {
-    if gb.gap_end >= GB_CAP { return false }
-    let first = gb.buf[gb.gap_end]
-    gb.buf[gb.gap_start] = first
-    gb.gap_start += 1
-    gb.gap_end += 1
-    while gb.gap_end < GB_CAP && is_utf8_cont(gb.buf[gb.gap_end]) {
-        gb.buf[gb.gap_start] = gb.buf[gb.gap_end]
-        gb.gap_start += 1
-        gb.gap_end += 1
+    let n=gb_width(gb.buf[gb.gap_end..])
+    for _:u64 in 0..n {
+        gb.buf[gb.gap_start]=gb.buf[gb.gap_end]
+        gb.gap_end+=1
+        gb.gap_start+=1
     }
-    true
+    n!=0
 }
-
-// Backspace deletes exactly one whole UTF-8 codepoint left of cursor.
 fn gb_backspace(mut gb: GapBuffer) -> bool {
-    if gb.gap_start == 0 { return false }
-    loop {
-        if gb.gap_start == 0 { break }
-        gb.gap_start -= 1
-        if !is_utf8_cont(gb.buf[gb.gap_start]) { break }
-    }
-    true
+    let n=gb_previous(gb.buf[..gb.gap_start])
+    gb.gap_start-=n
+    n!=0
 }
 
 fn gb_snapshot(gb: GapBuffer, mut out: [u8; 4096]) -> u64 {
@@ -580,6 +584,13 @@ fn kit_counterexample() -> u64 {
     let n = gb_snapshot(gb, mut snap)
     if n != 5 || snap[0] != 0x61 || snap[1] != 0xe2 || snap[4] != 0x62 { return 5 }
     if !gb_move_right(mut gb) || gb.gap_start != 4 { return 6 } // right past whole '€'
+
+    let damaged=GapBuffer {}
+    if !gb_insert_bytes(mut damaged,b"a\n\x80\x80") { return 7 }
+    if !gb_backspace(mut damaged) || damaged.gap_start!=3 { return 8 }
+    if !gb_move_left(mut damaged) || damaged.gap_start!=2 || damaged.buf[1]!=10 { return 9 }
+    if !gb_move_left(mut damaged) || !gb_move_right(mut damaged) || damaged.gap_start!=2 { return 10 }
+    if gb_width(b"\xed\xa0\x80")!=1 || gb_width(b"\xf0\x80\x80\x80")!=1 || gb_previous(b"\xe2\x82")!=1 { return 11 }
 
     // 30..35: Structural-digest idle skip skips unchanged frames in O(1).
     let sk = IdleSkip {}

@@ -122,6 +122,9 @@ fn decode_stored_png_check(png: [u8], mut out_rgba: std.bytes.Bytes) -> DecodedP
     if (cmf & 15) != 8 || (cmf >> 4) > 7 || (flg & 32) != 0 || ((cmf * 256 + flg) % 31) != 0 {
         return DecodedPngMeta {}
     }
+    let stride = w.to_u64() * 4
+    let row_bytes = stride + 1
+    let expected = row_bytes * h.to_u64()
     let raw = std.bytes.Bytes.new()
     let zp = 2u64
     let saw_bfinal = false
@@ -133,7 +136,7 @@ fn decode_stored_png_check(png: [u8], mut out_rgba: std.bytes.Bytes) -> DecodedP
         let bnlen = zb[zp + 3].to_u64() | (zb[zp + 4].to_u64() << 8)
         if (blen ^ bnlen) != 0xffff { return DecodedPngMeta {} }
         zp += 5
-        if zp + blen > zb.len { return DecodedPngMeta {} }
+        if zp + blen > zb.len || blen > expected - raw.len() { return DecodedPngMeta {} }
         raw.push_bytes(zb[zp..(zp + blen)])
         zp += blen
         if bfinal != 0 { saw_bfinal = true; break }
@@ -141,9 +144,7 @@ fn decode_stored_png_check(png: [u8], mut out_rgba: std.bytes.Bytes) -> DecodedP
     if !saw_bfinal || zp + 4 != zb.len { return DecodedPngMeta {} }
     let got_ad = ttf_u32_be(zb, zp).to_u32()
     let rv = raw.view_of()
-    let stride = w.to_u64() * 4
-    let row_bytes = stride + 1
-    if rv.len / row_bytes != h.to_u64() || rv.len % row_bytes != 0 { return DecodedPngMeta {} }
+    if rv.len != expected { return DecodedPngMeta {} }
     if adler32(rv) != got_ad { return DecodedPngMeta {} }
     for y: u64 in 0..h.to_u64() {
         if rv[y * row_bytes] != 0 { return DecodedPngMeta {} }

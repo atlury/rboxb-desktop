@@ -311,6 +311,8 @@ fn region_op(a: Region, b: Region, op: u8) -> Region {
                         if sb.x2 > cur { cur = sb.x2 }
                         k += 1
                     }
+                    // Keep an overlapping span for the next interval.
+                    pb = k
                     if cur < end { push_coalesced_span(mut row, mut row_len, mut row_ovf, cur, end) }
                 }
             }

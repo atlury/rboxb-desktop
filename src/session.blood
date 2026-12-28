@@ -754,7 +754,13 @@ fn session_counterexample() -> u64 {
     if event_time(b"\x01\x02\x03\x04")!=67305985 { return 1423 }
     if mul_div_u64_safe(2308,18014398509481983u64,18014398509481983u64)!=2308 { return 1424 }
     if panel_layout(1280,800).wins[PANEL_TERM.to_u64()-1].min_w!=528 { return 1425 }
-    if document_wrap(13,0,0) || !document_wrap(10,0,0) { return 1426 }
+    for n:u64 in 0..256 {
+        let ch=n.to_u8()
+        if (ch<32 || ch>126) && (document_wrap(ch,0,0)!=(ch==10) || document_wrap(ch,14,0)!=(ch==10)) { return 1426 }
+    }
+    if !document_motion_case(b"abc\n\x80",5,b"key home",4) { return 1439 }
+    if !document_motion_case(b"a\n\x80b",1,b"key down",3) { return 1440 }
+    if !document_motion_case(b"abc\n\x80\x80",6,b"key up",2) { return 1441 }
     if !document_motion_case(b"abc\n\xc3\xa9",6,b"key home",4) { return 1432 }
     if !document_motion_case(b"abc\n\xf0\x9f\x98\x80",8,b"key home",4) { return 1433 }
     if !document_motion_case(b"line1\nx\n\xe2\x82\xac\xe2\x82\xac",14,b"key up",7) { return 1434 }
