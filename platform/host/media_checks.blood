@@ -191,6 +191,10 @@ fn live(exe:str,mix:bool) needs { Host,std.os.Libc,std.sys.Env } fails { std.os.
     want.push_bytes(sound(0,pcm.view_of(),b"").view_of())
     let a=std.os.Libc.open("a",std.os.O_RDWR,0)?;defer close(a)
     let b=std.os.Libc.open("b",std.os.O_RDWR,0)?;defer close(b)
+    // Keep the seeding endpoints open to avoid EOF. Only independent
+    // read-only file descriptions belong in the stream's input slots.
+    let ar=opened_file("a")?;defer close(ar)
+    let br=opened_file("b")?;defer close(br)
     output(a,b"\xc0\x5d\xd0\x8a")?
     if mix { output(b,b"\x98\x3a\xd8\xdc")? }
     let port=free_port()?;let ip="127.0.0.1"
@@ -199,8 +203,8 @@ fn live(exe:str,mix:bool) needs { Host,std.os.Libc,std.sys.Env } fails { std.os.
     let drive=pipe()?;defer both(drive)
     let file=temporary("frames")?;defer close(file)
     let host=if mix {
-        stream_peer([exe.clone(),"desk",ip.clone(),port.clone(),"share","--mix"],status_pipe.rd,commands.wr,2,[a,b],false)?
-    } else { stream_peer([exe.clone(),"desk",ip.clone(),port.clone(),"share","--live"],status_pipe.rd,commands.wr,2,[a],false)? }
+        stream_peer([exe.clone(),"desk",ip.clone(),port.clone(),"share","--mix"],status_pipe.rd,commands.wr,2,[ar,br],false)?
+    } else { stream_peer([exe.clone(),"desk",ip.clone(),port.clone(),"share","--live"],status_pipe.rd,commands.wr,2,[ar],false)? }
     defer stop(mut host)?
     close(commands.wr);commands.wr= -1
     pause(200)?

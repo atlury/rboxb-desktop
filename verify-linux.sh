@@ -19,13 +19,19 @@ docker run -i --rm --network=none -e BLOOD_THREADS=2 -e BLOOD_JOBS=2 \
     export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
     export BLOOD_CACHE_DIR="$tmp/cache" BLOOD_STD_STORE="$compiler/std-store"
     export PATH="$compiler:$PATH"
+    source /work/platform/packages.sh
+    select_compiler
     tar -xf - -C "$tmp"
     test -d "$tmp/gate-session" && test -d "$tmp/gate-stream" && test -d "$tmp/gate-player" && test -d "$tmp/gate-direct" || exit 1
-    for pkg in "$tmp"/gate-*; do (cd "$pkg" && blood check && blood test && blood build --release --emit ir -o ir); done
+    for pkg in "$tmp"/gate-*; do
+        blood_in "$pkg" check
+        blood_in "$pkg" test
+        blood_in "$pkg" build --release --emit ir -o ir
+    done
     bash /work/tests/negative.sh --staged "$tmp"
     echo "=== Linux Kernel ==="
     uname -srvm
-    sha256sum "$compiler/blood"
+    sha256sum "$compiler"
     blood --version
     clang --version | head -1
     cc -O2 -Wall -Wextra -Werror -pthread /work/tests/playback_channel.c -o "$tmp/playback-channel"
@@ -38,9 +44,9 @@ docker run -i --rm --network=none -e BLOOD_THREADS=2 -e BLOOD_JOBS=2 \
     mkdir -p "$tmp/bin"
     bash /work/platform/targets.sh "$tmp"
     echo "=== Blood Test Suite on Linux x86_64 ==="
-    (cd "$tmp/pkg-rbd-core" && blood test)
-    (cd "$tmp/pkg-rbd-pqc-wire" && blood test)
-    (cd "$tmp/pkg-rbd-mldsa" && blood test)
+    blood_in "$tmp/pkg-rbd-core" test
+    blood_in "$tmp/pkg-rbd-pqc-wire" test
+    blood_in "$tmp/pkg-rbd-mldsa" test
     echo "=== Shared surface alpha and coverage ==="
     surface="$tmp/pkg-shared-surface"
     mkdir "$surface"
@@ -55,6 +61,19 @@ EOF
     export RBD_HOST="$tmp/bin/rbd-host" RBD_ORACLE="$tmp/fixture"
     bash /work/platform/host.sh "$RBD_HOST"
     "$RBD_HOST" surface-check
+    blood_in "$tmp/gate-stream" build --release --opt z -o "$tmp/bin/rbd-stream"
+    # The stream peer refuses uid 0. Keep the build tree private and expose
+    # only the two test programs to an unprivileged account in this container.
+    if (( EUID == 0 )); then
+        media=$(mktemp -d /tmp/rbd-media.XXXXXX)
+        trap "rm -rf -- $tmp $media" EXIT
+        install -m 0555 "$RBD_HOST" "$tmp/bin/rbd-stream" "$media/"
+        chmod 0711 "$media"
+        HOME=/tmp RBD_HOST="$media/rbd-host" setpriv --reuid=65534 --regid=65534 --clear-groups \
+            bash /work/tests/media_test.sh "$media/rbd-stream"
+    else
+        bash /work/tests/media_test.sh "$tmp/bin/rbd-stream"
+    fi
     mkdir "$tmp/oracle"; cp /work/tests/oracle/*.blood "$tmp/oracle/"
     (cd "$tmp/oracle" && blood build --release -o "$RBD_ORACLE")
     bash /work/tests/desk_test.sh "$tmp/bin/rbd-desk"
