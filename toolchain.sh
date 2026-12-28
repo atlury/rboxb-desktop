@@ -19,6 +19,17 @@ case $(uname -sm) in
 esac
 
 fail_build() { printf '%s\n' "$*" >&2; exit 1; }
+# Select the same shell before and after the lock helper execs /bin/bash.
+# Bash 3.2 can ignore failed compound assertions even under errexit.
+require_release_bash() {
+    local script=$1 shell
+    shift
+    shell=$(type -P bash) || fail_build 'Bash 4 or newer is required on PATH'
+    [[ $shell == /* && -f $shell && -x $shell ]] &&
+        "$shell" -c '(( BASH_VERSINFO[0] >= 4 ))' ||
+        fail_build 'Bash 4 or newer is required on PATH'
+    if (( BASH_VERSINFO[0] < 4 )); then exec "$shell" "$script" "$@"; fi
+}
 sha_file() { sha256sum <"$1" | cut -d' ' -f1; }
 hash_store() (
     cd -- "$1"

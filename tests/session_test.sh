@@ -301,6 +301,8 @@ tree 3 3.9 Command
 frames 3 10 'run unknown'
 tree 3 3.10 'Command (attention)'
 step 'click ' refused
+step 'scene ' refused
+step 'drag ' refused
 send palette
 step 'click 3.9 Command' refused
 send 'key 4'

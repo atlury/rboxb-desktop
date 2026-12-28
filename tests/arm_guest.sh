@@ -56,7 +56,7 @@ chmod 755 init bin/busybox lib/*.so.* checks/rbd-* checks/rboxb/*
 chmod 1777 tmp
 export COPYFILE_DISABLE=1
 find . | cpio -o -H newc >"$work/root.cpio"
-bounded 100 qemu-system-aarch64 -M virt,highmem=off -accel hvf -cpu host -m 768M -smp 2 \
+bounded_child 100 qemu-system-aarch64 -M virt,highmem=off -accel hvf -cpu host -m 768M -smp 2 \
     -nic none -nodefaults -nographic -serial stdio -no-reboot -kernel "$work/kernel" \
     -initrd "$work/root.cpio" -append 'console=ttyAMA0 rdinit=/init quiet panic=-1' |
     tr -d '\r' | tee "$work/serial"

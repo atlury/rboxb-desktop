@@ -10,7 +10,7 @@ The session exercised all 27 applications with 19 filtered brokers and eight bro
 
 ## Build
 
-Start with the verified compiler and reference binaries from `sh verify.sh`. On the build host select the same pinned Blood and standard store. Provide Apple Clang with an AArch64 backend and Docker with a Linux x86-64 builder. Review the [builder recipe](arm64.Dockerfile) and retain the approved image ID. Reuse that ID for repeat links. Rebuilding can change transitive packages.
+Put Bash 4 or newer on `PATH`. Start with the verified compiler and reference binaries from `bash verify.sh`. On the build host select the same pinned Blood and standard store. Provide Apple Clang with an AArch64 backend and Docker with a Linux x86-64 builder. Review the [builder recipe](arm64.Dockerfile) and retain the approved image ID. Reuse that ID for repeat links. Rebuilding can change transitive packages.
 
 ```sh
 unset BLOOD_STD_SNAPSHOT BLOOD_DB

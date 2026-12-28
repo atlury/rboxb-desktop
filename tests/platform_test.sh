@@ -179,7 +179,7 @@ for launcher in chpst private/chroot; do
     cp "$work/launch/args" "$work/launch/invoke"
     grep -F "set -- " "$trial" | grep -F "$launcher" >>"$work/launch/invoke"
     sed -n '/^        run setpriv /,/private\/control$/p' "$trial" >>"$work/launch/invoke"
-    (cd "$work/launch" && bounded 5 sh -eu invoke)
+    (cd "$work/launch" && bounded_child 5 sh -eu invoke)
     [[ $(cat "$work/launch/launched") == ok ]]
     rm "$work/launch/launched"
 done

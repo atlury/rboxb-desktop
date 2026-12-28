@@ -154,6 +154,7 @@ fn fb_coverage_row(mut fb:Framebuffer,x:i32,y:i32,color:Rgba,coverage:[u8]) {
 }
 
 fn fb_paint_span(mut fb:Framebuffer,off:u64,bytes:u64,color:Rgba,coverage:[u8]) {
+    if fb.failed { return }
     if fb.recording { fb.failed=true; return }
     if fb.pixels.len()!=0 {
         let row=fb.pixels.slice_mut(off,off+bytes)
@@ -222,6 +223,7 @@ fn fb_fill_rect(mut fb: Framebuffer, r: Rect, clip: Rect, color: Rgba) {
     if rect_empty(vis) || color.a == 0 { return }
     if fb.recording { view_op(mut fb,V_FILL,vis,vis,color,0,b""); return }
     for y: i32 in vis.y1..vis.y2 {
+        if fb.failed { return }
         let off=(y.to_u64()*fb.width.to_u64()+vis.x1.to_u64())*4
         fb_span(mut fb,off,(vis.x2-vis.x1).to_u64()*4,color)
     }

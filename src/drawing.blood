@@ -124,6 +124,7 @@ fn sky_pixel(col:SkyColumn,palette:[Rgba;6],y:i32,c:Rect) -> Rgba {
         }
 }
 fn paint_sky(mut fb: Framebuffer,night: bool,c: Rect) {
+    if fb.failed { return }
     if fb.recording { view_op(mut fb,V_SKY,c,c,rgba_black(),if night { 1u32 } else { 0u32 },b""); return }
     let visible=rect_intersect(c,fb_bounds(fb))
     if rect_empty(visible) { return }

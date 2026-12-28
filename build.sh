@@ -4,6 +4,7 @@ umask 077
 cd "$(dirname "$0")"
 source platform/packages.sh
 source platform/release.sh
+require_release_bash "$desktop/build.sh" "$@"
 : "${RBD_LEAN:?Run ./verify.sh to select the pinned compiler and proof checker}"
 RBD_LEAN=$(checked_lean "$RBD_LEAN")
 select_compiler

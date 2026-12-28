@@ -1,10 +1,11 @@
 #!/bin/bash
-if [ -z "${BASH_VERSION:-}" ]; then exec /bin/bash "$0" "$@"; fi
+if [ -z "${BASH_VERSION:-}" ]; then exec env bash "$0" "$@"; fi
 set -eu
 umask 077
 cd "$(dirname "$0")"
 [ "$(uname -sm)" = "Darwin arm64" ] || { echo "Requires macOS arm64" >&2; exit 1; }
 source platform/packages.sh
+require_release_bash "$desktop/verify.sh" "$@"
 location=$(checked_compiler)
 RBD_LEAN=$(checked_lean "${RBD_LEAN:-}")
 export RBD_LEAN

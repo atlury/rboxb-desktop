@@ -172,7 +172,9 @@ fn game(exe:str,home:str) needs { Host,SurfaceIO,std.os.Libc,std.sys.Env } fails
         let release=std.bytes.Bytes.new();release.push_u64_le((epoch.to_u64()<<32)|1)
         check_message(fds[2],release.view_of(),6000)?
     }
-    focus(p,client.wr,b"game",1)?;focus(p,client.wr,b"game",0)?
+    focus(p,client.wr,b"game",1)?
+    output(p.input,b"drag 1.9 Titlebar 1 1\nkeyboard tree\n")?
+    focus(p,client.wr,b"game",0)?
     focus(p,client.wr,b"pointer 350 350\ndown\nup",1)?;focus(p,client.wr,b"cancel",0)?
     output(client.wr,wire(3,9,1).view_of())?
     check_message(fds[2],b"",6000)?
@@ -180,6 +182,7 @@ fn game(exe:str,home:str) needs { Host,SurfaceIO,std.os.Libc,std.sys.Env } fails
     let end=now()?+6000
     let out=read_limit(p.out,MAX,end)?
     require(wait_for(mut p,end)?==0 && log_bytes(err)?.len()==0)?
+    require(occurrences(out.view_of(),b"refused\nkeyboard game\nF12 release")==1)?
     require(occurrences(out.view_of(),b"frame 28 ")==8 && occurrences(out.view_of(),b"closed 28\n")==1)?
     require(occurrences(out.view_of(),b"damage 228 170 640 480\n")!=0 && occurrences(out.view_of(),b"closed 1\n")==0)?
 }

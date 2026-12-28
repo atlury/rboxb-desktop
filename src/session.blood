@@ -175,7 +175,7 @@ fn repaint_bands(mut fb:Framebuffer,m:WmManager,t:UiTheme,id:u8)->Option<Rect> n
             }
         }
     }
-    .Some(c)
+    .Some(visible.extents)
 }
 
 fn session_paint(mut fb: Framebuffer,bg: [u8],m: WmManager,shelf: Shelf,tray: Tray,changed: u8,mouse: Seat,work: Rect) -> bool needs { SessionIO } {
@@ -336,10 +336,10 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 keyboard_tree(m,shelf,tray,captured)
                 continue
             }
-            let cached=line.len>6 && std.bytes.eq(line[..6],b"scene ")
+            let cached=line.len>=6 && std.bytes.eq(line[..6],b"scene ")
             if cached || std.bytes.eq(line,b"scene") || std.bytes.eq(line,b"ui tree") {
                 let focus=panel_focus(m)
-                if focus==0 || captured || shelf.search || m.wins[focus.to_u64()-1].rolled {
+                if (cached && line.len==6) || focus==0 || captured || shelf.search || m.wins[focus.to_u64()-1].rolled {
                     let _=SessionIO.describe(b"refused")
                 } else { let _=SessionIO.tree(focus.to_u32(),if line[0]==115 { 2 } else { 1 },if cached { line[6..] } else { line[..0] }) }
                 continue
@@ -359,6 +359,15 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                     continue
                 }
             }
+            if line.len>=5 && std.bytes.eq(line[..5],b"drag ") {
+                if line.len==5 || captured || mouse.held || shelf.search || tray.focus!=0 || !named_drag(mut m,line[5..],work) {
+                    let _=SessionIO.describe(b"refused")
+                    continue
+                }
+                if !session_paint(mut fb,bg.pixels.view_of(),m,shelf,tray,0,mouse,work) { return 1 }
+                let _=SessionIO.describe(b"moved")
+                continue
+            }
             let toggle=std.bytes.eq(line,b"game")
             if captured {
                 let _=SessionIO.game(0)
@@ -373,15 +382,6 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 continue
             }
             if std.bytes.eq(line,b"mouse tree") { mouse_tree(mouse,m,work); continue }
-            if line.len>5 && std.bytes.eq(line[..5],b"drag ") {
-                if mouse.held || shelf.search || !named_drag(mut m,line[5..],work) {
-                    let _=SessionIO.describe(b"refused")
-                    continue
-                }
-                if !session_paint(mut fb,bg.pixels.view_of(),m,shelf,tray,0,mouse,work) { return 1 }
-                let _=SessionIO.describe(b"moved")
-                continue
-            }
             let pick=choose_panel(line)
             let mark=0u8
             let tray_key=tray.focus!=0 && line.len>=4 && std.bytes.eq(line[..4],b"key ")
