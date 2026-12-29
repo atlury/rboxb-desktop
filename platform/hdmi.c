@@ -803,7 +803,7 @@ static void inspect_tree(const struct client *c,const char *version) {
 }
 
 int rbd_tree(unsigned id,int kind,const uint8_t *known,size_t len) {
-    if (id<APP_TRACKER || id>CLIENTS || !clients[id].front) return -1;
+    if (id<APP_TRACKER || id>CLIENTS || !clients[id].front) { puts("refused"); return -1; }
     struct client *c=clients+id;
     RbdPanel *p=&c->panel;
     if (c->next.size || !p->count) { puts("refused"); return -1; }

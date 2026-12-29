@@ -169,7 +169,7 @@ fn repaint_bands(mut fb:Framebuffer,m:WmManager,t:UiTheme,id:u8)->Option<Rect> n
                 part.x1,part.y1,part.x2,part.y2)!=1 { return .None }
             for i:u64 in first..m.count {
                 let w=m.wins[m.order[i].to_u64()]
-                if !on_desk(m,w) { continue }
+                if !on_desk(m,w) || !rect_intersects(part,footprint(w)) { continue }
                 let clip=if w.rolled { rect_intersect(part,rect_new(w.x,w.y,w.x+w.w,w.y+TAB_H)) } else { part }
                 if !rect_empty(clip) { desk_window(mut fb,panel_rect(w),window_title(w),t,w.id==focused,clip) }
             }
@@ -211,6 +211,13 @@ fn choose_panel(line: [u8]) -> u8 {
         for i: u8 in 1..APPS+1 { if std.bytes.eq(line[5..],panel_name(i)) { return i } }
     }
     0
+}
+
+struct SessionRoute { observe:bool, input:bool, capture:bool }
+fn session_route(viewer:bool,captured:bool,game:bool,search:bool,tray:bool,held:bool,rolled:bool) -> SessionRoute {
+    let observe=!captured && !search && !rolled
+    let input=observe && !tray && !held
+    SessionRoute { observe,input,capture:input && game && !viewer }
 }
 
 fn run_session(mode: i32) -> u8 needs { SessionIO } {
@@ -336,28 +343,30 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 keyboard_tree(m,shelf,tray,captured)
                 continue
             }
+            let focus=panel_focus(m)
+            let route=session_route(viewer,captured,focus==PANEL_GAME,shelf.search,tray.focus!=0,mouse.held,
+                focus==0 || m.wins[focus.to_u64()-1].rolled)
+            let plain=std.bytes.eq(line,b"tree")
             let cached=line.len>=6 && std.bytes.eq(line[..6],b"scene ")
-            if cached || std.bytes.eq(line,b"scene") || std.bytes.eq(line,b"ui tree") {
-                let focus=panel_focus(m)
-                if (cached && line.len==6) || focus==0 || captured || shelf.search || m.wins[focus.to_u64()-1].rolled {
+            if plain || cached || std.bytes.eq(line,b"scene") || std.bytes.eq(line,b"ui tree") {
+                if (cached && line.len==6) || !route.observe {
                     let _=SessionIO.describe(b"refused")
-                } else { let _=SessionIO.tree(focus.to_u32(),if line[0]==115 { 2 } else { 1 },if cached { line[6..] } else { line[..0] }) }
+                } else {
+                    let kind=if plain { 0i32 } else if line[0]==115 { 2 } else { 1 }
+                    let _=SessionIO.tree(focus.to_u32(),kind,if cached { line[6..] } else { line[..0] })
+                }
                 continue
             }
             if line.len>=5 && std.bytes.eq(line[..5],b"type ") {
-                let id=panel_focus(m)
-                if !fb.recording || captured || shelf.search || tray.focus!=0 || mouse.held || id==0 || m.wins[id.to_u64()-1].rolled {
+                if !fb.recording || !route.input {
                     let _=SessionIO.describe(b"refused")
-                } else { let _=SessionIO.input(id.to_u32(),line) }
+                } else { let _=SessionIO.input(focus.to_u32(),line) }
                 continue
             }
             let clicking=line.len>=6 && std.bytes.eq(line[..6],b"click ")
-            if clicking {
-                let cur=panel_focus(m)
-                if line.len==6 || captured || shelf.search || tray.focus!=0 || mouse.held || cur==0 || m.wins[cur.to_u64()-1].rolled {
-                    let _=SessionIO.describe(b"refused")
-                    continue
-                }
+            if clicking && (line.len==6 || !route.input) {
+                let _=SessionIO.describe(b"refused")
+                continue
             }
             if line.len>=5 && std.bytes.eq(line[..5],b"drag ") {
                 if line.len==5 || captured || mouse.held || shelf.search || tray.focus!=0 || !named_drag(mut m,line[5..],work) {
@@ -378,7 +387,6 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 else { let _=SessionIO.describe(b"tray hidden") }
                 continue
             }
-            if captured && std.bytes.eq(line,b"tree") { let _=SessionIO.describe(b"refused");continue }
             let toggle=std.bytes.eq(line,b"game")
             if captured {
                 let _=SessionIO.game(0)
@@ -386,7 +394,7 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 if !session_paint(mut fb,bg.pixels.view_of(),m,shelf,tray,0,mouse,work) { return 1 }
                 if toggle { continue }
             } else if toggle {
-                if !viewer && panel_focus(m)==PANEL_GAME && !shelf.search && tray.focus==0 && !mouse.held && !m.wins[APPS.to_u64()].rolled {
+                if route.capture {
                     captured=SessionIO.game(1)==0
                     if !session_paint(mut fb,bg.pixels.view_of(),m,shelf,tray,0,mouse,work) { return 1 }
                 }
@@ -548,7 +556,8 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                     else if !mouse.moved && dx==0 && dy==0 { wm_toggle_rollup(mut m.wins[i]) }
                     else if !old.rolled && (dx!=0 || dy!=0) { wm_drag_by(mut m.wins[i],dx,dy,work) }
                 } else if mouse.zone!=tab_zone(old,mouse.x,mouse.y) { continue }
-                else if !viewer && target==PANEL_GAME && mouse.zone==HIT_CLIENT && !mouse.moved && !shelf.search && tray.focus==0 {
+                else if mouse.zone==HIT_CLIENT && !mouse.moved &&
+                        session_route(viewer,captured,target==PANEL_GAME,shelf.search,tray.focus!=0,mouse.held,old.rolled).capture {
                     captured=SessionIO.game(1)==0
                 }
                 else if mouse.zone==HIT_CLOSE { let _=SessionIO.input(target.to_u32(),b"close") }
@@ -570,10 +579,6 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 if cur==PANEL_SCREENSHOT && !m.wins[i].rolled && (std.bytes.eq(line,b"capture") || std.bytes.eq(line,b"key enter")) {
                     let picture=redacted(fb.pixels.view_of(),w,h,m)
                     if SessionIO.capture(picture.view_of())!=0 { let _=SessionIO.input(PANEL_SCREENSHOT.to_u32(),b"failed") }
-                    continue
-                }
-                if std.bytes.eq(line,b"tree") {
-                    if !m.wins[i].rolled { let _=SessionIO.tree(cur.to_u32(),0,b"") }
                     continue
                 }
                 let old=m.wins[i]
@@ -641,6 +646,14 @@ fn document_motion_case(text:[u8],start:u64,key:[u8],want:u64) -> bool {
 // Check every panel at all layout breakpoints, tab geometry, the initial
 // visibility masks and focus transitions when each extra panel is raised.
 fn session_counterexample() -> u64 {
+    // Observation survives tray focus and pointer holds. Only the focused
+    // game in a local, idle session may start capture.
+    for bits:u64 in 0..128 {
+        let route=session_route(bits&1!=0,bits&2!=0,bits&4!=0,bits&8!=0,bits&16!=0,bits&32!=0,bits&64!=0)
+        if route.observe!=(bits&74==0) || route.input!=(bits&122==0) || route.capture!=(bits==4) {
+            return 4000+bits
+        }
+    }
     let bar=Shelf { night:true, minute:17, folded:true, search:true, used:1, cursor:2, count:3 }
     let _=shelf_key(mut bar,b"key esc")
     if !bar.night || bar.minute!=17 || !bar.folded || bar.search || bar.used!=0 || bar.cursor!=0 || bar.count!=0 { return 1442 }

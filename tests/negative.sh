@@ -107,6 +107,7 @@ session_cases() {
     mutate SESSION documents.blood 'document_printable(ch) && aa_char_adv(ch,size)>room' 'ch!=13 && aa_char_adv(ch,size)>room' 1426
     mutate SESSION documents.blood 'first-=gb_previous(g.buf[..first])' 'first-=1' 1435
     mutate SESSION session.blood 'on_desk(m,win) && !win.rolled' 'on_desk(m,win)' 1591
+    mutate SESSION session.blood 'observe && !tray && !held' 'observe && !held' 4016
     mutate SESSION session.blood 'PANEL_ACTIVITY,PANEL_PREFS,PANEL_MEDIA' 'PANEL_ACTIVITY,PANEL_TASKS,PANEL_MEDIA' 1596
     mutate TASKS observations.blood 'word64(out,2)>=253402300800' 'word64(out,2)>=1' 4
     mutate SESSION documents.blood 'if rows>35 { 35u64 }' 'if rows>36 { 36u64 }' 1428

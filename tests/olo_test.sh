@@ -106,7 +106,7 @@ grep -Fxq 'give screen=1 controller=agent' "$work/out"
 [[ ${clicks[5]} == *'name=C status=ok display=0 screen0_clicks=0'* ]]
 [[ $(tail -n 1 "$work/out") == 'review screen=1 result=ok ewma_budget_us='* ]]
 printf '%s\n' windows 'tree 0' 'look 0' 'take 1' 'give 1' 'xy 10 10' 'click 2 9' 'set 1 7+5=' 'set 1 C4?' windows |
-    bounded 10 "$olo" --agent-repl >"$work/repl"
+    bounded_child 10 "$olo" --agent-repl >"$work/repl"
 [[ $(grep -Fo 'err denied:agent-scope' "$work/repl" | wc -l) -eq 6 ]]
 if grep -q 'win screen=0' "$work/repl"; then exit 1; fi
 for want in 'status=ok display=12' 'status=denied display=12' 'display=12 clicks=4'; do grep -Fq "$want" "$work/repl"; done

@@ -129,12 +129,13 @@ fn csr_raster_128(prims: [TilePrim], count: u64, mut out_px: [u32; 16384]) -> u6
             while back>start+1 {
                 back-=1
                 let front=prims[bins.indices[back].to_u64()]
-                if front.color.a!=255 { continue }
-                let left=(std.num.max(front.x1,bx1)-bx1).to_u64()
-                let right=(std.num.min(front.x2,bx1+CSR_TILE)-bx1).to_u64()
-                let bits=(1u64<<right)-(1u64<<left)
-                for y:i32 in std.num.max(front.y1,by1)..std.num.min(front.y2,by1+CSR_TILE) {
-                    covered[(y-by1).to_u64()]|=bits
+                if front.color.a==255 {
+                    let left=(std.num.max(front.x1,bx1)-bx1).to_u64()
+                    let right=(std.num.min(front.x2,bx1+CSR_TILE)-bx1).to_u64()
+                    let bits=(1u64<<right)-(1u64<<left)
+                    for y:i32 in std.num.max(front.y1,by1)..std.num.min(front.y2,by1+CSR_TILE) {
+                        covered[(y-by1).to_u64()]|=bits
+                    }
                 }
                 let prior=prims[bins.indices[back-1].to_u64()]
                 let a=(std.num.max(prior.x1,bx1)-bx1).to_u64()

@@ -7,11 +7,15 @@ This record covers the December 29, 2026 candidate. Its source revisions are
 `11902ea066cac203fd4bf16db17514f1760ec324`. The three repository pins
 passed `assurance/upgrade.sh --family` after publication.
 
+The subsequent review found an early exit in the applet interoperability
+phase. Its completion remains unconfirmed. The follow-up sources and
+updated dependency pins are awaiting a new qualification run.
+
 ## Completed gates
 
 | Gate | Result |
 |---|---|
-| Applet release and package manager | The [root qualification](https://github.com/atlury/rboxb/blob/bf55e523c73aee7328538fcc1d9b7ec1946ad559/assurance/QUALIFICATION.md) records 158 macOS and 300 Linux executables, 87 rejected package mutations, signed transactions, 64 cache/rollback cycles, the full combined review, 458 entry audits and zero disabled commands. |
+| Applet release and package manager | The [root qualification](https://github.com/atlury/rboxb/blob/bf55e523c73aee7328538fcc1d9b7ec1946ad559/assurance/QUALIFICATION.md) records 158 macOS and 300 Linux executables, 87 rejected package mutations, signed transactions, 64 cache/rollback cycles, 458 entry audits and zero disabled commands. |
 | Service workers | All 59 mutations were rejected. The x86-64 integration suite passed with the published applets, fresh `rb-seal`, and the package candidate. The isolated Linux 6.1.0-59 AArch64 guest ended with `ARM64_WORKER_PASS` after unprivileged audio, signed time, Homa, iWARP, RIST and QUIC cases. |
 | Desktop native | Ten Darwin executables, nine Lean proof files, 46 finite gates, seven reference frames, session and platform suites passed. All 195 faulty builds were refused: 194 mutations at check and build and one FFI refusal. [RESULTS.txt](RESULTS.txt) records source SHA-256 `a1f4ae3ca67372aa92234633817e19d9f1f52c1c3993272d60f5339c94973867`. |
 | Desktop Linux | Ten x86-64 executables passed the real header ABI, seccomp, live media, agent, two-process PQC, three-process desktop, protocol fuzzing and staged negative suites. Seven PNGs matched the Darwin output byte for byte. The run ended with `ALL LINUX VM CHECKS PASSED`. |

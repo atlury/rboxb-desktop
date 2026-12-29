@@ -191,7 +191,13 @@ expect 'tray hidden'
 silent 2.2
 send deskbar 'tray graphs'
 echo 'Tray names, keyboard, hit boundaries, display idle mode and folded graph suspension OK'
+send tray 'text leaked'
+step 'click 1.2 /etc' refused
 tree 1 1.2 /etc
+send 'keyboard tree'
+expect 'keyboard tray temperature'
+expect end
+send 'key esc'
 step 'click 1.2 /etc' 'frame 1 3'
 step 'click 1.2 /etc' refused
 step 'key b' 'frame 1 4'
