@@ -137,6 +137,8 @@ bounded() {
     if [[ $old_hup ]]; then eval "$old_hup"; else trap - HUP; fi
     if [[ $old_int ]]; then eval "$old_int"; else trap - INT; fi
     if [[ $old_term ]]; then eval "$old_term"; else trap - TERM; fi
+    # A monitor trap can still fire while the caller's traps are restored.
+    if [[ $pending ]]; then exit "$pending"; fi
     return "$status"
 }
 # For callers already inside a disposable shell (including command substitution).
@@ -160,8 +162,14 @@ bounded_child() {
         trap '' HUP INT TERM
         stop_group "$monitor" "$ticks"
         if [[ $pending ]]; then wait "$monitor" 2>/dev/null || :; exit "$pending"; fi
+    else
+        # With the monitor reaped, new signals can exit immediately. Honor
+        # any signal recorded by the previous traps during the handoff.
+        trap 'exit 129' HUP
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
     fi
-    exit "$status"
+    exit "${pending:-$status}"
 }
 # The wrapper owns its child's process group. Forward signals to all
 # foreground stages, then let the child finish cleanup before removing files.

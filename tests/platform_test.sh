@@ -5,6 +5,8 @@ source "$platform/vc4_cache.sh"
 select_compiler
 use_host
 work=$(cd "$work" && pwd -P)
+cc -std=c11 -Wall -Wextra -Werror "$suite/panel_refresh.c" -o "$work/panel-refresh"
+bounded 5 "$work/panel-refresh"
 # Keep variadic argument placement out of the Darwin and Linux exec boundary.
 for pkg in "$platform/lock" "$suite/peers"; do
     grep -Eq 'fn (exec|launch)\(path:std\.ffi\.CStr,@ptr argv:\[u64\]\).* = "execv"' "$pkg/main.blood"

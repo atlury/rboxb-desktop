@@ -1,5 +1,14 @@
 #!/bin/bash
 source "$(dirname "${BASH_SOURCE[0]}")/hex.sh"
+# The locked driver owns both paths until publication. The second allocation
+# may fail even when the repository has space for its staging directory.
+build_workspace() {
+    stage= temp=
+    trap 'trap "" HUP INT TERM; if [[ $stage ]]; then rm -rf -- "$stage"; fi; if [[ $temp ]]; then rm -rf -- "$temp"; fi' EXIT
+    trap 'exit 1' HUP INT TERM
+    stage=$(mktemp -d "$1/.stage-XXXXXXXX")
+    temp=$(mktemp -d)
+}
 # Invoke the release driver under a nonblocking directory flock.
 build_locked() {
     local repo=$1 pkg=$2 out=$3 script=$4

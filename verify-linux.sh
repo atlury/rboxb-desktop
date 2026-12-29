@@ -54,6 +54,8 @@ docker run -i --rm --network=none --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,si
     clang --version | head -1
     cc -O2 -Wall -Wextra -Werror -pthread /work/tests/playback_channel.c -o "$tmp/playback-channel"
     "$tmp/playback-channel"
+    cc -std=c11 -Wall -Wextra -Werror /work/tests/panel_refresh.c -o "$tmp/panel-refresh"
+    bounded 5 "$tmp/panel-refresh"
     echo "=== Real Linux Header ABI Checks ==="
     bash /work/tests/linux_abi_check.sh
     echo "=== Real Linux Kernel seccomp BPF Enforcement ==="

@@ -21,10 +21,7 @@ snapshot() {
         platform/toolkits/* build.sh toolchain.sh verify*.sh
 }
 src_hash=$(snapshot)
-stage=$(mktemp -d "$desktop/.stage-XXXXXXXX")
-temp=$(mktemp -d)
-trap 'trap "" HUP INT TERM; rm -rf -- "$stage" "$temp"' EXIT
-trap 'exit 1' HUP INT TERM
+build_workspace "$desktop"
 report=$temp/results
 {
     "$compiler" --version

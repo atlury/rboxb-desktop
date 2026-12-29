@@ -29,6 +29,7 @@
 
 #include "documents.h"
 #include "display_time.h"
+#include "panel_refresh.h"
 #include "counters.h"
 static struct counters counters;
 #include <sys/sysinfo.h>
@@ -43,6 +44,7 @@ static RbdClientWin win;
 #include <sys/eventfd.h>
 static int tick=-1,work=-1,sound=-1;
 static unsigned preference,paused;
+static int64_t refresh_due;
 
 static int attach_service(void);
 #include "policy.h"
@@ -161,8 +163,7 @@ int rbd_wait(uint8_t *data,size_t cap) {
         }
     }
     if (!hidden && (win.win_id==APP_CLOCK || (win.win_id==APP_ACTIVITY && !paused))) {
-        struct pollfd f={3,POLLIN,0};
-        int ready=TEMP_FAILURE_RETRY(poll(&f,1,win.win_id==APP_CLOCK?1000:2000));
+        int ready=panel_wait_input(3,win.win_id==APP_CLOCK?1000:2000,&refresh_due,deadline_ms);
         if (ready<0) return -1;
         if (!ready) { memcpy(data,"refresh",7); return 7; }
     }
@@ -198,6 +199,7 @@ int rbd_wait(uint8_t *data,size_t cap) {
     if (typed && msg.h.epoch!=win.epoch) return 0;
     if (msg.h.len==4 && (!memcmp(msg.data,"hide",4) || !memcmp(msg.data,"show",4))) {
         hidden=msg.data[0]=='h';
+        refresh_due=0;
         if (hidden || paused) return 0;
         memcpy(data,"refresh",7); return 7;
     }
@@ -702,8 +704,8 @@ lost:
 int rbd_fetch(const char *cmd,size_t n,void *out,size_t cap) {
     int r=request(FETCH,cmd,n,out,cap);
     if (win.win_id==APP_ACTIVITY && r>0) {
-        if (n==5 && !memcmp(cmd,"pause",5)) paused=1;
-        if (n==6 && !memcmp(cmd,"resume",6)) paused=0;
+        if (n==5 && !memcmp(cmd,"pause",5)) { paused=1; refresh_due=0; }
+        if (n==6 && !memcmp(cmd,"resume",6)) { paused=0; refresh_due=0; }
     }
     if ((win.win_id==APP_PREFS || win.win_id==APP_KEYMAP) && (r==1 || r==2)) preference=*(unsigned char *)out&1;
     return r;

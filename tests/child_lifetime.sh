@@ -2,6 +2,19 @@
 # Exercise real supervisor traps with short-lived shell children only.
 source "$(dirname "$0")/fixtures.sh"
 tools=$desktop/toolchain.sh
+# Fail the second allocation after creating a real private staging directory.
+mkdir "$work/staging"
+rc=0
+bash -euc '
+    source "$1/platform/release.sh"
+    mktemp() {
+        if (( $#==1 )); then exit 73; fi
+        command mktemp "$@"
+    }
+    build_workspace "$2"
+' test "$desktop" "$work/staging" || rc=$?
+[[ $rc == 73 ]]
+rmdir "$work/staging"
 # Use the same QMP reply parser as the KMS test. Only quit permits early EOF.
 (
     source "$desktop/platform/qmp.sh"
