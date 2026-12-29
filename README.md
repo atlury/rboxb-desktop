@@ -2,6 +2,8 @@
 
 A BeOS-inspired desktop and private agent screens built in Blood. The interactive desktop, agent screens and Linux client adapter are working prototypes at different stages of integration. [DESIGN.md](DESIGN.md#integration-status) tracks evidence and the remaining acceptance tests.
 
+The [Pass 16 qualification](QUALIFICATION-PASS16.md) records the current three-repository release candidate, VM and AArch64 guest gates, and the Zero 2 W trial.
+
 The core uses integer rendering and standalone executables with limited Blood effects. Optional platform code connects to AppKit, Linux input, shared memory and DRM/KMS. Local operation has no dependency on an enterprise directory, Samba or AD.
 
 ## Local control
