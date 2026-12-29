@@ -130,7 +130,7 @@ mkdir -p "$WORK/initrd"
 cp -R "$KCACHE/mods" "$WORK/initrd/mods"
 
 echo "[2/4] Building static kms_ci_init + 30-gate pure-Blood rbd-desk Linux x86_64 ELF..."
-docker run --rm \
+docker run --rm --network=none \
   -v rbd-linux-blood:/cache:ro \
   -v "$ROOT:/work:ro" \
   -v "$WORK:/out" \

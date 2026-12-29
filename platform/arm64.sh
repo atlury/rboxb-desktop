@@ -11,6 +11,14 @@ builder() {
         --security-opt=no-new-privileges --pids-limit=128 --tmpfs=/tmp:rw,exec,nosuid,nodev,size=384m \
         "$RBD_BUILD_IMAGE" "$@"
 }
+builder_child() {
+    [[ ${RBD_BUILD_IMAGE:-} =~ ^sha256:[0-9a-f]{64}$ ]] || fail_build 'Set RBD_BUILD_IMAGE to the immutable builder image ID'
+    local limit=$1
+    shift
+    bounded_child "$limit" docker run --rm -i --network=none --read-only --cap-drop=ALL --user=65534:65534 \
+        --security-opt=no-new-privileges --pids-limit=128 --tmpfs=/tmp:rw,exec,nosuid,nodev,size=384m \
+        "$RBD_BUILD_IMAGE" "$@"
+}
 check_elf() {
     local report=$1 name=$2 dep libs
     grep -Eq 'Machine:[[:space:]]+AArch64' "$report"
@@ -39,13 +47,14 @@ a53_ir() (
     local item='"target-(cpu|features)"="([^"]*)"'
     local caller='^define internal fastcc [^@]+@__blood_([A-Za-z0-9_]+)\('
     : >"$temp.sed"
-    grep -E '"target-(cpu|features)"=' "$src" >"$temp.attrs" || [[ $? == 1 ]]
+    grep -E '"target-' "$src" >"$temp.attrs" || [[ $? == 1 ]]
     while IFS= read -r line; do
         [[ $line =~ $pattern ]] || fail_build 'Unexpected LLVM attribute location'
         group=${BASH_REMATCH[1]}
         local old=$line
         while [[ $line =~ $item ]]; do
             attr=${BASH_REMATCH[0]}; feature=${BASH_REMATCH[2]}; rep=
+            [[ ${line%%"$attr"*} != *'"target-'* ]] || fail_build "Unexpected compiler attribute before $attr"
             case ${BASH_REMATCH[1]}:$feature in
                 cpu:generic|features:"$base") ;;
                 features:"$base",+sha2|features:"$base",+sha3|features:"$base",+aes)
@@ -72,7 +81,7 @@ a53_ir() (
 )
 arm_compile() {
     local shard=$1 obj=$2
-    a53_ir "$shard" "$obj" | bounded 90 clang -x ir --target="$target_abi" -mcpu=cortex-a53 -mno-outline-atomics \
+    a53_ir "$shard" "$obj" | bounded_child 90 clang -x ir --target="$target_abi" -mcpu=cortex-a53 -mno-outline-atomics \
         -Oz -Wno-override-module -ffp-contract=off -ffunction-sections -fdata-sections -fPIC -c - -o "$obj"
     rm "$obj.sed" "$obj.attrs"
 }
@@ -157,7 +166,7 @@ cat app
 LINK
 )
     fi
-    COPYFILE_DISABLE=1 tar -C "$dir/objs" -cf - . | builder 300 sh -ec "$script" >"$app"
+    COPYFILE_DISABLE=1 tar -C "$dir/objs" -cf - . | builder_child 300 sh -ec "$script" >"$app"
     [[ $(od -An -tx1 -N6 "$app" | tr -d ' \n') == 7f454c460201 && $(od -An -tx1 -j18 -N2 "$app" | tr -d ' \n') == b700 ]]
     builder 30 sh -ec 'cat >/tmp/app; aarch64-linux-gnu-readelf -Whld /tmp/app' <"$app" >"$dir/elf"
     check_elf "$dir/elf" "$name"

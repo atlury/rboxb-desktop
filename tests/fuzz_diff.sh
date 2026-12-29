@@ -4,6 +4,7 @@ source "$suite/random.sh"
 source "$desktop/platform/hex.sh"
 oracle=$1
 run() { bounded 15 "$oracle" "$@"; }
+run_child() { bounded_child 15 "$oracle" "$@"; }
 seed_rng 20261224
 lengths=(0 1 2 3 31 32 71 72 73 135 136 137 167 168 169 272 336 512)
 for ((idx=0;idx<32;idx++)); do choose 601; lengths+=("$rand"); done
@@ -25,7 +26,7 @@ for ((idx=0;idx<5;idx++)); do
 done
 for n in 0 1 15 31 32 33 128; do
     random_bytes "$n"
-    [[ $(run rbpq "$hex") == ok ]]
+    [[ $(run_child rbpq "$hex") == ok ]]
 done
 ops=('+' '-' '*' '/')
 expr_text() {
@@ -90,7 +91,7 @@ for ((idx=0;idx<100;idx++)); do
         want=$num
         if ((den>1)); then want+=/$den; fi
     fi
-    got=$(run calc "$expr")
+    got=$(run_child calc "$expr")
     [[ $got == "$want" ]] || fail_build "DeskCalc mismatch for $expr (got $got expected $want)"
     calc_ok=$((calc_ok+1))
 done
@@ -104,8 +105,11 @@ for ((idx=0;idx<50;idx++)); do
         else choose 256; value=$rand; fi
         printf -v b '%02x' "$value"; hex+=$b
     done
-    reply=$(run vt500 "$hex")
+    reply=$(run_child vt500 "$hex")
     [[ $reply =~ $pat ]]
     ((BASH_REMATCH[1]<=13 && BASH_REMATCH[2]<16 && BASH_REMATCH[3]<4))
 done
-echo "FUZZ+KAT OK: fips202=${#lengths[@]}x4 fips203_mlkem768=5/5_bit_exact rbpq=7_exhaustive deskcalc=$calc_ok/${calc_ok}_exact vt500=50_streams"
+reply=$(head -c 65536 /dev/zero | od -An -v -tx1 | tr -d ' \n' | run_child vt500 -)
+[[ $reply =~ $pat ]]
+((BASH_REMATCH[1]<=13 && BASH_REMATCH[2]<16 && BASH_REMATCH[3]<4))
+echo "FUZZ+KAT OK: fips202=${#lengths[@]}x4 fips203_mlkem768=5/5_bit_exact rbpq=7_exhaustive deskcalc=$calc_ok/${calc_ok}_exact vt500=50_streams+64KiB"

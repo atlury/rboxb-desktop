@@ -43,31 +43,32 @@ BLOCKED
     fi
     exec 9<>"$dir/hold"
     send() { bounded 10 bash "$daemon" send "$socket" "$@"; }
+    send_child() { bounded_child 10 bash "$daemon" send "$socket" "$@"; }
     if [[ ${1:-} == busy ]]; then
         exec 8<>"$dir/connected"
         "$RBD_HOST" agent-send "$socket" hold 8>&- 9>&- >"$dir/reply" &
         slow=$!
         IFS= read -r -t 5 line <&8
-        [[ $line == connected && $(send tree) == 'err busy' ]]
+        [[ $line == connected && $(send_child tree) == 'err busy' ]]
         printf 'release\n' >&9
         wait "$slow"
         slow=
-        [[ $(cat "$dir/reply") == done && $(send tree) == done ]]
+        [[ $(cat "$dir/reply") == done && $(send_child tree) == done ]]
         return
     fi
     "$RBD_HOST" agent-partial "$socket" tree <&9 9>&- >"$dir/connected" &
     slow=$!
     IFS= read -r -t 10 line <"$dir/connected"
     [[ $line == connected ]]
-    [[ $(send set 1 '7+5=') == *display=12* ]]
-    [[ $(send look 0) == *denied:agent-scope* ]]
-    [[ $(send give 1) == *denied:agent-scope* ]]
+    [[ $(send_child set 1 '7+5=') == *display=12* ]]
+    [[ $(send_child look 0) == *denied:agent-scope* ]]
+    [[ $(send_child give 1) == *denied:agent-scope* ]]
     send look 1 >"$dir/agent.png"
     fixture png 640 400 <"$dir/agent.png"
     printf x >&9
     wait "$slow"
     slow=
-    [[ $(send windows) == *display=12* ]]
+    [[ $(send_child windows) == *display=12* ]]
     kill -TERM "$server"
     local n
     for ((n=0;n<100;n++)); do kill -0 "$server" 2>/dev/null || break; sleep .1; done

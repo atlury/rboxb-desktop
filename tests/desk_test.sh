@@ -4,7 +4,7 @@ desk=$1
 frame() {
     local dest=$work/$1 total head y
     shift
-    printf '%s\n' "$@" wmstate raw quit | bounded 10 "$desk" --live-repl >"$work/reply"
+    printf '%s\n' "$@" wmstate raw quit | bounded_child 10 "$desk" --live-repl >"$work/reply"
     total=$(size "$work/reply"); head=$((total-1024004))
     ((head>0))
     head -c "$head" "$work/reply" >"$work/header"
@@ -25,7 +25,7 @@ same "$work/defaults" "$work/explicit"
 frame partial 'drag 28'
 same "$work/partial" "$work/explicit"
 frame alt alttab
-printf 'damage\ndamage\nalttab\ndamage\nkey X\ndamage\nquit\n' | bounded 10 "$desk" --live-repl >"$work/damage"
+printf 'damage\ndamage\nalttab\ndamage\nkey X\ndamage\nquit\n' | bounded_child 10 "$desk" --live-repl >"$work/damage"
 { printf 'rgba\n'; cat "$work/base"; printf 'idle\nfocus=2\nrgba\n'; cat "$work/alt"; printf 'ok\nidle\nbye\n'; } | cmp - "$work/damage"
 frame typed 'key X'
 different "$work/base.text" "$work/typed.text"
@@ -60,7 +60,7 @@ lookup() { words 2 0 1 8 1 12 4 0 1 18 1 1 36 1 57 "$1"; }
 for order in '0 1 1 0' '1 0 1 0'; do
     { words 36 57 36 58 37 57 57 36 1 0 10 12 32 0 1; printf kern
       words 8 0 4 $order 2 6 38; lookup -80; lookup 20
-    } | bounded 5 "$desk" --gpos-stdin >"$work/gpos"
+    } | bounded_child 5 "$desk" --gpos-stdin >"$work/gpos"
     [[ $(tr -s '[:space:]' ' ' <"$work/gpos" | sed 's/ $//') == '-60 0 0 0' ]]
 done
 echo 'GPOS duplicate and reordered kern references applied once per lookup'

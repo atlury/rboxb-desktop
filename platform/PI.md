@@ -37,7 +37,7 @@ $CC $flags -Iplatform/client-abi platform/client-abi/rbd_client.c platform/clien
 
 ## ARM64 diagnostic builds on December 28
 
-The [diagnostic hashes](../RESULTS-ARM64.sha256) cover all 25 commands accepted by [diagnostics.sh](diagnostics.sh) at applet revision `dcfff17edd3b216dfd7abe995ce2c495548a6d1e`. The cross-builder image was `sha256:5dc4459b533639bcb5f97cba2645870d6dfb7a92c2ab5bf192d0e4c07e65ad49`. With the environment above and the pinned compiler and image, run the following from the repository root.
+The [diagnostic hashes](../RESULTS-ARM64.sha256) cover all 25 commands accepted by [diagnostics.sh](diagnostics.sh) at applet revision `bf55e523c73aee7328538fcc1d9b7ec1946ad559`. The cross-builder image was `sha256:5dc4459b533639bcb5f97cba2645870d6dfb7a92c2ab5bf192d0e4c07e65ad49`. With the environment above and the pinned compiler and image, run the following from the repository root.
 
 ```sh
 bash platform/diagnostics.sh bin/arm64/diagnostics \
@@ -77,7 +77,7 @@ bash platform/diagnostics.sh bin/arm64/rboxb
 bash platform/diagnostics.sh bin/arm64/private chroot
 ```
 
-The session, Terminal and remote builds read [the pinned rboxb tree](https://github.com/atlury/rboxb/tree/dcfff17edd3b216dfd7abe995ce2c495548a6d1e) from the adjacent Git repository. Local edits and the currently checked out branch do not affect source selection. The compiler and host tools stay on the build machine. The five Terminal programs are installed separately for the trial.
+The session, Terminal and remote builds read [the pinned rboxb tree](https://github.com/atlury/rboxb/tree/bf55e523c73aee7328538fcc1d9b7ec1946ad559) from the adjacent Git repository. Local edits and the currently checked out branch do not affect source selection. The compiler and host tools stay on the build machine. The five Terminal programs are installed separately for the trial.
 
 [diagnostics.sh](diagnostics.sh) probes the target headers, checks the ARM64 utmp layout and uses CLOCK_BOOTTIME for uptime. The build links the pinned CLI Blood stdio callback before the Blood runtime and checks that each tool reports a write error with stdout closed. It requires qemu-aarch64 in the build container. To cross-build additional read-only tools for testing, specify their names and a separate output directory. For example, run `bash platform/diagnostics.sh bin/arm64/probes ps findmnt lsblk`. Test programs outside Terminal are never added to its allowlist.
 

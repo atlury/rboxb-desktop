@@ -211,6 +211,7 @@ replay_scope() {
 }
 blood_in() (
     local dir=$1 output scope
+    trap 'exit 1' HUP INT TERM
     shift
     cd "$dir"
     if ! output=$(bounded_child "$compile_time" "$compiler" "$@" 2>&1); then

@@ -51,7 +51,7 @@ After building with the toolchain below, try a window transition, inspect a priv
 ```sh
 printf 'wmstate\nalttab\nkey X\nwmstate\nquit\n' | bin/rbd-desk --live-repl
 printf 'tree 1\nset 1 7+5=\nwindows\n' | bin/olo-screen --agent-repl
-sh platform/build-qemu-kms.sh
+bash platform/build-qemu-kms.sh
 ```
 
 The VM uses Ctrl+P or F1 for the palette, Escape to dismiss it, Alt+Tab to switch windows and F12 to disconnect the second display. Keyboard input covers lowercase letters, space, backspace and tab. The live renderer sends a frame on request. The `damage` request returns `idle` for unchanged content or `rgba` followed by 640 × 400 × 4 bytes. Both headers end with a newline.

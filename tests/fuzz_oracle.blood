@@ -8,7 +8,7 @@ namespace rbd
 //   shake256 <hex>   -> prints 64B hex digest
 //   mlkem    <d_hex> <z_hex> <m_hex> -> prints ek|dk|ct|ss|ss_dec|ss_rej hex lines
 //   calc     <expr>  -> prints exact rational result
-//   vt500    <hex>   -> feeds arbitrary bytes into 14-state VT500, prints state,cx,cy,fg,bg
+//   vt500    <hex|-> -> feeds bytes as hex argument or hex stdin into VT500
 //   rbpq     <hex>   -> seals, opens, fuzzes every bitflip + every truncation length!
 
 fn hex_val(b: u8) -> u8 {
@@ -48,6 +48,18 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
     let in_b = std.bytes.Bytes.new()
     if args.len() >= 2 {
         if std.bytes.eq(op, b"calc") { in_b.push_bytes(args[1].view_of()) }
+        else if std.bytes.eq(op,b"vt500") && std.bytes.eq(args[1].view_of(),b"-") {
+            let raw=std.bytes.Bytes.new();let chunk=std.bytes.Bytes.new()
+            loop {
+                chunk.clear()
+                let n=try { std.sys.Stdio.read_in(mut chunk)? } catch { _=>return 2 }
+                if n==0 { break }
+                if n>131072-raw.len() { return 2 }
+                raw.push_bytes(chunk.view_of())
+            }
+            if raw.len()&1!=0 { return 2 }
+            decode_hex(raw.view_of(),mut in_b)
+        }
         else { decode_hex(args[1].view_of(), mut in_b) }
     }
     let out = std.bytes.Bytes.new()

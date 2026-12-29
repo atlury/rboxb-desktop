@@ -11,7 +11,7 @@ if (($#>=2)); then shift 2; else set --; fi
 if [[ -z $oracle ]]; then exec "$RBD_HOST" pty "$target" "$@"; fi
 raw=$("$RBD_HOST" pty "$target" "$@" | od -An -v -tx1 | tr -d ' \n')
 if type -P timeout >/dev/null; then timer=timeout; else timer=gtimeout; fi
-vt=$("$timer" 10 "$oracle" vt500 "$raw")
+vt=$(printf '%s' "$raw" | "$timer" 10 "$oracle" vt500 -)
 [[ $vt =~ ^[0-9]+,[0-9]+,[0-9]+,-?[0-9]+,-?[0-9]+$ ]]
 IFS=, read -r st cx cy fg bg <<<"$vt"
 ((10#$st<=13 && 10#$cx<16 && 10#$cy<4))

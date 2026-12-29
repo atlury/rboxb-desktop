@@ -114,7 +114,31 @@ stop_group() {
 # A timeout must signal the entire command, including a shell's current
 # foreground job. Wait in a separate supervisor that can forward cancellation
 # even when called from another supervised group. Preserve redirected stdin.
-bounded() ( bounded_child "$@" )
+bounded() {
+    local ticks grace timer monitor='' pending='' status=0 old_hup old_int old_term monitor_mode=$-
+    ticks=$(cleanup_budget 90)
+    grace=$(child_budget "$ticks")
+    timer=$(type -P timeout || type -P gtimeout) || fail_build 'Install GNU timeout or gtimeout for bounded builds'
+    old_hup=$(trap -p HUP); old_int=$(trap -p INT); old_term=$(trap -p TERM)
+    trap 'pending=129' HUP
+    trap 'pending=130' INT
+    trap 'pending=143' TERM
+    if [[ $pending ]]; then exit "$pending"; fi
+    set -m
+    RB_CLEANUP_TICKS=$grace "$timer" --kill-after="$((ticks/10)).$((ticks%10))" "$@" <&0 &
+    monitor=$!
+    if [[ $monitor_mode != *m* ]]; then set +m; fi
+    if [[ ! $pending ]]; then wait "$monitor" 2>/dev/null || status=$?; fi
+    if [[ $pending || $status != 0 ]]; then
+        trap '' HUP INT TERM
+        stop_group "$monitor" "$ticks"
+        if [[ $pending ]]; then wait "$monitor" 2>/dev/null || :; exit "$pending"; fi
+    fi
+    if [[ $old_hup ]]; then eval "$old_hup"; else trap - HUP; fi
+    if [[ $old_int ]]; then eval "$old_int"; else trap - INT; fi
+    if [[ $old_term ]]; then eval "$old_term"; else trap - TERM; fi
+    return "$status"
+}
 # For callers already inside a disposable shell (including command substitution).
 # Own the monitor here so the waiting shell cannot die ahead of its cleanup.
 bounded_child() {

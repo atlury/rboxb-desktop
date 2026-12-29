@@ -52,7 +52,7 @@ _Static_assert(sizeof(struct utmp)==400 && offsetof(struct utmp,ut_type)==0 &&
     offsetof(struct utmp,ut_host)==76 && offsetof(struct utmp,ut_tv)==344 &&
     sizeof(((struct utmp *)0)->ut_tv.tv_sec)==8,"ARM64 session log layout");
 ARM
-} | builder 30 sh -ec 'set -eu
+} | builder_child 30 sh -ec 'set -eu
 d=$(mktemp -d)
 trap '\''trap "" HUP INT TERM; rm -rf "$d"'\'' EXIT; trap "exit 1" HUP INT TERM
 aarch64-linux-gnu-gcc -Wall -Werror -x c -o "$d/probe" -

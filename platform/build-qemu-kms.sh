@@ -55,7 +55,7 @@ boot_init
 mkdir -p "$WORK/initrd"
 cp -R "$KCACHE/mods" "$WORK/initrd/mods"
 
-docker run --rm \
+docker run --rm --network=none \
   -v rbd-linux-blood:/cache:ro \
   -v "$ROOT:/work:ro" \
   -v "$WORK:/out" \

@@ -368,6 +368,17 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 let _=SessionIO.describe(b"moved")
                 continue
             }
+            if std.bytes.eq(line,b"mouse tree") {
+                if captured { let _=SessionIO.describe(b"refused") } else { mouse_tree(mouse,m,work) }
+                continue
+            }
+            if std.bytes.eq(line,b"tray tree") {
+                if captured { let _=SessionIO.describe(b"refused") }
+                else if !shelf.folded && !shelf.search { tray_tree(tray,w) }
+                else { let _=SessionIO.describe(b"tray hidden") }
+                continue
+            }
+            if captured && std.bytes.eq(line,b"tree") { let _=SessionIO.describe(b"refused");continue }
             let toggle=std.bytes.eq(line,b"game")
             if captured {
                 let _=SessionIO.game(0)
@@ -375,21 +386,15 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 if !session_paint(mut fb,bg.pixels.view_of(),m,shelf,tray,0,mouse,work) { return 1 }
                 if toggle { continue }
             } else if toggle {
-                if !viewer && panel_focus(m)==PANEL_GAME && !shelf.search && !mouse.held && !m.wins[APPS.to_u64()].rolled {
+                if !viewer && panel_focus(m)==PANEL_GAME && !shelf.search && tray.focus==0 && !mouse.held && !m.wins[APPS.to_u64()].rolled {
                     captured=SessionIO.game(1)==0
                     if !session_paint(mut fb,bg.pixels.view_of(),m,shelf,tray,0,mouse,work) { return 1 }
                 }
                 continue
             }
-            if std.bytes.eq(line,b"mouse tree") { mouse_tree(mouse,m,work); continue }
             let pick=choose_panel(line)
             let mark=0u8
             let tray_key=tray.focus!=0 && line.len>=4 && std.bytes.eq(line[..4],b"key ")
-            if std.bytes.eq(line,b"tray tree") {
-                if !shelf.folded && !shelf.search { tray_tree(tray,w) }
-                else { let _=SessionIO.describe(b"tray hidden") }
-                continue
-            }
             if line.len>5 && std.bytes.eq(line[..5],b"tray ") {
                 if shelf.folded || shelf.search { continue }
                 for k: u8 in 1..7 { if std.bytes.eq(line[5..],tray_name(k)) { mark=k } }
@@ -522,6 +527,7 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 let _=wm_mgr_raise(mut m,pick)
                 shelf=shelf_reset(shelf,shelf.folded,false)
             } else if std.bytes.eq(line,b"tray") {
+                mouse.target=0
                 shelf=shelf_reset(shelf,false,false)
                 tray.focus=if tray.focus==0 { 1u8 } else { 0u8 }
                 tray.hover=0
@@ -542,7 +548,7 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                     else if !mouse.moved && dx==0 && dy==0 { wm_toggle_rollup(mut m.wins[i]) }
                     else if !old.rolled && (dx!=0 || dy!=0) { wm_drag_by(mut m.wins[i],dx,dy,work) }
                 } else if mouse.zone!=tab_zone(old,mouse.x,mouse.y) { continue }
-                else if !viewer && target==PANEL_GAME && mouse.zone==HIT_CLIENT && !mouse.moved && !shelf.search {
+                else if !viewer && target==PANEL_GAME && mouse.zone==HIT_CLIENT && !mouse.moved && !shelf.search && tray.focus==0 {
                     captured=SessionIO.game(1)==0
                 }
                 else if mouse.zone==HIT_CLOSE { let _=SessionIO.input(target.to_u32(),b"close") }
@@ -555,7 +561,8 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
             else if shelf.search { continue }
             else if std.bytes.eq(line,b"alttab") {
                 let _=wm_mgr_alt_tab(mut m)
-            } else {
+            } else if tray.focus!=0 { continue }
+            else {
                 let cur=panel_focus(m)
                 if cur==0 { continue }
                 let i=cur.to_u64()-1

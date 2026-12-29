@@ -44,6 +44,8 @@ docker run -i --rm --network=none --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,si
     workers_init
     trap "trap \"\" HUP INT TERM; cleanup_linux" EXIT
     mkdir "$tmp/negative-cache"
+    mkdir -p "$tmp/bin"
+    blood_in "$tmp/gate-stream" build --release --opt z -o "$tmp/bin/rbd-stream"
     worker_start "$tmp" exec env BLOOD_CACHE_DIR="$tmp/negative-cache" bash /work/tests/negative.sh --staged "$tmp"
     echo "=== Linux Kernel ==="
     uname -srvm
@@ -77,7 +79,6 @@ EOF
     export RBD_HOST="$tmp/bin/rbd-host" RBD_ORACLE="$tmp/fixture"
     bash /work/platform/host.sh "$RBD_HOST"
     "$RBD_HOST" surface-check
-    blood_in "$tmp/gate-stream" build --release --opt z -o "$tmp/bin/rbd-stream"
     # The stream peer refuses uid 0. Keep the build tree private and expose
     # only the two test programs to an unprivileged account in this container.
     if (( EUID == 0 )); then

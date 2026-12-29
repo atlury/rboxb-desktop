@@ -72,7 +72,7 @@ suite() {
     local limit=900
     # 194 check/build refusals plus a fresh executable witness for each.
     if [[ $name == negative ]]; then limit=1800; fi
-    bounded "$limit" bash "tests/$name.sh" "$@" | tee -a "$report"
+    bounded_child "$limit" bash "tests/$name.sh" "$@" | tee -a "$report"
 }
 suite view_test --gate "$stage/rbd-view"
 suite remote_test "$stage/rbd-view"
