@@ -58,9 +58,29 @@ int main(int argc, char **argv) {
 #else
 #import <AppKit/AppKit.h>
 
+#include <poll.h>
+#include <time.h>
+
+// One monotonic budget covers both directions and every partial transfer.
+static int64_t nowMs(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC)/1000000; }
+
+static ssize_t transfer(int fd, void *buf, size_t n, short event, int64_t end) {
+    struct pollfd p = {fd, event, 0};
+    for (;;) {
+        int64_t left = end - nowMs();
+        if (left <= 0) return -1;
+        int ready = poll(&p, 1, (int)left);
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready <= 0 || !(p.revents & event)) return -1;
+        ssize_t got = event == POLLIN ? read(fd,buf,n) : write(fd,buf,n);
+        if (got < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+        return got;
+    }
+}
+
 @interface RbdClient : NSObject
-@property (assign) FILE *toChild;
-@property (assign) FILE *fromChild;
+@property (assign) int toChild;
+@property (assign) int fromChild;
 @property (assign) pid_t pid;
 - (BOOL)startWithBinary:(NSString *)binPath;
 - (NSString *)sendCmd:(NSString *)cmd;
@@ -94,62 +114,98 @@ int main(int argc, char **argv) {
     close(inPipe[0]);
     close(outPipe[1]);
     self.pid = pid;
-    self.toChild = fdopen(inPipe[1], "w");
-    self.fromChild = fdopen(outPipe[0], "r");
-    if (self.toChild && self.fromChild) return YES;
-    if (self.toChild) fclose(self.toChild); else close(inPipe[1]);
-    if (self.fromChild) fclose(self.fromChild); else close(outPipe[0]);
-    self.toChild = NULL;
-    self.fromChild = NULL;
+    self.toChild = inPipe[1];
+    self.fromChild = outPipe[0];
+    if (fcntl(self.toChild, F_SETNOSIGPIPE, 1) == 0 &&
+        fcntl(self.toChild, F_SETFL, O_NONBLOCK) == 0 &&
+        fcntl(self.fromChild, F_SETFL, O_NONBLOCK) == 0) return YES;
     [self stop];
     return NO;
 }
 
-- (NSString *)sendCmd:(NSString *)cmd {
-    if (!self.toChild || !self.fromChild) return @"";
-    fprintf(self.toChild, "%s\n", cmd.UTF8String);
-    fflush(self.toChild);
-    NSMutableString *out = [NSMutableString string];
-    char line[4096];
-    while (fgets(line, sizeof(line), self.fromChild)) {
-        if (strcmp(line, "END\n") == 0 || strcmp(line, "bye\n") == 0) break;
-        [out appendString:[NSString stringWithUTF8String:line]];
+- (BOOL)writeCmd:(NSString *)cmd until:(int64_t)end {
+    if (self.pid <= 0) return NO;
+    NSData *request = [[cmd stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
+    if (!request.length || request.length > 4096) return NO;
+    for (size_t at = 0; at < request.length;) {
+        ssize_t n = transfer(self.toChild, (char *)request.bytes + at, request.length-at, POLLOUT, end);
+        if (n <= 0) return NO;
+        at += n;
     }
-    return out;
+    return YES;
+}
+
+- (NSString *)sendCmd:(NSString *)cmd {
+    int64_t end = nowMs()+2000;
+    NSMutableData *out = [NSMutableData data];
+    if ([self writeCmd:cmd until:end]) {
+        char buf[4096];
+        while (out.length < 1024*1024) {
+            ssize_t n = transfer(self.fromChild, buf, sizeof buf, POLLIN, end);
+            if (n <= 0 || out.length+n > 1024*1024) break;
+            [out appendBytes:buf length:n];
+            const char *p = out.bytes;
+            size_t l = out.length;
+            if (l >= 4 && (l == 4 || p[l-5] == '\n') &&
+                (!memcmp(p+l-4,"END\n",4) || !memcmp(p+l-4,"bye\n",4))) {
+                out.length = l-4;
+                NSString *text = [[NSString alloc] initWithData:out encoding:NSUTF8StringEncoding];
+                if (text) return text;
+                break;
+            }
+        }
+    }
+    [self stop];
+    return @"";
 }
 
 - (NSImage *)lookScreen:(int)screenId {
-    if (!self.toChild || !self.fromChild) return nil;
-    fprintf(self.toChild, "look %d\n", screenId);
-    fflush(self.toChild);
-    char hdr[128];
-    if (!fgets(hdr, sizeof(hdr), self.fromChild)) return nil;
-    unsigned long n = 0;
-    if (sscanf(hdr, "PNG %lu", &n) != 1 || n == 0 || n > 16 * 1024 * 1024) return nil;
-    void *buf = malloc(n);
-    if (!buf) return nil;
-    size_t got = fread(buf, 1, n, self.fromChild);
-    if (got != n) { free(buf); return nil; }
-    NSData *data = [NSData dataWithBytesNoCopy:buf length:n freeWhenDone:YES];
-    return [[NSImage alloc] initWithData:data];
+    int64_t end = nowMs()+2000;
+    NSString *cmd = [NSString stringWithFormat:@"look %d", screenId];
+    if ([self writeCmd:cmd until:end]) {
+        char hdr[32];
+        for (size_t i=0; i<sizeof hdr; ++i) {
+            if (transfer(self.fromChild, hdr+i, 1, POLLIN, end) != 1) break;
+            if (hdr[i] != '\n') continue;
+            if (i<5 || i>12 || memcmp(hdr,"PNG ",4)) break;
+            size_t len=0;
+            for (size_t j=4; j<i; ++j) {
+                if (hdr[j]<'0' || hdr[j]>'9') { len=0; break; }
+                len = len*10 + (hdr[j]-'0');
+            }
+            if (!len || len>16*1024*1024) break;
+            NSMutableData *data = [NSMutableData dataWithLength:len];
+            size_t at=0;
+            while (at<len) {
+                ssize_t n = transfer(self.fromChild, (char *)data.mutableBytes+at, len-at, POLLIN, end);
+                if (n<=0) break;
+                at+=n;
+            }
+            if (at==len) return [[NSImage alloc] initWithData:data];
+            break;
+        }
+    }
+    [self stop];
+    return nil;
 }
 
 - (void)stop {
-    if (self.toChild) {
-        fprintf(self.toChild, "quit\n");
-        fflush(self.toChild);
-        fclose(self.toChild);
-        self.toChild = NULL;
-    }
-    if (self.fromChild) {
-        fclose(self.fromChild);
-        self.fromChild = NULL;
-    }
-    if (self.pid > 0) {
-        int st = 0;
-        while (waitpid(self.pid, &st, 0) < 0 && errno == EINTR) {}
-        self.pid = 0;
-    }
+    pid_t pid = self.pid;
+    if (pid <= 0) return;
+    self.pid = 0;
+    close(self.toChild);
+    close(self.fromChild);
+    // EOF ends a healthy REPL. Reap an unresponsive one off the AppKit thread.
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{
+        int status;
+        for (int i=0; i<20; ++i) {
+            pid_t rc=waitpid(pid,&status,WNOHANG);
+            if (rc==pid || (rc<0 && errno!=EINTR)) return;
+            usleep(10000);
+        }
+        kill(pid,SIGKILL);
+        while (waitpid(pid,&status,0)<0 && errno==EINTR) {}
+    });
 }
 @end
 

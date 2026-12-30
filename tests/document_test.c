@@ -105,6 +105,10 @@ int main(void) {
             if (role==2) assert(dup2(d,5)==5);
             assert(!restrict_panel(role==2?3:role));
             if (role==2) {
+                void *page=mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+                assert(page!=MAP_FAILED);
+                assert(mprotect(page,4096,PROT_READ|PROT_EXEC)<0 && errno==EPERM);
+                assert(!munmap(page,4096));
                 assert(close(5)<0 && errno==EPERM);
                 assert(dup3(d,5,O_CLOEXEC)<0 && errno==EPERM);
                 assert(ioctl(d,TIOCSTI,"x")<0 && errno==EPERM);

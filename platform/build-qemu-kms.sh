@@ -9,7 +9,7 @@ OUT1="$ROOT/platform/qemu-kms-live-after.png"
 KCACHE="$HOME/Library/Caches/rboxb-desktop/kernel-x86_64-v2-signed-c64c687c"
 mkdir -p "$KCACHE"
 
-if [ ! -f "$KCACHE/vmlinuz-virt" ] || [ ! -f "$KCACHE/.stamp" ]; then
+if [ ! -f "$KCACHE/vmlinuz-virt" ] || [ ! -f "$KCACHE/.stamp" ] || [ ! -s "$KCACHE/mods/allowlist.txt" ]; then
   echo "[1/4] Extracting Alpine 3.20 x86_64 linux-virt kernel + virtio-gpu/evdev/virtio_input .ko modules..."
   rm -rf "$KCACHE/mods"
   mkdir -p "$KCACHE/mods"
@@ -35,11 +35,12 @@ if [ ! -f "$KCACHE/vmlinuz-virt" ] || [ ! -f "$KCACHE/.stamp" ]; then
       else
         cp "$KO_GZ" "/out/mods/${PFX}-${BASE}"
       fi
+      printf "%s\n" "${PFX}-${BASE}" >> /out/mods/allowlist.txt
       IDX=$((IDX + 1))
     done < /tmp/deps.txt
     tar -C /out -cf - .
   ' | tar -xf - -C "$KCACHE"
-  [[ -s "$KCACHE/vmlinuz-virt" ]]
+  [[ -s "$KCACHE/vmlinuz-virt" && -s "$KCACHE/mods/allowlist.txt" ]]
   touch "$KCACHE/.stamp"
 fi
 

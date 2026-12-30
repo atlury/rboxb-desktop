@@ -3,7 +3,6 @@
 // frame onto real dual-head /dev/dri/card0 dumb buffers, opens /dev/input/event*, and
 // ROUTES LIVE EVDEV KEYPRESSES DIRECTLY INTO `rbd-desk --live-repl` -> REDRAWS KMS CRTC!
 #define _GNU_SOURCE
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -116,68 +115,7 @@ static void cleanup_drm_buf(int drm, struct drm_buf_info *b) {
     }
 }
 
-static int cmp_str(const void *a, const void *b) {
-    return strcmp(*(const char *const *)a, *(const char *const *)b);
-}
-
-static int mod_is_allowed(const char *name) {
-    // Allowlist check: if /mods/allowlist.txt exists, load ONLY listed basenames!
-    FILE *al = fopen("/mods/allowlist.txt", "r");
-    if (!al) return 1; // legacy initramfs without manifest keeps booting
-    char line[128];
-    int ok = 0;
-    while (fgets(line, sizeof(line), al)) {
-        size_t l = strlen(line);
-        while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
-        if (l > 0 && strcmp(line, name) == 0) { ok = 1; break; }
-    }
-    fclose(al);
-    return ok;
-}
-
-static void load_modules(void) {
-    DIR *d = opendir("/mods");
-    if (!d) return;
-    char *names[128]; int n = 0; struct dirent *de;
-    while ((de = readdir(d)) && n < 128) {
-        size_t l = strlen(de->d_name);
-        if (l > 3 && strcmp(de->d_name + l - 3, ".ko") == 0) {
-            if (!mod_is_allowed(de->d_name)) {
-                printf("[RBD-MOD-DENY] %s\n", de->d_name);
-                continue;
-            }
-            char *cp = strdup(de->d_name);
-            if (cp) names[n++] = cp;
-        }
-    }
-    closedir(d);
-    qsort(names, (size_t)n, sizeof(char *), cmp_str);
-    for (int i = 0; i < n; i++) {
-        char path[256]; snprintf(path, sizeof(path), "/mods/%s", names[i]);
-        int fd = open(path, O_RDONLY | O_CLOEXEC);
-        if (fd >= 0) {
-            struct stat st;
-            if (fstat(fd, &st) == 0 && st.st_size > 0) {
-                uint8_t *buf = malloc((size_t)st.st_size);
-                if (buf) {
-                    size_t got = 0, want = (size_t)st.st_size;
-                    while (got < want) {
-                        ssize_t r = read(fd, buf + got, want - got);
-                        if (r < 0) { if (errno == EINTR) continue; break; }
-                        if (r == 0) break;
-                        got += (size_t)r;
-                    }
-                    if (got == want) {
-                        (void)syscall(SYS_init_module, buf, (unsigned long)want, "");
-                    }
-                    free(buf);
-                }
-            }
-            close(fd);
-        }
-        free(names[i]);
-    }
-}
+#include "kms_modules.h"
 
 static int probe_evdev(int fds[8]) {
     int count = 0;

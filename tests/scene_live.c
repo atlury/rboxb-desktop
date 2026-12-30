@@ -131,6 +131,9 @@ int main(int argc,char **argv) {
     panels[0].grant=0;
     assert(!rbd_dispatch(&panels[0],10,2,"Toggle"));
     assert(!rbd_dispatch(&panels[1],10,2,"Toggle"));
+    assert(!rbd_dispatch(&panels[1],11,2,NULL));
+    assert(rbd_toggle(&panels[1].win,NULL,0,0,1,1,0)<0);
+    assert(rbd_action(&panels[1].win,NULL)<0);
     assert(rbd_dispatch(&panels[1],11,2,"Toggle")==1);
     pump(2,3);
     assert(!rbd_dispatch(&panels[1],11,2,"Toggle"));

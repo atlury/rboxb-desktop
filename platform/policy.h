@@ -13,7 +13,7 @@
 #endif
 
 // Only the isolated tool launcher and the pre-exec audio child call this.
-// Add filesystem enforcement where the kernel implements Landlock.
+// A descriptor check alone cannot confine executable path resolution.
 static int pin_execution(int first,int count) {
 #if defined(__aarch64__)
     const char *path="/lib/ld-linux-aarch64.so.1";
@@ -23,14 +23,7 @@ static int pin_execution(int first,int count) {
     if (prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)) return -1;
     struct landlock_ruleset_attr set={.handled_access_fs=LANDLOCK_ACCESS_FS_EXECUTE};
     int rules=syscall(SYS_landlock_create_ruleset,&set,sizeof set,0);
-    if (rules<0) {
-#ifdef RBD_REQUIRE_LANDLOCK
-        return -1;
-#else
-        // The minimal Pi kernel relies on the trusted launcher and loader.
-        return errno==ENOSYS || errno==EOPNOTSUPP ? 0 : -1;
-#endif
-    }
+    if (rules<0) return -1;
     int loader=open(path,O_PATH|O_CLOEXEC),rc=-1;
     struct stat st;
     if (loader<0 || fstat(loader,&st) || st.st_uid || (st.st_mode&022) || !S_ISREG(st.st_mode)) goto out;
@@ -84,7 +77,7 @@ static int restrict_panel(int broker) {
         RULE(newfstatat,reading),
         CASE(mmap,ARG(2),MASK(PROT_WRITE|PROT_EXEC),MATCH(PROT_EXEC,runtime),
              MATCH(PROT_WRITE|PROT_EXEC,0),RET(1)),
-        CASE(mprotect,ARG(2),MASK(PROT_WRITE|PROT_EXEC),MATCH(PROT_WRITE|PROT_EXEC,0),RET(runtime)),
+        CASE(mprotect,ARG(2),MASK(PROT_EXEC),MATCH(PROT_EXEC,0),RET(runtime)),
         RULE(statfs,broker && (id==APP_DRIVE || id==APP_DISK)),
         RULE(sysinfo,broker && (id==APP_ACTIVITY || id==APP_DOCTOR || runtime)),RULE(pread64,broker && (id==APP_ACTIVITY || id==APP_MEDIA || term)),
         RULE(getdents64,broker && (id==APP_TRACKER || id==APP_TASKS || id==APP_POWER || runtime)),

@@ -92,7 +92,7 @@ int rbd_step(RbdPanel *p, uint8_t *scene, unsigned side) {
 typedef struct { RbdWireHdr h; char name[32]; } Action;
 
 int rbd_dispatch(RbdPanel *p, uint64_t grant, uint32_t epoch, const char *name) {
-    if (!grant || grant!=p->grant || epoch!=p->win.epoch || p->awaiting || p->staged) return 0;
+    if (!p || !name || !grant || grant!=p->grant || epoch!=p->win.epoch || p->awaiting || p->staged) return 0;
     const RbdNode *target=NULL;
     for (unsigned i=0;i<p->count;i++) {
         if (strcmp(p->nodes[i].name,name)) continue;
@@ -106,6 +106,7 @@ int rbd_dispatch(RbdPanel *p, uint64_t grant, uint32_t epoch, const char *name) 
 }
 
 int rbd_action(RbdClientWin *w, const char *name) {
+    if (!w || !name) return -1;
     Action a;
     ssize_t n=TEMP_FAILURE_RETRY(recv(w->sock,&a,sizeof a,MSG_TRUNC));
     if (!n) return 0;
@@ -118,7 +119,7 @@ int rbd_action(RbdClientWin *w, const char *name) {
 
 int rbd_toggle(RbdClientWin *w, const char *name, int x, int y, int width, int height, int checked) {
     RbdNode n={.role=RBD_ROLE_BUTTON,.flags=RBD_FLAG_VISIBLE|RBD_FLAG_ENABLED,.subtree_len=1};
-    if (!*name || strlen(name)>=sizeof n.name || x<0 || y<0 || width<1 || height<1 ||
+    if (!w || !name || !*name || strlen(name)>=sizeof n.name || x<0 || y<0 || width<1 || height<1 ||
         x>PANEL_W-width || y>PANEL_H-height) return -1;
     if (checked>=0) { n.role=RBD_ROLE_CHECK; if (checked) n.flags|=RBD_FLAG_CHECKED; }
     n.x1=x; n.y1=y; n.x2=x+width; n.y2=y+height;

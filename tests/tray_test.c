@@ -121,7 +121,16 @@ int main(void) {
     assert(!rbd_game(0));
     assert(!game_turn(0,&turn) && game_turn(1,&turn) && (turn.revents&POLLIN));
     assert(recv(turn.fd,data,1,0)==1 && data[0]=='g');
-    game->front=NULL;
+    // Disconnect before the first direct frame reaches the display.
+    game->front=malloc(1);
+    game->panel.win=(RbdClientWin){.sock=dup(queue[0]),.memfd={-1,-1},.release_evfd=-1};
+    assert(game->front && game->panel.win.sock>=0);
+    scan.changing=1; scan.next=7; scan.ack=&game->panel.win;
+    until=millis()+2000;
+    assert(!rbd_stop(APP_END) && !scan.ack && scan.disable);
+    assert(!complete_page(cookie) && scan.fb==7 && retiring_overlay());
+    scan.next=0; scan.changing=1; until=millis()+2000;
+    assert(!complete_page(cookie) && !scan.fb && !scan.disable);
     assert(queued==DAMAGE && rbd_next(data,sizeof data)==200 && queued==REBORROW);
     headless=1; until=0; queued=0;
     // Supersede motion, preserving both sides of a button transition.

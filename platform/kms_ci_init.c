@@ -6,7 +6,6 @@
 // - virtio-gpu /dev/dri/card0 dual-head scanout + epoll evdev!
 #define _GNU_SOURCE
 #include <arpa/inet.h>
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <net/if.h>
@@ -93,47 +92,7 @@ static pid_t waitpid_retry(pid_t pid, int *st) {
     return r;
 }
 
-static int cmp_str(const void *a, const void *b) {
-    return strcmp(*(const char *const *)a, *(const char *const *)b);
-}
-
-static void load_modules(void) {
-    DIR *d = opendir("/mods");
-    if (!d) return;
-    char *names[128]; int n = 0; struct dirent *de;
-    while ((de = readdir(d)) && n < 128) {
-        size_t l = strlen(de->d_name);
-        if (l > 3 && strcmp(de->d_name + l - 3, ".ko") == 0) {
-            char *cp = strdup(de->d_name);
-            if (cp) names[n++] = cp;
-        }
-    }
-    closedir(d);
-    qsort(names, (size_t)n, sizeof(char *), cmp_str);
-    for (int i = 0; i < n; i++) {
-        char path[256]; snprintf(path, sizeof(path), "/mods/%s", names[i]);
-        int fd = open(path, O_RDONLY | O_CLOEXEC);
-        if (fd >= 0) {
-            struct stat st;
-            if (fstat(fd, &st) == 0 && st.st_size > 0) {
-                uint8_t *buf = malloc((size_t)st.st_size);
-                if (buf) {
-                    size_t got = 0, want = (size_t)st.st_size;
-                    while (got < want) {
-                        ssize_t r = read(fd, buf + got, want - got);
-                        if (r < 0) { if (errno == EINTR) continue; break; }
-                        if (r == 0) break;
-                        got += (size_t)r;
-                    }
-                    if (got == want) (void)syscall(SYS_init_module, buf, (unsigned long)want, "");
-                    free(buf);
-                }
-            }
-            close(fd);
-        }
-        free(names[i]);
-    }
-}
+#include "kms_modules.h"
 
 static void bring_up_if(const char *name, const char *ip_str) {
     int s = socket(AF_INET, SOCK_DGRAM, 0);

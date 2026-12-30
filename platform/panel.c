@@ -182,9 +182,13 @@ int rbd_wait(uint8_t *data,size_t cap) {
     if (n==sizeof msg.h && msg.h.magic==RBD_PROTO_MAGIC && msg.h.op==RBD_OP_RESIZE &&
         msg.h.win_id==win.win_id && msg.h.epoch && msg.h.epoch<=win.epoch) {
         RbdClientWin next;
-        if (rbd_accept(&next,3,msg.h.len&65535,msg.h.len>>16) || next.win_id!=win.win_id) return -1;
+        if (rbd_accept(&next,3,msg.h.len&65535,msg.h.len>>16)) return -1;
         RbdWireHdr ack={RBD_PROTO_MAGIC,RBD_OP_ACK,win.win_id,win.epoch,next.size};
-        if (TEMP_FAILURE_RETRY(send(3,&ack,sizeof ack,MSG_NOSIGNAL))!=sizeof ack) return -1;
+        if (next.win_id!=win.win_id ||
+            TEMP_FAILURE_RETRY(send(3,&ack,sizeof ack,MSG_NOSIGNAL))!=sizeof ack) {
+            rbd_win_destroy(&next);
+            return -1;
+        }
         next.epoch=win.epoch;
         rbd_win_destroy(&win);
         win=next;

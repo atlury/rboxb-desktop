@@ -266,6 +266,18 @@ static int submit(drmModeAtomicReq *req,unsigned flags) {
     return 0;
 }
 
+static int disable_overlay(RbdClientWin *w) {
+    // Retire and downgrade both require a real disable flip before reuse.
+    drmModeAtomicReq *req=drmModeAtomicAlloc();
+    if (!req) return -1;
+    set_overlay(req,0,0,0);
+    int rc=submit(req,0);
+    drmModeAtomicFree(req);
+    if (rc) return -1;
+    scan.next=0; scan.changing=1; scan.ack=w;
+    return 0;
+}
+
 static void copy_damage(struct page *p,const uint8_t *rgba,struct area a) {
     for (unsigned y=a.y;y<a.b;y++) {
         uint8_t *row=p->data+(size_t)y*p->pitch;
@@ -402,7 +414,7 @@ static int clock_report(void) {
     if (strcmp(grant,"8")) return -1;
     ssize_t n=-1;
     if (!getpeername(8,(struct sockaddr *)&peer,&len) && peer.ss_family==AF_UNIX) {
-        do { n=recv(8,report,sizeof report,MSG_WAITALL|MSG_DONTWAIT); } while (n<0 && errno==EINTR);
+        do { n=recv(8,report,sizeof report,MSG_DONTWAIT); } while (n<0 && errno==EINTR);
     }
     if (close(8) || n!=sizeof report || clock_gettime(CLOCK_BOOTTIME,&t)) return -1;
     uint64_t utc=be64toh(report[0]),start=be64toh(report[1]),end=be64toh(report[2]);
@@ -528,6 +540,7 @@ int rbd_stop(unsigned id) {
     struct client *c=clients+id;
     if (id==APP_END && c->pidfd<0) {
         capture_id=0; rbd_grab(0);
+        if (scan.fb || scan.next) scan.disable=1;
         scan.ack=NULL;
         if (direct) printf("direct frames=%llu\n",(unsigned long long)scan.count);
     }
@@ -994,15 +1007,7 @@ static int scan_request(struct client *c) {
         puts("VC4 using copied frames");
     }
     if (!scan.fb) return rbd_offer_release(w);
-    // Retire and downgrade both require a real disable flip before reuse.
-    drmModeAtomicReq *req=drmModeAtomicAlloc();
-    if (!req) return -1;
-    set_overlay(req,0,0,0);
-    int rc=submit(req,0);
-    drmModeAtomicFree(req);
-    if (rc) return -1;
-    scan.next=0; scan.changing=1; scan.ack=w;
-    return 0;
+    return disable_overlay(w);
 }
 
 #include "metrics.h"
@@ -1056,6 +1061,9 @@ int rbd_next(uint8_t *data,size_t cap) {
     static int after_client;
     if (cap<LINE) return -1;
     for (;;) {
+        // A disconnected client may have had its first flip in flight.
+        // Retire it even if the desktop has no further damage to present.
+        if (!until && retiring_overlay() && disable_overlay(NULL)) return -1;
         if (queued && !until) { queued=REBORROW; return 200; }
         struct pollfd f[CLIENTS+5]={{queue[0],POLLIN,0},{linkfd,POLLIN,0}};
         f[CLIENTS+2]=(struct pollfd){until?card:-1,POLLIN,0};
@@ -1113,6 +1121,7 @@ int rbd_next(uint8_t *data,size_t cap) {
             int primary=submitted!=NULL;
             drmEventContext ctx={.version=3,.page_flip_handler2=flipped};
             if (!(f[CLIENTS+2].revents&POLLIN) || drmHandleEvent(card,&ctx) || until) return -1;
+            if (retiring_overlay()) continue;
             if (queued) {
                 if (!game_turn(primary,&f[APP_END+1])) continue;
                 cursor=APP_END-1;
