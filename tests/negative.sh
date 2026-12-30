@@ -179,7 +179,7 @@ model_cases() {
     mutate DESK desk.blood 'if actor == CTRL_AGENT && d.credit.controller == CTRL_HUMAN { return OLO_ERR_HUMAN_CTRL }' 'if false { return OLO_ERR_HUMAN_CTRL }' 60
     mutate DESK desk.blood 'while m != 0 { c += m & 1; m = m >> 1 }' 'while m != 0 { c += 2; m = m >> 1 }' 20
     mutate VECTOR vector.blood 'if alpha > 255 { 255u8 }' 'if alpha > 255 { 254u8 }' 2
-    mutate AUTH auth.blood 'block[rem] = block[rem] ^ 0x06' 'block[rem] = block[rem] ^ 0x01' 1
+    mutate AUTH auth.blood 'h.update(msg)' 'h.update(msg); h.update(b"x")' 1
     mutate AUTH auth.blood 'if (perms & t.perm_mask) != perms { return AUTH_ERR_WIDEN }' 'if false { return AUTH_ERR_WIDEN }' 17
     mutate AUTH auth.blood 'if !digest_eq(expected, t.mac) { return AUTH_ERR_BAD_MAC }' 'if false { return AUTH_ERR_BAD_MAC }' 18
     mutate SHARE share.blood 'phase = if srv.inject_sync_fail { PHASE_SYNC_FAILED } else { PHASE_COMMITTED }' 'phase = PHASE_COMMITTED' 3
