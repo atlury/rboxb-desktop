@@ -87,19 +87,11 @@ fn dsa_poly_norm_inf(p: [u64; 256]) -> u64 {
 
 // FIPS 204 Algorithm 36 Decompose.
 fn dsa_decompose(r_in: u64) -> Decomp {
-    let r = r_in % DSA_Q
-    let two_g2 = 2 * DSA_GAMMA2
-    let r0c = r % two_g2
-    let r0_i = if r0c > DSA_GAMMA2 { r0c.to_i64() - two_g2.to_i64() } else { r0c.to_i64() }
-    let diff = r.to_i64() - r0_i
-    if diff == (DSA_Q - 1).to_i64() {
-        let r0m = ((r0_i - 1 + DSA_Q.to_i64()) % DSA_Q.to_i64()).to_u64()
-        Decomp { r1: 0, r0: r0m }
-    } else {
-        let r1 = (diff / two_g2.to_i64()).to_u64()
-        let r0m = ((r0_i + DSA_Q.to_i64()) % DSA_Q.to_i64()).to_u64()
-        Decomp { r1, r0: r0m }
-    }
+    // ML-DSA-65 uses gamma2 = (q-1)/32. The reference rounding
+    // maps the last interval back to 0. Store the low part modulo q.
+    let r = dsa_mod_q(r_in)
+    let high = ((((r + 127) >> 7) * 1025 + 2097152) >> 22) & 15
+    Decomp { r1: high, r0: dsa_ct_add_q(r.to_i64() - (high * 2 * DSA_GAMMA2).to_i64()) }
 }
 
 // FIPS 204 Algorithm 40 UseHint.
@@ -144,40 +136,43 @@ fn dsa_unpack_t1(bs: [u8], off: u64) -> [u64; 256] {
 
 fn dsa_pack_t0(p: [u64; 256], mut out: [u8], off: u64) {
     let tmp: [u64; 256] = [0u64; 256]
-    for i: u64 in 0..256 { tmp[i] = (DSA_Q + 4096 - p[i]) % DSA_Q }
+    defer std.mem.volatile_zero_slice(mut tmp)
+    for i: u64 in 0..256 { tmp[i] = dsa_ct_sub_q(DSA_Q + 4096 - p[i]) }
     dsa_pack_bits(tmp, 13, mut out, off)
 }
 
 fn dsa_unpack_t0(bs: [u8], off: u64) -> [u64; 256] {
     let p: [u64; 256] = [0u64; 256]
     dsa_unpack_bits(bs, off, 13, mut p)
-    for i: u64 in 0..256 { p[i] = (DSA_Q + 4096 - p[i]) % DSA_Q }
+    for i: u64 in 0..256 { p[i] = dsa_ct_sub_q(DSA_Q + 4096 - p[i]) }
     p
 }
 
 fn dsa_pack_s(p: [u64; 256], mut out: [u8], off: u64) {
     let tmp: [u64; 256] = [0u64; 256]
-    for i: u64 in 0..256 { tmp[i] = (DSA_Q + DSA_ETA - p[i]) % DSA_Q }
+    defer std.mem.volatile_zero_slice(mut tmp)
+    for i: u64 in 0..256 { tmp[i] = dsa_ct_sub_q(DSA_Q + DSA_ETA - p[i]) }
     dsa_pack_bits(tmp, 4, mut out, off)
 }
 
 fn dsa_unpack_s(bs: [u8], off: u64) -> [u64; 256] {
     let p: [u64; 256] = [0u64; 256]
     dsa_unpack_bits(bs, off, 4, mut p)
-    for i: u64 in 0..256 { p[i] = (DSA_Q + DSA_ETA - p[i]) % DSA_Q }
+    for i: u64 in 0..256 { p[i] = dsa_ct_sub_q(DSA_Q + DSA_ETA - p[i]) }
     p
 }
 
 fn dsa_pack_z(p: [u64; 256], mut out: [u8], off: u64) {
     let tmp: [u64; 256] = [0u64; 256]
-    for i: u64 in 0..256 { tmp[i] = (DSA_Q + DSA_GAMMA1 - p[i]) % DSA_Q }
+    defer std.mem.volatile_zero_slice(mut tmp)
+    for i: u64 in 0..256 { tmp[i] = dsa_ct_sub_q(DSA_Q + DSA_GAMMA1 - p[i]) }
     dsa_pack_bits(tmp, 20, mut out, off)
 }
 
 fn dsa_unpack_z(bs: [u8], off: u64) -> [u64; 256] {
     let p: [u64; 256] = [0u64; 256]
     dsa_unpack_bits(bs, off, 20, mut p)
-    for i: u64 in 0..256 { p[i] = (DSA_Q + DSA_GAMMA1 - p[i]) % DSA_Q }
+    for i: u64 in 0..256 { p[i] = dsa_ct_sub_q(DSA_Q + DSA_GAMMA1 - p[i]) }
     p
 }
 
@@ -271,19 +266,22 @@ fn dsa_sample_a(rho: [u8; 32], i: u64, j: u64) -> [u64; 256] {
 // ExpandS entry via SHAKE-256 rejection sampling (eta = 4, RejBoundedPoly).
 fn dsa_sample_eta4(rho_prime: [u8; 64], nonce: u64) -> [u64; 256] {
     let seed: [u8; 66] = [0u8; 66]
+    defer std.mem.volatile_zero(mut seed)
     for b: u64 in 0..64 { seed[b] = rho_prime[b] }
     seed[64] = (nonce & 255).to_u8()
     seed[65] = ((nonce >> 8) & 255).to_u8()
     let st=[0u64;25];let raw=[0u8;136]
+    defer std.mem.volatile_zero_slice(mut st)
+    defer std.mem.volatile_zero(mut raw)
     xof_absorb(mut st,136,0x1f,seed)
     let out=[0u64;256];let cnt=0u64
     while cnt<256 {
         xof_block(mut st,mut raw)
         for pos:u64 in 0..136 {
             let lo=raw[pos].to_u64()&15
-            if lo<9 { out[cnt]=(DSA_Q+DSA_ETA-lo)%DSA_Q;cnt+=1;if cnt==256 { break } }
+            if lo<9 { out[cnt]=dsa_ct_sub_q(DSA_Q+DSA_ETA-lo);cnt+=1;if cnt==256 { break } }
             let hi=raw[pos].to_u64()>>4
-            if hi<9 { out[cnt]=(DSA_Q+DSA_ETA-hi)%DSA_Q;cnt+=1;if cnt==256 { break } }
+            if hi<9 { out[cnt]=dsa_ct_sub_q(DSA_Q+DSA_ETA-hi);cnt+=1;if cnt==256 { break } }
         }
     }
     out
@@ -292,14 +290,16 @@ fn dsa_sample_eta4(rho_prime: [u8; 64], nonce: u64) -> [u64; 256] {
 // ExpandMask entry via SHAKE-256 (gamma1 = 2^19, 640 bytes -> 256 20-bit coeffs).
 fn dsa_expand_mask_poly(rho_prime: [u8; 64], nonce: u64) -> [u64; 256] {
     let seed: [u8; 66] = [0u8; 66]
+    defer std.mem.volatile_zero(mut seed)
     for b: u64 in 0..64 { seed[b] = rho_prime[b] }
     seed[64] = (nonce & 255).to_u8()
     seed[65] = ((nonce >> 8) & 255).to_u8()
     let raw: [u8; 640] = [0u8; 640]
+    defer std.mem.volatile_zero(mut raw)
     shake256_into(seed, mut raw)
     let p: [u64; 256] = [0u64; 256]
     dsa_unpack_bits(raw, 0, 20, mut p)
-    for i: u64 in 0..256 { p[i] = (DSA_Q + DSA_GAMMA1 - p[i]) % DSA_Q }
+    for i: u64 in 0..256 { p[i] = dsa_ct_sub_q(DSA_Q + DSA_GAMMA1 - p[i]) }
     p
 }
 
@@ -308,37 +308,47 @@ fn mldsa65_keygen(xi32: [u8; 32], mut kp: DsaKeyPair) {
     let zetas = DSA_TWIDDLES
     let inv_z = DSA_INVERSE
     let seed: [u8; 34] = [0u8; 34]
+    defer std.mem.volatile_zero(mut seed)
     for i: u64 in 0..32 { seed[i] = xi32[i] }
     seed[32] = DSA_K.to_u8()
     seed[33] = DSA_L.to_u8()
     let exp: [u8; 128] = [0u8; 128]
+    defer std.mem.volatile_zero(mut exp)
     shake256_into(seed, mut exp)
     let rho: [u8; 32] = [0u8; 32]
     let rho_p: [u8; 64] = [0u8; 64]
+    defer std.mem.volatile_zero(mut rho_p)
     let key_k: [u8; 32] = [0u8; 32]
+    defer std.mem.volatile_zero(mut key_k)
     for i: u64 in 0..32 { rho[i] = exp[i] }
     for i: u64 in 0..64 { rho_p[i] = exp[32 + i] }
     for i: u64 in 0..32 { key_k[i] = exp[96 + i] }
 
     let s1_hat: [[u64; 256]; 5] = [[0u64; 256]; 5]
+    defer { for j: u64 in 0..5 { std.mem.volatile_zero_slice(mut s1_hat[j]) } }
     for j: u64 in 0..DSA_L {
         let sj = dsa_sample_eta4(rho_p, j)
+        defer std.mem.volatile_zero_slice(mut sj)
         dsa_pack_s(sj, mut kp.sk, 128 + j * 128)
         dsa_ntt(mut sj, zetas)
         s1_hat[j] = sj
     }
     for i: u64 in 0..DSA_K {
         let acc: [u64; 256] = [0u64; 256]
+        defer std.mem.volatile_zero_slice(mut acc)
         for j: u64 in 0..DSA_L {
             let aij = dsa_sample_a(rho, i, j)
             acc = dsa_poly_add(acc, dsa_poly_mul_pt(aij, s1_hat[j]))
         }
         dsa_intt_fast(mut acc, inv_z)
         let s2i = dsa_sample_eta4(rho_p, DSA_L + i)
+        defer std.mem.volatile_zero_slice(mut s2i)
         dsa_pack_s(s2i, mut kp.sk, 768 + i * 128)
         let ti = dsa_poly_add(acc, s2i)
+        defer std.mem.volatile_zero_slice(mut ti)
         let t1: [u64; 256] = [0u64; 256]
         let t0: [u64; 256] = [0u64; 256]
+        defer std.mem.volatile_zero_slice(mut t0)
         for x: u64 in 0..256 {
             let pair = dsa_power2round(ti[x])
             t1[x] = pair.r1
@@ -361,23 +371,30 @@ fn mldsa65_sign(sk: [u8; 4032], msg: [u8], rnd32: [u8; 32], mut sig: [u8; 3309])
     let inv_z = DSA_INVERSE
     let rho: [u8; 32] = [0u8; 32]
     let key_k: [u8; 32] = [0u8; 32]
+    defer std.mem.volatile_zero(mut key_k)
     let tr: [u8; 64] = [0u8; 64]
     for i: u64 in 0..32 { rho[i] = sk[i]; key_k[i] = sk[32 + i] }
     for i: u64 in 0..64 { tr[i] = sk[64 + i] }
 
     let s1_hat: [[u64; 256]; 5] = [[0u64; 256]; 5]
+    defer { for j: u64 in 0..5 { std.mem.volatile_zero_slice(mut s1_hat[j]) } }
     for j: u64 in 0..DSA_L {
         let p = dsa_unpack_s(sk, 128 + j * 128)
+        defer std.mem.volatile_zero_slice(mut p)
         dsa_ntt(mut p, zetas)
         s1_hat[j] = p
     }
     let s2_hat: [[u64; 256]; 6] = [[0u64; 256]; 6]
+    defer { for j: u64 in 0..6 { std.mem.volatile_zero_slice(mut s2_hat[j]) } }
     let t0_hat: [[u64; 256]; 6] = [[0u64; 256]; 6]
+    defer { for j: u64 in 0..6 { std.mem.volatile_zero_slice(mut t0_hat[j]) } }
     for i: u64 in 0..DSA_K {
         let s2 = dsa_unpack_s(sk, 768 + i * 128)
+        defer std.mem.volatile_zero_slice(mut s2)
         dsa_ntt(mut s2, zetas)
         s2_hat[i] = s2
         let t0 = dsa_unpack_t0(sk, 1536 + i * 416)
+        defer std.mem.volatile_zero_slice(mut t0)
         dsa_ntt(mut t0, zetas)
         t0_hat[i] = t0
     }
@@ -387,12 +404,15 @@ fn mldsa65_sign(sk: [u8; 4032], msg: [u8], rnd32: [u8; 32], mut sig: [u8; 3309])
     mu_in.push_byte(0); mu_in.push_byte(0) // Final FIPS 204 §5.2/§5.3 pure ML-DSA prefix (empty ctx)
     mu_in.push_bytes(msg)
     let mu: [u8; 64] = [0u8; 64]
+    defer std.mem.volatile_zero(mut mu)
     shake256_into(mu_in.view_of(), mut mu)
 
     let rp_in: [u8; 128] = [0u8; 128]
+    defer std.mem.volatile_zero(mut rp_in)
     for i: u64 in 0..32 { rp_in[i] = key_k[i]; rp_in[32 + i] = rnd32[i] }
     for i: u64 in 0..64 { rp_in[64 + i] = mu[i] }
     let rho_p: [u8; 64] = [0u8; 64]
+    defer std.mem.volatile_zero(mut rho_p)
     shake256_into(rp_in, mut rho_p)
 
     let kappa = 0u64
@@ -406,19 +426,26 @@ fn mldsa65_sign(sk: [u8; 4032], msg: [u8], rnd32: [u8; 32], mut sig: [u8; 3309])
     }
     for _try: u64 in 0..128 {
         let y: [[u64; 256]; 5] = [[0u64; 256]; 5]
+        defer { for j: u64 in 0..5 { std.mem.volatile_zero_slice(mut y[j]) } }
         let y_hat: [[u64; 256]; 5] = [[0u64; 256]; 5]
+        defer { for j: u64 in 0..5 { std.mem.volatile_zero_slice(mut y_hat[j]) } }
         for j: u64 in 0..DSA_L {
             let yj = dsa_expand_mask_poly(rho_p, kappa + j)
+            defer std.mem.volatile_zero_slice(mut yj)
             y[j] = yj
             let yh = yj
+            defer std.mem.volatile_zero_slice(mut yh)
             dsa_ntt(mut yh, zetas)
             y_hat[j] = yh
         }
         let w: [[u64; 256]; 6] = [[0u64; 256]; 6]
+        defer { for j: u64 in 0..6 { std.mem.volatile_zero_slice(mut w[j]) } }
         let c_in: [u8; 832] = [0u8; 832] // 64 (mu) + 6 * 128 (w1)
+        defer std.mem.volatile_zero(mut c_in)
         for b: u64 in 0..64 { c_in[b] = mu[b] }
         for i: u64 in 0..DSA_K {
             let acc: [u64; 256] = [0u64; 256]
+            defer std.mem.volatile_zero_slice(mut acc)
             for j: u64 in 0..DSA_L {
                 let aij = matrix[i*DSA_L+j]
                 acc = dsa_poly_add(acc, dsa_poly_mul_pt(aij, y_hat[j]))
@@ -426,37 +453,48 @@ fn mldsa65_sign(sk: [u8; 4032], msg: [u8], rnd32: [u8; 32], mut sig: [u8; 3309])
             dsa_intt_fast(mut acc, inv_z)
             w[i] = acc
             let w1: [u64; 256] = [0u64; 256]
+            defer std.mem.volatile_zero_slice(mut w1)
             for x: u64 in 0..256 { w1[x] = dsa_decompose(acc[x]).r1 }
             dsa_pack_w1(w1, mut c_in, 64 + i * 128)
         }
         let c_tilde: [u8; 48] = [0u8; 48]
+        defer std.mem.volatile_zero(mut c_tilde)
         shake256_into(c_in, mut c_tilde)
         let c_hat = dsa_sample_in_ball(c_tilde)
         dsa_ntt(mut c_hat, zetas)
 
         let reject = false
         let z_vec: [[u64; 256]; 5] = [[0u64; 256]; 5]
+        defer { for j: u64 in 0..5 { std.mem.volatile_zero_slice(mut z_vec[j]) } }
         for j: u64 in 0..DSA_L {
             let cs1 = dsa_poly_mul_pt(c_hat, s1_hat[j])
+            defer std.mem.volatile_zero_slice(mut cs1)
             dsa_intt_fast(mut cs1, inv_z)
             let zj = dsa_poly_add(y[j], cs1)
+            defer std.mem.volatile_zero_slice(mut zj)
             if dsa_poly_norm_inf(zj) >= z_lim { reject = true; break }
             z_vec[j] = zj
         }
         if !reject {
             let h_vec: [[u8; 256]; 6] = [[0u8; 256]; 6]
+            defer { for j: u64 in 0..6 { std.mem.volatile_zero_slice(mut h_vec[j]) } }
             let weight = 0u64
             for i: u64 in 0..DSA_K {
                 let cs2 = dsa_poly_mul_pt(c_hat, s2_hat[i])
+                defer std.mem.volatile_zero_slice(mut cs2)
                 dsa_intt_fast(mut cs2, inv_z)
                 let wm = dsa_poly_sub(w[i], cs2)
+                defer std.mem.volatile_zero_slice(mut wm)
                 let r0: [u64; 256] = [0u64; 256]
+                defer std.mem.volatile_zero_slice(mut r0)
                 for x: u64 in 0..256 { r0[x] = dsa_decompose(wm[x]).r0 }
                 if dsa_poly_norm_inf(r0) >= r0_lim { reject = true; break }
                 let ct0 = dsa_poly_mul_pt(c_hat, t0_hat[i])
+                defer std.mem.volatile_zero_slice(mut ct0)
                 dsa_intt_fast(mut ct0, inv_z)
                 if dsa_poly_norm_inf(ct0) >= DSA_GAMMA2 { reject = true; break }
                 let r_hint = dsa_poly_add(wm, ct0)
+                defer std.mem.volatile_zero_slice(mut r_hint)
                 for x: u64 in 0..256 {
                     let h1 = dsa_decompose(r_hint[x]).r1
                     let h2 = dsa_decompose(wm[x]).r1
@@ -519,7 +557,7 @@ fn mldsa65_verify(pk: [u8; 1952], msg: [u8], sig: [u8; 3309]) -> bool {
             az = dsa_poly_add(az, dsa_poly_mul_pt(aij, z_hat[j]))
         }
         let t1 = dsa_unpack_t1(pk, 32 + i * 320)
-        for x: u64 in 0..256 { t1[x] = (t1[x] * DSA_TWO_POW_D) % DSA_Q }
+        for x: u64 in 0..256 { t1[x] = dsa_mod_q(t1[x] * DSA_TWO_POW_D) }
         dsa_ntt(mut t1, zetas)
         let wa = dsa_poly_sub(az, dsa_poly_mul_pt(c_hat, t1))
         dsa_intt_fast(mut wa, inv_z)
@@ -575,6 +613,15 @@ fn sso_token_digest(t: SsoToken) -> [u8; 32] {
 }
 
 fn hint_counterexample() -> u64 {
+    // Both sides of every rounding boundary, including the wrap to high=0.
+    for i:u64 in 0..16 {
+        let center=(2*i+1)*DSA_GAMMA2
+        for x:u64 in center-1..center+2 {
+            let d=dsa_decompose(x)
+            let high=(if x>center { i+1 } else { i }) & 15
+            if d.r1!=high || (d.r0+high*2*DSA_GAMMA2)%DSA_Q!=x { return 8 }
+        }
+    }
     // 1..5: HintBitPack -> HintBitUnpack roundtrip + invalid monotonicity/padding rejection.
     let h: [[u8; 256]; 6] = [[0u8; 256]; 6]
     h[0][3] = 1

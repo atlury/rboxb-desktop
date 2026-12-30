@@ -292,13 +292,9 @@ fn dsa_intt(mut a: [u64; 256], zetas: [u64; 256]) {
 struct P2R { r1: u64, r0: u64 }
 
 fn dsa_power2round(r_in: u64) -> P2R {
-    let r = r_in % DSA_Q
-    let half = DSA_TWO_POW_D / 2
-    let rem = r % DSA_TWO_POW_D
-    let r0_centered = if rem > half { rem.to_i64() - DSA_TWO_POW_D.to_i64() } else { rem.to_i64() }
-    let r1 = ((r.to_i64() - r0_centered) / DSA_TWO_POW_D.to_i64()).to_u64()
-    let r0 = if r0_centered < 0 { (DSA_Q.to_i64() + r0_centered).to_u64() } else { r0_centered.to_u64() }
-    P2R { r1, r0 }
+    let r = dsa_mod_q(r_in)
+    let r1 = (r + 4095) >> 13
+    P2R { r1, r0: dsa_ct_add_q(r.to_i64() - (r1 << 13).to_i64()) }
 }
 
 fn poly_eq256(a: [u64; 256], b: [u64; 256]) -> bool {

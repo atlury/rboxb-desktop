@@ -25,8 +25,8 @@ const PQCW_ERR_LEN: u8 = 5
 // Exact FIPS 203 ByteEncode_12: 256 coeffs in [0, 3329) -> 384 bytes (2 coeffs per 3 bytes).
 fn kem_encode12(p: [u64; 256], mut out: [u8; 384]) {
     for i: u64 in 0..128 {
-        let a = p[2 * i] % KEM_Q
-        let b = p[2 * i + 1] % KEM_Q
+        let a = kem_reduce(p[2 * i])
+        let b = kem_reduce(p[2 * i + 1])
         out[3 * i] = (a & 255).to_u8()
         out[3 * i + 1] = (((a >> 8) & 15) | ((b & 15) << 4)).to_u8()
         out[3 * i + 2] = ((b >> 4) & 255).to_u8()
@@ -58,15 +58,21 @@ fn kem_msg_encode(m32: [u8; 32]) -> [u64; 256] {
     p
 }
 
-fn kem_msg_bit(c: u64) -> u8 {
-    // Compress_1 on a reduced coefficient, using the same rounding as Compress_4.
-    ((((c << 2) + KEM_Q) / (2 * KEM_Q)) & 1).to_u8()
+// FIPS 203 Compress for canonical coefficients, scale = 2, 16 or 1024.
+// The floor reciprocal underestimates by at most one. Correct from the
+// residual before wrapping the rounded result to the requested width.
+fn kem_compress(c:u64,scale:u64)->u64 {
+    let x=c*scale+1664
+    let q=(x*KEM_RECIP)>>32
+    let delta=(x-q*KEM_Q).to_i64()-KEM_Q.to_i64()
+    ((q.to_i64()+1+(delta>>63)).to_u64()) & (scale-1)
 }
+fn kem_msg_bit(c:u64)->u8 { kem_compress(c,2).to_u8() }
 
 fn kem_msg_decode(p: [u64; 256]) -> [u8; 32] {
     let m: [u8; 32] = [0u8; 32]
     for i: u64 in 0..256 {
-        let c = p[i] % KEM_Q
+        let c = kem_reduce(p[i])
         m[i / 8] |= kem_msg_bit(c) << (i & 7).to_u8()
     }
     m
@@ -75,9 +81,11 @@ fn kem_msg_decode(p: [u64; 256]) -> [u8; 32] {
 // Exact FIPS 203 PRF_2(sigma, N) = SHAKE-256(sigma || N, 128) -> SamplePolyCBD_2.
 fn kem_poly_from_seed(seed: [u8; 32], tag: u8) -> [u64; 256] {
     let buf: [u8; 33] = [0u8; 33]
+    defer std.mem.volatile_zero(mut buf)
     for i: u64 in 0..32 { buf[i] = seed[i] }
     buf[32] = tag
     let prf: [u8; 128] = [0u8; 128]
+    defer std.mem.volatile_zero(mut prf)
     shake256_into(buf, mut prf)
     kem_cbd2(prf)
 }
@@ -144,6 +152,7 @@ fn kem_a_hat(rho: [u8; 32], i: u64, j: u64) -> [u64; 256] {
 // Exact FIPS 203 J(z || ct) = SHAKE-256(z || ct, 32) for FO implicit rejection.
 fn kem_reject_j(z32: [u8; 32], ct: [u8; 1088]) -> [u8; 32] {
     let buf: [u8; 1120] = [0u8; 1120]
+    defer std.mem.volatile_zero(mut buf)
     for i: u64 in 0..32 { buf[i] = z32[i] }
     for i: u64 in 0..1088 { buf[32 + i] = ct[i] }
     shake256_32(buf)
@@ -152,6 +161,7 @@ fn kem_reject_j(z32: [u8; 32], ct: [u8; 1088]) -> [u8; 32] {
 // Exact FIPS 203 G(m || H(ek)) = SHA3-512(m || H(ek)) -> (K, r).
 fn kem_g_mh(m32: [u8; 32], hek: [u8; 32]) -> [u8; 64] {
     let buf: [u8; 64] = [0u8; 64]
+    defer std.mem.volatile_zero(mut buf)
     for i: u64 in 0..32 { buf[i] = m32[i]; buf[32 + i] = hek[i] }
     sha3_512(buf)
 }
@@ -160,32 +170,40 @@ fn kem_g_mh(m32: [u8; 32], hek: [u8; 32]) -> [u8; 64] {
 fn kem_keygen(d32: [u8; 32], z32: [u8; 32]) -> KemKeyPair {
     let zetas = KEM_TWIDDLES
     let d_in: [u8; 33] = [0u8; 33]
+    defer std.mem.volatile_zero(mut d_in)
     for b: u64 in 0..32 { d_in[b] = d32[b] }
     d_in[32] = 3
     let rs = sha3_512(d_in)
+    defer std.mem.volatile_zero(mut rs)
     let rho: [u8; 32] = [0u8; 32]
     let sigma: [u8; 32] = [0u8; 32]
+    defer std.mem.volatile_zero(mut sigma)
     for b: u64 in 0..32 { rho[b] = rs[b]; sigma[b] = rs[32 + b] }
     let kp = KemKeyPair {}
     let s_hat: [[u64; 256]; 3] = [[0u64; 256]; 3]
+    defer { for j: u64 in 0..3 { std.mem.volatile_zero_slice(mut s_hat[j]) } }
     for i: u64 in 0..3 {
         let si = kem_poly_from_seed(sigma, i.to_u8())
+        defer std.mem.volatile_zero_slice(mut si)
         kem_ntt(mut si, zetas)
         s_hat[i] = si
     }
     for i: u64 in 0..3 {
         let acc: [u64; 256] = [0u64; 256]
+        defer std.mem.volatile_zero_slice(mut acc)
         for j: u64 in 0..3 {
             let aij = kem_a_hat(rho, i, j)
             acc = kem_poly_add(acc, kem_mul_ntt(aij, s_hat[j]))
         }
         let ei = kem_poly_from_seed(sigma, (3 + i).to_u8())
+        defer std.mem.volatile_zero_slice(mut ei)
         kem_ntt(mut ei, zetas)
         let ti = kem_poly_add(acc, ei)
         let blk: [u8; 384] = [0u8; 384]
         kem_encode12(ti, mut blk)
         for b: u64 in 0..384 { kp.ek[i * 384 + b] = blk[b] }
         let sblk: [u8; 384] = [0u8; 384]
+        defer std.mem.volatile_zero(mut sblk)
         kem_encode12(s_hat[i], mut sblk)
         for b: u64 in 0..384 { kp.dk[i * 384 + b] = sblk[b] }
     }
@@ -217,28 +235,33 @@ fn kem_encrypt_pke(ek: [u8; 1184], t_hat: [[u64; 256]; 3], m32: [u8; 32], r32: [
     let rho: [u8; 32] = [0u8; 32]
     for b: u64 in 0..32 { rho[b] = ek[1152 + b] }
     let r_hat: [[u64; 256]; 3] = [[0u64; 256]; 3]
+    defer { for j: u64 in 0..3 { std.mem.volatile_zero_slice(mut r_hat[j]) } }
     for i: u64 in 0..3 {
         let ri = kem_poly_from_seed(r32, i.to_u8())
+        defer std.mem.volatile_zero_slice(mut ri)
         kem_ntt(mut ri, zetas)
         r_hat[i] = ri
     }
     let v_acc: [u64; 256] = [0u64; 256]
+    defer std.mem.volatile_zero_slice(mut v_acc)
     // Pack u[i] into 320-byte slots (10-bit FIPS 203 Compress_10) -> 3*320 = 960B.
     for i: u64 in 0..3 {
         let u_acc: [u64; 256] = [0u64; 256]
+        defer std.mem.volatile_zero_slice(mut u_acc)
         for j: u64 in 0..3 {
             let aji = kem_a_hat(rho, j, i)
             u_acc = kem_poly_add(u_acc, kem_mul_ntt(aji, r_hat[j]))
         }
         kem_intt(mut u_acc, zetas)
         let e1 = kem_poly_from_seed(r32, (3 + i).to_u8())
+        defer std.mem.volatile_zero_slice(mut e1)
         u_acc = kem_poly_add(u_acc, e1)
         // Exact FIPS 203 §4.2.1 Compress_10: round(u * 1024 / 3329) = ((u << 11) + q) / (2 * q) (unbiased!).
         for g: u64 in 0..64 {
-            let c0 = (((u_acc[4 * g] << 11) + KEM_Q) / (2 * KEM_Q)) & 1023
-            let c1 = (((u_acc[4 * g + 1] << 11) + KEM_Q) / (2 * KEM_Q)) & 1023
-            let c2 = (((u_acc[4 * g + 2] << 11) + KEM_Q) / (2 * KEM_Q)) & 1023
-            let c3 = (((u_acc[4 * g + 3] << 11) + KEM_Q) / (2 * KEM_Q)) & 1023
+            let c0 = kem_compress(u_acc[4 * g], 1024)
+            let c1 = kem_compress(u_acc[4 * g + 1], 1024)
+            let c2 = kem_compress(u_acc[4 * g + 2], 1024)
+            let c3 = kem_compress(u_acc[4 * g + 3], 1024)
             let off = i * 320 + g * 5
             ct[off] = (c0 & 255).to_u8()
             ct[off + 1] = (((c0 >> 8) & 3) | ((c1 & 63) << 2)).to_u8()
@@ -250,12 +273,14 @@ fn kem_encrypt_pke(ek: [u8; 1184], t_hat: [[u64; 256]; 3], m32: [u8; 32], r32: [
     }
     kem_intt(mut v_acc, zetas)
     let e2 = kem_poly_from_seed(r32, 6)
+    defer std.mem.volatile_zero_slice(mut e2)
     let mu = kem_msg_encode(m32)
+    defer std.mem.volatile_zero_slice(mut mu)
     v_acc = kem_poly_add(kem_poly_add(v_acc, e2), mu)
     // Exact FIPS 203 §4.2.1 Compress_4: round(v * 16 / 3329) = ((v << 5) + q) / (2 * q) (unbiased!).
     for g: u64 in 0..128 {
-        let c0 = (((v_acc[2 * g] << 5) + KEM_Q) / (2 * KEM_Q)) & 15
-        let c1 = (((v_acc[2 * g + 1] << 5) + KEM_Q) / (2 * KEM_Q)) & 15
+        let c0 = kem_compress(v_acc[2 * g], 16)
+        let c1 = kem_compress(v_acc[2 * g + 1], 16)
         ct[960 + g] = (c0 | (c1 << 4)).to_u8()
     }
 }
@@ -266,8 +291,10 @@ fn kem_encaps(ek: [u8; 1184], m32: [u8; 32]) -> KemEncap {
     if !kem_read_ek(ek, mut t_hat) { return KemEncap {} }
     let hek = sha3_256(ek)
     let kr = kem_g_mh(m32, hek)
+    defer std.mem.volatile_zero(mut kr)
     let ss: [u8; 32] = [0u8; 32]
     let r32: [u8; 32] = [0u8; 32]
+    defer std.mem.volatile_zero(mut r32)
     for i: u64 in 0..32 { ss[i] = kr[i]; r32[i] = kr[32 + i] }
     let ct = [0u8; 1088]
     kem_encrypt_pke(ek, t_hat, m32, r32, mut ct)
@@ -289,10 +316,13 @@ fn kem_decaps(dk: [u8; 2400], ct: [u8; 1088]) -> [u8; 32] {
     }
     // Decrypt v - s^T * u.
     let s_dot_u: [u64; 256] = [0u64; 256]
+    defer std.mem.volatile_zero_slice(mut s_dot_u)
     for i: u64 in 0..3 {
         let sblk: [u8; 384] = [0u8; 384]
+        defer std.mem.volatile_zero(mut sblk)
         for b: u64 in 0..384 { sblk[b] = dk[i * 384 + b] }
         let si: [u64; 256] = [0u64; 256]
+        defer std.mem.volatile_zero_slice(mut si)
         if !kem_decode12_checked(sblk, mut si) {
             let z_err: [u8; 32] = [0u8; 32]
             for b: u64 in 0..32 { z_err[b] = dk[2368 + b] }
@@ -326,20 +356,27 @@ fn kem_decaps(dk: [u8; 2400], ct: [u8; 1088]) -> [u8; 32] {
         v[2 * g + 1] = ((bv >> 4) * KEM_Q + 8) >> 4
     }
     let m_prime = kem_msg_decode(kem_poly_sub(v, s_dot_u))
+    defer std.mem.volatile_zero(mut m_prime)
     // Fujisaki-Okamoto re-encryption check + constant-time implicit rejection.
     let kr_p = kem_g_mh(m_prime, hek_want)
+    defer std.mem.volatile_zero(mut kr_p)
     let k_prime: [u8; 32] = [0u8; 32]
+    defer std.mem.volatile_zero(mut k_prime)
     let r_prime: [u8; 32] = [0u8; 32]
+    defer std.mem.volatile_zero(mut r_prime)
     for i: u64 in 0..32 { k_prime[i] = kr_p[i]; r_prime[i] = kr_p[32 + i] }
     let ct_prime = [0u8; 1088]
+    defer std.mem.volatile_zero(mut ct_prime)
     let t_hat = [[0u64; 256]; 3]
     let valid = kem_read_ek(ek_chk, mut t_hat)
     if valid { kem_encrypt_pke(ek_chk, t_hat, m_prime, r_prime, mut ct_prime) }
     let diff = if valid { 0u8 } else { 1u8 }
     for i: u64 in 0..1088 { diff = diff | (ct[i] ^ ct_prime[i]) }
     let z: [u8; 32] = [0u8; 32]
+    defer std.mem.volatile_zero(mut z)
     for b: u64 in 0..32 { z[b] = dk[2368 + b] }
     let k_rej = kem_reject_j(z, ct)
+    defer std.mem.volatile_zero(mut k_rej)
     // Truly branchless constant-time select between k_prime (diff==0) and k_rej (diff!=0).
     let mask = (((diff.to_u64() + 255) >> 8) * 255).to_u8()
     let out: [u8; 32] = [0u8; 32]
@@ -555,6 +592,10 @@ fn kem_encoding_counterexample() -> u64 {
         let d1 = if c >= 1665 { c - 1665 } else { 1665 - c }
         let d0 = if c <= 1664 { c } else { KEM_Q - c }
         if (kem_msg_bit(c) == 1) != (d1 < d0) { return 3 + c }
+        for scale in [16u64,1024u64] {
+            let expected=((2*c*scale+KEM_Q)/(2*KEM_Q)) & (scale-1)
+            if kem_compress(c,scale)!=expected { return 4000+c }
+        }
     }
     for block: u64 in 0..8 {
         let bytes = [0u8; 32]
