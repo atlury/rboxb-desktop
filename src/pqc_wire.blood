@@ -84,13 +84,13 @@ fn kem_poly_from_seed(seed: [u8; 32], tag: u8) -> [u64; 256] {
 
 fn kem_poly_add(a: [u64; 256], b: [u64; 256]) -> [u64; 256] {
     let out: [u64; 256] = [0u64; 256]
-    for i: u64 in 0..256 { out[i] = (a[i] + b[i]) % KEM_Q }
+    for i: u64 in 0..256 { out[i] = kem_sub_q(a[i] + b[i]) }
     out
 }
 
 fn kem_poly_sub(a: [u64; 256], b: [u64; 256]) -> [u64; 256] {
     let out: [u64; 256] = [0u64; 256]
-    for i: u64 in 0..256 { out[i] = (a[i] + KEM_Q - b[i]) % KEM_Q }
+    for i: u64 in 0..256 { out[i] = kem_sub_q(a[i] + KEM_Q - b[i]) }
     out
 }
 

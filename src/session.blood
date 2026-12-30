@@ -216,8 +216,48 @@ fn choose_panel(line: [u8]) -> u8 {
 struct SessionRoute { observe:bool, input:bool, capture:bool }
 fn session_route(viewer:bool,captured:bool,game:bool,search:bool,tray:bool,held:bool,rolled:bool) -> SessionRoute {
     let observe=!captured && !search && !rolled
-    let input=observe && !tray && !held
+    let input=observe && !tray && !held && !(viewer && game)
     SessionRoute { observe,input,capture:input && game && !viewer }
+}
+
+// Only validated desktop commands can release a capture. Queries and
+// commands sent to individual panels never enter this transition.
+struct SessionCommand {
+    release:bool=false,toggle:bool=false,pointer:bool=false,transfer:bool=false,reject:bool=false,
+    pick:u8=0,mark:u8=0,desk:u8=0,x:i32=0,y:i32=0
+}
+fn session_dispatch(line:[u8],folded:bool,search:bool,w:i32,h:i32) -> SessionCommand {
+    if std.bytes.eq(line,b"game") { return SessionCommand { release:true,toggle:true } }
+    let pick=choose_panel(line)
+    if pick!=0 { return SessionCommand { release:true,pick } }
+    if !folded && !search && line.len>5 && std.bytes.eq(line[..5],b"tray ") {
+        for k:u8 in 1..7 {
+            if std.bytes.eq(line[5..],tray_name(k)) { return SessionCommand { release:true,mark:k } }
+        }
+    }
+    let transfer=line.len==6 && std.bytes.eq(line[..5],b"send ")
+    if transfer || (line.len==11 && std.bytes.eq(line[..10],b"workspace ")) {
+        let number=line[line.len-1]
+        if number>=49 && number<=52 { return SessionCommand { release:true,transfer,desk:number-48 } }
+        return SessionCommand { reject:true }
+    }
+    let pointer=line.len>8 && std.bytes.eq(line[..8],b"pointer ")
+    if pointer || (line.len>7 && std.bytes.eq(line[..7],b"resize ")) {
+        let x=0i32;let y=0i32
+        let offset=if pointer { 8u64 } else { 7u64 }
+        if !coords(line[offset..],mut x,mut y) || pointer && (x<0 || x>=w || y<0 || y>=h) {
+            return SessionCommand { reject:true }
+        }
+        return SessionCommand { release:true,pointer,x,y }
+    }
+    for word in ["tray","down","deskbar","palette","alttab","max","restore","snap l","snap r",
+                 "min","rollup","stop","close","move left","move right","move up","move down"] {
+        if std.bytes.eq(line,word) { return SessionCommand { release:true } }
+    }
+    SessionCommand {}
+}
+fn session_pointer_only(held:bool,pointer:bool,line:[u8]) -> bool {
+    held && !pointer && !std.bytes.eq(line,b"up") && !std.bytes.eq(line,b"cancel")
 }
 
 fn run_session(mode: i32) -> u8 needs { SessionIO } {
@@ -323,7 +363,8 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
             if std.bytes.eq(line,b"return") { return 0 }
             // Capture drawing commands and focused controls in one
             // dispatch. No intervening input or panel commit can change focus.
-            if fb.recording && std.bytes.eq(line,b"snapshot") {
+            if std.bytes.eq(line,b"snapshot") {
+                if !fb.recording { let _=SessionIO.describe(b"refused");continue }
                 if compose_windows(mut fb,m,shelf,tray,mouse,work,true) {
                     let id=panel_focus(m)
                     if id!=0 && !captured && !shelf.search && !m.wins[id.to_u64()-1].rolled {
@@ -387,8 +428,11 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 else { let _=SessionIO.describe(b"tray hidden") }
                 continue
             }
-            let toggle=std.bytes.eq(line,b"game")
+            let cmd=session_dispatch(line,shelf.folded,shelf.search,w,h)
+            if cmd.reject || session_pointer_only(mouse.held,cmd.pointer,line) { continue }
+            let toggle=cmd.toggle
             if captured {
+                if !cmd.release { continue }
                 let _=SessionIO.game(0)
                 captured=false
                 if !session_paint(mut fb,bg.pixels.view_of(),m,shelf,tray,0,mouse,work) { return 1 }
@@ -400,14 +444,10 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 }
                 continue
             }
-            let pick=choose_panel(line)
-            let mark=0u8
+            let pick=cmd.pick
+            let mark=cmd.mark
             let tray_key=tray.focus!=0 && line.len>=4 && std.bytes.eq(line[..4],b"key ")
-            if line.len>5 && std.bytes.eq(line[..5],b"tray ") {
-                if shelf.folded || shelf.search { continue }
-                for k: u8 in 1..7 { if std.bytes.eq(line[5..],tray_name(k)) { mark=k } }
-                if mark==0 { continue }
-            }
+            if mark==0 && line.len>=5 && std.bytes.eq(line[..5],b"tray ") { continue }
             if tray_key {
                 if std.bytes.eq(line,b"key esc") { tray.focus=0 }
                 else if std.bytes.eq(line,b"key right") || std.bytes.eq(line,b"key down") { tray.focus=tray.focus%6+1 }
@@ -415,17 +455,11 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 else if std.bytes.eq(line,b"key enter") || std.bytes.eq(line,b"key space") { mark=tray.focus }
                 else { continue }
             }
-            let desk=0u8
-            let transfer=line.len==6 && std.bytes.eq(line[..5],b"send ")
-            if transfer || (line.len==11 && std.bytes.eq(line[..10],b"workspace ")) {
-                let number=line[line.len-1]
-                if number<49 || number>52 { continue }
-                desk=number-48
-            }
-            if line.len>8 && std.bytes.eq(line[..8],b"pointer ") {
-                let x=0i32
-                let y=0i32
-                if !coords(line[8..],mut x,mut y) || SessionIO.cursor(x,y)!=0 { continue }
+            let desk=cmd.desk
+            let transfer=cmd.transfer
+            if cmd.pointer {
+                let x=cmd.x;let y=cmd.y
+                if SessionIO.cursor(x,y)!=0 { continue }
                 let l=if x<mouse.x { x } else { mouse.x }
                 let top=if y<mouse.y { y } else { mouse.y }
                 let r=x+mouse.x-l+12
@@ -493,7 +527,7 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                         mouse.anchor_x=mouse.x
                         mouse.anchor_y=mouse.y
                         let _=wm_mgr_raise(mut m,win.id)
-                        if zone==HIT_CLIENT {
+                        if zone==HIT_CLIENT && !win.view_only {
                             let link=SessionIO.hit(win.id.to_u32(),mouse.x,mouse.y)
                             if link==PANEL_ACTIVITY.to_i32() || link==PANEL_TASKS.to_i32() { pick=link.to_u8(); mouse.target=0 }
                         }
@@ -565,12 +599,12 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                 else { continue }
                 reshape(mut m.wins[i],old)
             } else if std.bytes.eq(line,b"cancel") { mouse.held=false; mouse.target=0 }
-            else if std.bytes.eq(line,b"deskbar") { mouse.target=0; shelf=shelf_reset(shelf,shelf.search || !shelf.folded,false) }
-            else if std.bytes.eq(line,b"palette") { mouse.target=0; shelf=shelf_reset(shelf,shelf.folded,!shelf.search) }
+            else if std.bytes.eq(line,b"deskbar") { tray.focus=0; mouse.target=0; shelf=shelf_reset(shelf,shelf.search || !shelf.folded,false) }
+            else if std.bytes.eq(line,b"palette") { tray.focus=0; mouse.target=0; shelf=shelf_reset(shelf,shelf.folded,!shelf.search) }
             else if shelf.search { continue }
             else if std.bytes.eq(line,b"alttab") {
                 let _=wm_mgr_alt_tab(mut m)
-            } else if tray.focus!=0 { continue }
+            } else if tray.focus!=0 || mouse.held { continue }
             else {
                 let cur=panel_focus(m)
                 if cur==0 { continue }
@@ -588,10 +622,8 @@ fn run_session(mode: i32) -> u8 needs { SessionIO } {
                     if work.x2-work.x1<2*old.min_w { continue }
                     wm_snap(mut m.wins[i],if line[5]==108 { SNAP_LEFT } else { SNAP_RIGHT },work)
                 } else if line.len>7 && std.bytes.eq(line[..7],b"resize ") {
-                    let dx=0i32
-                    let dy=0i32
-                    if !coords(line[7..],mut dx,mut dy) { continue }
-                    wm_resize_by(mut m.wins[i],EDGE_E|EDGE_S,dx,dy,work)
+                    if !cmd.release { continue }
+                    wm_resize_by(mut m.wins[i],EDGE_E|EDGE_S,cmd.x,cmd.y,work)
                 } else if std.bytes.eq(line,b"min") {
                     wm_minimize(mut m.wins[i])
                     let _=SessionIO.input(cur.to_u32(),b"trim")
@@ -650,10 +682,22 @@ fn session_counterexample() -> u64 {
     // game in a local, idle session may start capture.
     for bits:u64 in 0..128 {
         let route=session_route(bits&1!=0,bits&2!=0,bits&4!=0,bits&8!=0,bits&16!=0,bits&32!=0,bits&64!=0)
-        if route.observe!=(bits&74==0) || route.input!=(bits&122==0) || route.capture!=(bits==4) {
+        if route.observe!=(bits&74==0) || route.input!=(bits&122==0 && bits&5!=5) || route.capture!=(bits==4) {
             return 4000+bits
         }
     }
+    for line in ["tray bogus","workspace 9","pointer bad","open Missing","move nowhere","snapshot","tree","screen","key a"] {
+        if session_dispatch(line,false,false,1280,800).release || !session_pointer_only(true,false,line) { return 4130 }
+    }
+    for line in ["workspace 9","send 0","pointer bad","pointer -1 2","pointer 1280 0","pointer 0 800"] {
+        let cmd=session_dispatch(line,false,false,1280,800)
+        if !cmd.reject || cmd.release { return 4133 }
+    }
+    for line in ["game","workspace 1","pointer 4 8","move right","resize -1 2","tray access"] {
+        if !session_dispatch(line,false,false,1280,800).release { return 4131 }
+    }
+    if session_pointer_only(true,true,b"pointer 4 8") || session_pointer_only(true,false,b"up") ||
+        session_pointer_only(true,false,b"cancel") || session_dispatch(b"tray access",true,false,1280,800).release { return 4132 }
     let bar=Shelf { night:true, minute:17, folded:true, search:true, used:1, cursor:2, count:3 }
     let _=shelf_key(mut bar,b"key esc")
     if !bar.night || bar.minute!=17 || !bar.folded || bar.search || bar.used!=0 || bar.cursor!=0 || bar.count!=0 { return 1442 }

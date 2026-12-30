@@ -25,29 +25,6 @@ struct DsaKeyPair {
     sk: [u8; 4032] = [0u8; 4032],
 }
 
-
-
-// Division-free, branchless pseudo-Mersenne reduction mod DSA_Q = 2^23 - 2^13 + 1 (8380417).
-// Since 2^23 == 8191 (mod DSA_Q), 3 folds reduce ANY x < DSA_Q^2 < 2^46 to [0, 2*DSA_Q),
-// followed by a single branchless conditional subtract (no `%`, no `/`, no secret branch!).
-fn dsa_ct_sub_q(x: u64) -> u64 {
-    let d = x.to_i64() - DSA_Q.to_i64()
-    let mask = d >> 63 // all 1s if x < DSA_Q, else 0
-    (d + (DSA_Q.to_i64() & mask)).to_u64()
-}
-
-fn dsa_ct_add_q(x: i64) -> u64 {
-    let mask = x >> 63 // all 1s if x < 0, else 0
-    (x + (DSA_Q.to_i64() & mask)).to_u64()
-}
-
-fn dsa_mod_q(x: u64) -> u64 {
-    let r = (x & 0x7fffff) + (x >> 23) * 8191
-    r = (r & 0x7fffff) + (r >> 23) * 8191
-    r = (r & 0x7fffff) + (r >> 23) * 8191
-    dsa_ct_sub_q(r)
-}
-
 fn dsa_ct_abs_mod_q(r: u64) -> u64 {
     let half = (DSA_Q / 2).to_i64()
     let ri = r.to_i64()

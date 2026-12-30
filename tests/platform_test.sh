@@ -2,6 +2,8 @@
 source "$(dirname "$0")/fixtures.sh"
 source "$desktop/platform/arm64.sh"
 source "$platform/vc4_cache.sh"
+declared=$(grep -c '^[[:space:]]*mutate ' "$suite/negative.sh")
+grep -Fq "[[ \$reported == $declared ]]" "$suite/negative.sh" || fail_build "Mutation inventory differs ($declared)"
 select_compiler
 use_host
 work=$(cd "$work" && pwd -P)

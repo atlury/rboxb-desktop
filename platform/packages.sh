@@ -225,7 +225,11 @@ blood_in() (
         fi
         exit 1
     fi
-    if [[ $1 == test && $output != *'failed=0 skipped=0 refused=0'* ]]; then fail_build "$output"; fi
+    if [[ $1 == test ]]; then
+        local summary=${output##*$'\n'}
+        [[ $summary =~ ^ok\ listed=0\ picked=([1-9][0-9]*)\ executed=([1-9][0-9]*)\ passed=([1-9][0-9]*)\ failed=0\ skipped=0\ refused=0$ &&
+           ${BASH_REMATCH[1]} == "${BASH_REMATCH[2]}" && ${BASH_REMATCH[2]} == "${BASH_REMATCH[3]}" ]] || fail_build "$output"
+    fi
     printf '%s\n' "$output"
 )
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then prepare_package "$@"; fi

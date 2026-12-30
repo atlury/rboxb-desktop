@@ -89,20 +89,25 @@ desk.onkeydown=e=>{
 };
 function point(e) {
     const r=desk.getBoundingClientRect();
+    if (!(r.width>0 && r.height>0)) return false;
     const x=Math.max(0,Math.min(1279,Math.floor((e.clientX-r.left)*1280/r.width)));
     const y=Math.max(0,Math.min(799,Math.floor((e.clientY-r.top)*800/r.height)));
+    if (!Number.isFinite(x)||!Number.isFinite(y)) return false;
     input("pointer "+x+" "+y);
+    return true;
 }
 desk.onpointerdown=e=>{
     if (!control||e.button!==0||held) return;
-    desk.focus();desk.setPointerCapture(e.pointerId);held=true;point(e);input("down");
+    desk.focus();
+    if (!point(e)) return;
+    desk.setPointerCapture(e.pointerId);held=true;input("down");
 };
 desk.onpointermove=e=>{
     if(!held||!desk.hasPointerCapture(e.pointerId)) return;
     if(!pendingPoint) requestAnimationFrame(()=>{if(held&&pendingPoint) point(pendingPoint);pendingPoint=null;});
     pendingPoint=e;
 };
-desk.onpointerup=e=>{if(held&&desk.hasPointerCapture(e.pointerId)){pendingPoint=null;point(e);input("up");held=false;}};
+desk.onpointerup=e=>{if(held&&desk.hasPointerCapture(e.pointerId)){pendingPoint=null;input(point(e)?"up":"cancel");held=false;}};
 window.onblur=desk.onlostpointercapture=desk.onpointercancel=()=>{if(held) input("cancel");held=false;pendingPoint=null;};
 
 function closeLocal() {
@@ -184,10 +189,12 @@ function drainMedia() {
 document.addEventListener("visibilitychange",drainMedia);
 function display(tag,data) {
     if(tag==="H"){
+        check(data.length===2);
         control=Boolean(data[0]);kind=data[1];
         $("#apps").disabled=!control;$("#play").hidden=!kind;
         $("#play").textContent=kind===2?"Remote viewport":"Server clip";
     } else if(tag==="R"){
+        check(data.length>=8);
         const view=new DataView(data.buffer,data.byteOffset);
         const seq=view.getUint32(0),n=view.getUint32(4);
         check(seq===frame+1&&data.length===8+n+4096000);
@@ -198,6 +205,7 @@ function display(tag,data) {
         ack("A",seq);
     } else if(tag==="M"||tag==="V") videoFrame(tag,data);
     else if(tag==="E"){
+        check(data.length===0);
         remote=false;
         $("#source").textContent="Finished";
         $("#play").disabled=kind===2;

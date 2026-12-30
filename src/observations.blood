@@ -85,9 +85,12 @@ fn read_task(root:std.os.DirFd,name:[u8],pid:u64) -> rb.TaskStatus needs { std.o
 
 // Byte 31 stores the ASCII state and a flag for two extra high words.
 // Ordinary rows still fit 127 processes in the shared 4 KiB reply.
+fn task_representable(t:rb.TaskStatus) -> bool {
+    t.pid<=4294967295 && t.rss<=4294967295 && t.anon<=4294967295 &&
+        t.threads<=4294967295 && t.uid<=4294967295 && t.state<128
+}
 fn task_record(mut out:[u8],t:rb.TaskStatus) -> u64 {
-    if t.pid>4294967295 || t.rss>4294967295 || t.anon>4294967295 ||
-       t.threads>4294967295 || t.uid>4294967295 || t.state>=128 { return 0 }
+    if !task_representable(t) { return 0 }
     let wide=t.threads>65535 || t.uid>65535
     let size=if wide { 36u64 } else { 32u64 }
     if out.len<size { return 0 }
@@ -173,7 +176,7 @@ fn task_report(mut out:[u8]) -> i32 needs { std.os.Libc } fails { std.os.Errno }
         let pid=try { std.bytes.parse_u64(name,10,mut at)? } catch { _=>continue }
         if at!=name.len || pid==0 || pid>2147483647 { continue }
         let t=try { read_task(dir,name,pid)? } catch { _=>{ missed+=1; continue } }
-        if t.rss>4294967295 || t.anon>4294967295 { missed+=1; continue }
+        if !task_representable(t) { missed+=1; continue }
         if t.threads>std.u64.MAX-threads { return -1 }
         seen+=1; threads+=t.threads
         task_select(mut rows,mut heap,move t)

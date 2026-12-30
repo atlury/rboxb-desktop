@@ -115,12 +115,23 @@ fn kem_zetas() -> [u64; 128] {
     z
 }
 
+// Canonical inputs give products and two-product sums below 2^32.
+// Using the floor reciprocal keeps the quotient estimate at most one
+// below the exact quotient. The residual is in [0, 2*Q).
+const KEM_RECIP:u64=4294967296u64/KEM_Q
+fn kem_sub_q(x:u64) -> u64 {
+    let delta=x.to_i64()-KEM_Q.to_i64()
+    (delta+((delta>>63)&KEM_Q.to_i64())).to_u64()
+}
+fn kem_reduce(x:u64) -> u64 {
+    kem_sub_q(x-((x*KEM_RECIP)>>32)*KEM_Q)
+}
 fn kem_butterflies(mut a:[u64;256],start:u64,len:u64,zeta:u64) {
     for j:u64 in start..start+len {
-        let t=(zeta*a[j+len])%KEM_Q
+        let t=kem_reduce(zeta*a[j+len])
         let v=a[j]
-        a[j+len]=(v+KEM_Q-t)%KEM_Q
-        a[j]=(v+t)%KEM_Q
+        a[j+len]=kem_sub_q(v+KEM_Q-t)
+        a[j]=kem_sub_q(v+t)
     }
 }
 // The two child blocks are independent of all other parents in this
@@ -154,14 +165,14 @@ fn kem_intt(mut a: [u64; 256], zetas: [u64; 128]) {
                 let j = start + off
                 let t = a[j]
                 let ajl = a[j + len]
-                a[j] = (t + ajl) % KEM_Q
-                a[j + len] = (zeta * ((ajl + KEM_Q - t) % KEM_Q)) % KEM_Q
+                a[j] = kem_sub_q(t + ajl)
+                a[j + len] = kem_reduce(zeta * kem_sub_q(ajl + KEM_Q - t))
             }
             start += 2 * len
         }
         len = len * 2
     }
-    for i: u64 in 0..256 { a[i] = (a[i] * KEM_INV_128) % KEM_Q }
+    for i: u64 in 0..256 { a[i] = kem_reduce(a[i] * KEM_INV_128) }
 }
 
 fn kem_mul_ntt(f: [u64; 256], g: [u64; 256]) -> [u64; 256] {
@@ -172,8 +183,8 @@ fn kem_mul_ntt(f: [u64; 256], g: [u64; 256]) -> [u64; 256] {
         let b0 = g[2 * i]
         let b1 = g[2 * i + 1]
         let gam = KEM_GAMMAS[i]
-        out[2 * i] = (a0 * b0 + ((a1 * b1) % KEM_Q) * gam) % KEM_Q
-        out[2 * i + 1] = (a0 * b1 + a1 * b0) % KEM_Q
+        out[2 * i] = kem_reduce(a0 * b0 + kem_reduce(a1 * b1) * gam)
+        out[2 * i + 1] = kem_reduce(a0 * b1 + a1 * b0)
     }
     out
 }
@@ -186,7 +197,7 @@ fn kem_cbd2(prf: [u8; 128]) -> [u64; 256] {
         let nib = if (i & 1) == 0 { b & 15 } else { b >> 4 }
         let a = (nib & 1) + ((nib >> 1) & 1)
         let c = ((nib >> 2) & 1) + ((nib >> 3) & 1)
-        out[i] = (a + KEM_Q - c) % KEM_Q
+        out[i] = kem_sub_q(a + KEM_Q - c)
     }
     out
 }
@@ -206,12 +217,33 @@ fn dsa_zetas() -> [u64; 256] {
     z
 }
 
+// Division-free, branchless pseudo-Mersenne reduction mod DSA_Q = 2^23 - 2^13 + 1 (8380417).
+// Since 2^23 == 8191 (mod DSA_Q), 3 folds reduce ANY x < DSA_Q^2 < 2^46 to [0, 2*DSA_Q),
+// followed by a single branchless conditional subtract (no `%`, no `/`, no secret branch!).
+fn dsa_ct_sub_q(x: u64) -> u64 {
+    let d = x.to_i64() - DSA_Q.to_i64()
+    let mask = d >> 63 // all 1s if x < DSA_Q, else 0
+    (d + (DSA_Q.to_i64() & mask)).to_u64()
+}
+
+fn dsa_ct_add_q(x: i64) -> u64 {
+    let mask = x >> 63 // all 1s if x < 0, else 0
+    (x + (DSA_Q.to_i64() & mask)).to_u64()
+}
+
+fn dsa_mod_q(x: u64) -> u64 {
+    let r = (x & 0x7fffff) + (x >> 23) * 8191
+    r = (r & 0x7fffff) + (r >> 23) * 8191
+    r = (r & 0x7fffff) + (r >> 23) * 8191
+    dsa_ct_sub_q(r)
+}
+
 fn dsa_butterflies(mut a:[u64;256],start:u64,len:u64,zeta:u64) {
     for j:u64 in start..start+len {
-        let t=(zeta*a[j+len])%DSA_Q
+        let t=dsa_mod_q(zeta*a[j+len])
         let v=a[j]
-        a[j+len]=(v+DSA_Q-t)%DSA_Q
-        a[j]=(v+t)%DSA_Q
+        a[j+len]=dsa_ct_add_q(v.to_i64()-t.to_i64())
+        a[j]=dsa_ct_sub_q(v+t)
     }
 }
 // The two child blocks are independent of all other parents in this
@@ -275,6 +307,12 @@ fn poly_eq256(a: [u64; 256], b: [u64; 256]) -> bool {
 }
 
 fn pqc_counterexample() -> u64 {
+    for x in [0u64,1u64,KEM_Q-1,KEM_Q,KEM_Q+1,2*(KEM_Q-1)*(KEM_Q-1),4294967295u64] {
+        if kem_reduce(x)!=x%KEM_Q { return 401 }
+    }
+    for x in [0u64,1u64,DSA_Q-1,DSA_Q,DSA_Q+1,(DSA_Q-1)*(DSA_Q-1)] {
+        if dsa_mod_q(x)!=x%DSA_Q { return 402 }
+    }
     // 1..5: Exact FIPS 203 & FIPS 204 wire parameter invariants.
     if KEM_EK_BYTES != 1184 || KEM_DK_BYTES != 2400 || KEM_CT_BYTES != 1088 || KEM_SS_BYTES != 32 { return 1 }
     if DSA_PK_BYTES != 1952 || DSA_SK_BYTES != 4032 || DSA_SIG_BYTES != 3309 { return 2 }

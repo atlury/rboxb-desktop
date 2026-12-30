@@ -143,7 +143,7 @@ int rbd_post(int dirty,const uint8_t *plan,size_t n) {
 
 int rbd_wait(uint8_t *data,size_t cap) {
     struct { RbdWireHdr h; uint8_t data[96]; } msg;
-    static int hidden;
+    static int hidden,after_tick,after_refresh;
     if (!data || cap<7) return -1;
     if (pending_until || (usb_view && watch>=0 && !hidden)) {
         int event=operation_event();
@@ -155,17 +155,28 @@ int rbd_wait(uint8_t *data,size_t cap) {
     if (!hidden && tick>=0) {
         struct pollfd f[2]={{3,POLLIN,0},{tick,POLLIN,0}};
         if (TEMP_FAILURE_RETRY(poll(f,2,-1))<=0) return -1;
-        if (!f[0].revents) {
+        if (f[1].revents&(POLLERR|POLLHUP|POLLNVAL)) return -1;
+        if (panel_take_tick(f[0].revents,f[1].revents,after_tick)) {
+            after_tick=1;
             uint64_t count;
             if (TEMP_FAILURE_RETRY(read(tick,&count,sizeof count))!=sizeof count) return -1;
             memcpy(data,"tick",4);
             return 4;
         }
+        after_tick=0;
     }
     if (!hidden && (win.win_id==APP_CLOCK || (win.win_id==APP_ACTIVITY && !paused))) {
-        int ready=panel_wait_input(3,win.win_id==APP_CLOCK?1000:2000,&refresh_due,deadline_ms);
+        // A repaint can itself consume a full period. Give waiting input
+        // one turn before checking the next refresh deadline in that case.
+        int ready=0;
+        if (after_refresh) {
+            struct pollfd input={3,POLLIN,0};
+            ready=TEMP_FAILURE_RETRY(poll(&input,1,0));
+            after_refresh=0;
+        }
+        if (!ready) ready=panel_wait_input(3,win.win_id==APP_CLOCK?1000:2000,&refresh_due,deadline_ms);
         if (ready<0) return -1;
-        if (!ready) { memcpy(data,"refresh",7); return 7; }
+        if (!ready) { after_refresh=1; memcpy(data,"refresh",7); return 7; }
     }
     ssize_t n=TEMP_FAILURE_RETRY(recv(3,&msg,sizeof msg,MSG_TRUNC));
     if (n==sizeof msg.h && msg.h.magic==RBD_PROTO_MAGIC && msg.h.op==RBD_OP_RESIZE &&

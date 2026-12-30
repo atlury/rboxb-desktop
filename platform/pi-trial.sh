@@ -43,7 +43,7 @@ while IFS= read -r row || test -n "$row"; do
     test "${#hash}" -eq 64
     case $hash in *[!0-9a-f]*) exit 1 ;; esac
     file=${row#"$hash  "}
-    case $file in ''|*' '*) exit 1 ;; esac
+    case $file in ''|*[!A-Za-z0-9_./-]*) exit 1 ;; esac
     case " $must " in *" $file "*) ;; *) exit 1 ;; esac
     case $seen in *" $file "*) exit 1 ;; esac
     seen="$seen$file "
@@ -79,14 +79,22 @@ stop_trial() {
     stopping=1
     if test -n "$child"; then kill -TERM "$child" 2>/dev/null || :; fi
 }
+trial_alive() {
+    kill -0 "$child" 2>/dev/null || return 1
+    # A waitable zombie may still have a PID. Ignore parentheses in comm.
+    if IFS= read -r proc_stat 2>/dev/null <"/proc/$child/stat"; then
+        case ${proc_stat##*) } in Z\ *|X\ *) return 1 ;; esac
+    fi
+    return 0
+}
 reap() {
     trap '' HUP INT TERM
     stop_trial
     for delay in 1 2 3; do
-        kill -0 "$child" 2>/dev/null || break
+        trial_alive || break
         sleep 1
     done
-    if kill -0 "$child" 2>/dev/null; then kill -KILL "$child" 2>/dev/null || :; fi
+    if trial_alive; then kill -KILL "$child" 2>/dev/null || :; fi
     wait "$child" 2>/dev/null || :
     child=
 }

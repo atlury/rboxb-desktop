@@ -293,7 +293,7 @@ case $#:$* in
     0:)
         model_cases; stream_cases; session_cases; player_cases
         flush_mutations
-        [[ $reported == 194 ]] || fail_build "Incomplete mutation set ($reported)"
+        [[ $reported == 195 ]] || fail_build "Incomplete mutation set ($reported)"
         ffi_refusal
         echo "Rejected $((count+1)) faulty builds ($count mutations at check+build and one FFI refusal)" ;;
     1:--stream) stream_cases ;;
