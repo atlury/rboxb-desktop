@@ -8,7 +8,7 @@ namespace rbd
 //   olo-screen --repl    -> persistent interactive daemon protocol over stdin/stdout:
 //                           start | windows | tree <s> | click <s> <btn> | set <s> <expr>
 //                           | invoke <s> <app> | take <s> | give <s> | review <s>
-//                           | look <s> | quit
+//                           | key <s> <btn> | xy [s] <x> <y> | look <s> | quit
 
 fn emit_line(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out(s)?
@@ -125,20 +125,20 @@ fn pointer_axis(v: [u8], limit: i32) -> i32 {
     if n < limit { n } else { -1 }
 }
 
-fn human_click_xy(mut srv: DisplayServer, x: i32, y: i32) -> u8 {
+fn human_click_xy(mut srv: DisplayServer, s:u64, x: i32, y: i32) -> u8 {
     let arena = build_screen_arena()
     let hit = hit_test_pruned(arena, x, y)
     if hit == MAX_SCENE_NODES { return OLO_ERR_NOT_FOUND }
     let n = arena.nodes[hit]
-    srv.screens[0].px = x
-    srv.screens[0].py = y
-    if srv.screens[0].clicks != std.u64.MAX { srv.screens[0].clicks += 1 }
+    srv.screens[s].px = x
+    srv.screens[s].py = y
+    if srv.screens[s].clicks != std.u64.MAX { srv.screens[s].clicks += 1 }
     if n.role == ROLE_BUTTON {
-        srv.screens[0].focused_win = NAME_DESKCALC
-        calc_press(mut srv.screens[0].calc, n.name_id)
+        srv.screens[s].focused_win = NAME_DESKCALC
+        calc_press(mut srv.screens[s].calc, n.name_id)
     }
     else if n.name_id == NAME_TRACKER || n.name_id == NAME_DESKCALC {
-        srv.screens[0].focused_win = n.name_id
+        srv.screens[s].focused_win = n.name_id
     }
     OLO_OK
 }
@@ -161,7 +161,8 @@ fn set_expression(mut srv:DisplayServer,s:u64,expr:[u8])->u8 {
 }
 fn command_counterexample()->u64 {
     if !agent_command(b"windows") || !agent_command(b"set 1 1") ||
-        agent_command(b"set 0 1") || agent_command(b"take 1") { return 1 }
+        agent_command(b"set 0 1") || agent_command(b"take 1") ||
+        agent_command(b"key 1 7") || agent_command(b"xy 1 230 230") { return 1 }
     let srv=server_new()
     if screen_start(mut srv,1,0)!=OLO_OK || set_expression(mut srv,1,b"1")!=OLO_OK { return 2 }
     let before=srv.screens[1].clicks
@@ -223,14 +224,32 @@ fn handle_repl_cmd(mut srv: DisplayServer, line: [u8], agent: bool) -> bool need
         else if name_id == 0 { emit_line("err unknown-control")? }
         else { emit_click(mut srv, s, ROLE_BUTTON, name_id)? }
         emit_line("END")?
-    } else if equal(cmd, b"xy") {
-        // Human pointer click (Screen 0) by pixel coordinates (used by interactive macOS adapter).
-        let x = pointer_axis(split_tok(line, 1), SCREEN_W)
-        let y = pointer_axis(split_tok(line, 2), SCREEN_H)
-        let st = if x < 0 || y < 0 { OLO_ERR_NOT_FOUND } else { human_click_xy(mut srv, x, y) }
+    } else if equal(cmd,b"xy") || equal(cmd,b"key") {
+        // Only the local console reaches this branch. Legacy xy X Y targets the console.
+        let key=equal(cmd,b"key")
+        let legacy=!key && split_tok(line,3).len==0
+        let s=if legacy { 0u64 } else { parse_screen(split_tok(line,1)) }
+        if s>=MAX_SCREENS || !srv.screens[s].active || srv.screens[s].credit.controller!=CTRL_HUMAN {
+            emit_line("err denied:console-control")?
+            emit_line("END")?
+            return true
+        }
+        let st=OLO_ERR_NOT_FOUND
+        if key {
+            let arg=split_tok(line,2)
+            if arg.len==1 && btn_name_from_byte(arg[0])!=0 {
+                st=olo_click_as(mut srv,s,CTRL_HUMAN,ROLE_BUTTON,btn_name_from_byte(arg[0]),MAX_SCENE_NODES)
+                if st==OLO_OK { srv.screens[s].focused_win=NAME_DESKCALC }
+            }
+        } else {
+            let pos=if legacy { 1u64 } else { 2u64 }
+            let x=pointer_axis(split_tok(line,pos),SCREEN_W)
+            let y=pointer_axis(split_tok(line,pos+1),SCREEN_H)
+            if x>=0 && y>=0 { st=human_click_xy(mut srv,s,x,y) }
+        }
         let b = std.bytes.Bytes.new()
-        b.push_str("xy status="); b.push_str(if st == OLO_OK { "ok" } else { "miss" })
-        b.push_str(" display="); b.push_bytes(calc_display_text(srv.screens[0].calc).view_of())
+        b.push_bytes(cmd);b.push_str(" status="); b.push_str(if st == OLO_OK { "ok" } else { "miss" })
+        b.push_str(" display="); b.push_bytes(calc_display_text(srv.screens[s].calc).view_of())
         b.push_byte(10)
         std.sys.Stdio.write_out(b.view_of())?
         emit_line("END")?

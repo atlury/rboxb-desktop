@@ -2,13 +2,14 @@
 // Keeps ALL pure Blood binaries 100% libSystem-only with zero AppKit/UI deps.
 // Spawns `olo-screen --repl` as a child pipe and displays:
 //   Left  (640x400): Screen 0 (Human Console) — click DeskCalc or type keys live
-//   Right (640x400): Screen 1 (Agent Screen)  — watch agent actions side-by-side
+//   Right (640x400): Screen 1 (Agent Screen)  — take control to click or type
 //
 // Build: clang -O2 -fobjc-arc -framework AppKit platform/macos_win.m -o platform/rbd-macos-window
 // Run:   ./platform/rbd-macos-window [path/to/olo-screen] [--smoke]
 
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,6 +40,18 @@ static int rbdMapPipes(int input, int output) {
     return 0;
 }
 
+// Called after closing both pipes. The serial client queue owns the child
+// until this returns and only then acknowledges application termination.
+static void rbdReap(pid_t pid) {
+    for (int i=0; i<20; ++i) {
+        pid_t rc=waitpid(pid,NULL,WNOHANG);
+        if (rc==pid || (rc<0 && errno!=EINTR)) return;
+        usleep(10000);
+    }
+    kill(pid,SIGKILL);
+    while (waitpid(pid,NULL,0)<0 && errno==EINTR) {}
+}
+
 #ifdef RBD_PIPE_CHECK
 // Exercise the POSIX handoff without starting an application or a window.
 int main(int argc, char **argv) {
@@ -53,6 +66,13 @@ int main(int argc, char **argv) {
         write(input[1], "x", 1) != 1 || read(0, &byte, 1) != 1 || byte != 'x' ||
         write(1, "y", 1) != 1 || read(output[0], &byte, 1) != 1 || byte != 'y') return 1;
     if (rbdMapPipes(-1, 1) == 0 || rbdMapPipes(0, -1) == 0) return 1;
+    if (!mask) {
+        pid_t pid=fork();
+        if (pid<0) return 1;
+        if (!pid) { alarm(4); for (;;) pause(); }
+        rbdReap(pid);
+        if (waitpid(pid,NULL,WNOHANG)!=-1 || errno!=ECHILD) return 1;
+    }
     return 0;
 }
 #else
@@ -82,9 +102,10 @@ static ssize_t transfer(int fd, void *buf, size_t n, short event, int64_t end) {
 @property (assign) int toChild;
 @property (assign) int fromChild;
 @property (assign) pid_t pid;
+@property (assign) int keyboardScreen;
 - (BOOL)startWithBinary:(NSString *)binPath;
 - (NSString *)sendCmd:(NSString *)cmd;
-- (NSImage *)lookScreen:(int)screenId;
+- (NSData *)lookScreen:(int)screenId;
 - (void)stop;
 @end
 
@@ -159,7 +180,7 @@ static ssize_t transfer(int fd, void *buf, size_t n, short event, int64_t end) {
     return @"";
 }
 
-- (NSImage *)lookScreen:(int)screenId {
+- (NSData *)lookScreen:(int)screenId {
     int64_t end = nowMs()+2000;
     NSString *cmd = [NSString stringWithFormat:@"look %d", screenId];
     if ([self writeCmd:cmd until:end]) {
@@ -181,7 +202,7 @@ static ssize_t transfer(int fd, void *buf, size_t n, short event, int64_t end) {
                 if (n<=0) break;
                 at+=n;
             }
-            if (at==len) return [[NSImage alloc] initWithData:data];
+            if (at==len) return data;
             break;
         }
     }
@@ -195,17 +216,7 @@ static ssize_t transfer(int fd, void *buf, size_t n, short event, int64_t end) {
     self.pid = 0;
     close(self.toChild);
     close(self.fromChild);
-    // EOF ends a healthy REPL. Reap an unresponsive one off the AppKit thread.
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{
-        int status;
-        for (int i=0; i<20; ++i) {
-            pid_t rc=waitpid(pid,&status,WNOHANG);
-            if (rc==pid || (rc<0 && errno!=EINTR)) return;
-            usleep(10000);
-        }
-        kill(pid,SIGKILL);
-        while (waitpid(pid,&status,0)<0 && errno==EINTR) {}
-    });
+    rbdReap(pid);
 }
 @end
 
@@ -230,40 +241,70 @@ static ssize_t transfer(int fd, void *buf, size_t n, short event, int64_t end) {
 }
 @end
 
+typedef void (^ConsoleAction)(RbdClient *);
 @interface AppDelegate : NSObject <NSApplicationDelegate>
 @property (strong) NSWindow *win;
 @property (strong) RbdClient *client;
 @property (strong) ScreenView *view0;
 @property (strong) ScreenView *view1;
 @property (strong) NSTextField *status;
+@property (strong) dispatch_queue_t io;
+@property (strong) NSMutableArray<ConsoleAction> *pending;
+@property BOOL busy, closing;
 @end
 
 @implementation AppDelegate
+// Keep pipe traffic and keyboard routing on a single queue. Batch input
+// arriving during a redraw and signal backpressure at the queue limit.
 - (void)refreshBoth {
-    self.view0.img = [self.client lookScreen:0];
-    self.view1.img = [self.client lookScreen:1];
-    [self.view0 setNeedsDisplay:YES];
-    [self.view1 setNeedsDisplay:YES];
-    NSString *w = [[self.client sendCmd:@"windows"] stringByReplacingOccurrencesOfString:@"\n" withString:@"  |  "];
-    self.status.stringValue = w;
+    if (self.busy || self.closing) return;
+    self.busy = YES;
+    NSArray *batch = self.pending.copy;
+    [self.pending removeAllObjects];
+    dispatch_async(self.io, ^{
+        for (ConsoleAction action in batch) action(self.client);
+        NSData *left = [self.client lookScreen:0], *right = [self.client lookScreen:1];
+        NSString *w = [self.client sendCmd:@"windows"];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.closing) return;
+            if (left && right && w.length) {
+                self.view0.img = [[NSImage alloc] initWithData:left];
+                self.view1.img = [[NSImage alloc] initWithData:right];
+                [self.view0 setNeedsDisplay:YES];
+                [self.view1 setNeedsDisplay:YES];
+                self.status.stringValue = [w stringByReplacingOccurrencesOfString:@"\n" withString:@"  |  "];
+            } else self.status.stringValue = @"Console disconnected";
+            self.busy = NO;
+            if (self.pending.count) [self refreshBoth];
+        });
+    });
+}
+
+- (void)submit:(ConsoleAction)action {
+    if (self.closing || self.pending.count >= 64) { NSBeep(); return; }
+    [self.pending addObject:action];
+    [self refreshBoth];
 }
 
 - (void)runAgentDemo:(id)sender {
-    [self.client sendCmd:@"set 1 C7+5="];
-    [self refreshBoth];
+    [self submit:^(RbdClient *c) { [c sendCmd:@"set 1 C7+5="]; }];
 }
 
 - (void)takeControl:(id)sender {
-    [self.client sendCmd:@"take 1"];
-    [self refreshBoth];
+    [self submit:^(RbdClient *c) {
+        if ([[c sendCmd:@"take 1"] hasPrefix:@"take controller=human"]) c.keyboardScreen = 1;
+    }];
 }
 
 - (void)giveAgent:(id)sender {
-    [self.client sendCmd:@"give 1"];
-    [self refreshBoth];
+    [self submit:^(RbdClient *c) {
+        if ([[c sendCmd:@"give 1"] hasPrefix:@"give controller=agent"]) c.keyboardScreen = 0;
+    }];
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
+    self.io = dispatch_queue_create("rbd.console", DISPATCH_QUEUE_SERIAL);
+    self.pending = [NSMutableArray array];
     NSRect frame = NSMakeRect(100, 120, 1296, 464);
     self.win = [[NSWindow alloc] initWithContentRect:frame
                                            styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable)
@@ -275,12 +316,17 @@ static ssize_t transfer(int fd, void *buf, size_t n, short event, int64_t end) {
     __weak typeof(self) weakSelf = self;
     self.view0 = [[ScreenView alloc] initWithFrame:NSMakeRect(4, 34, 640, 400)];
     self.view0.screenId = 0;
-    self.view0.onClick = ^(int x, int y) {
-        [weakSelf.client sendCmd:[NSString stringWithFormat:@"xy %d %d", x, y]];
-        [weakSelf refreshBoth];
-    };
     self.view1 = [[ScreenView alloc] initWithFrame:NSMakeRect(652, 34, 640, 400)];
     self.view1.screenId = 1;
+    for (ScreenView *view in @[self.view0, self.view1]) {
+        int screen = view.screenId;
+        view.onClick = ^(int x, int y) {
+            [weakSelf submit:^(RbdClient *c) {
+                NSString *cmd = [NSString stringWithFormat:@"xy %d %d %d", screen, x, y];
+                if ([[c sendCmd:cmd] hasPrefix:@"xy status=ok"]) c.keyboardScreen = screen;
+            }];
+        };
+    }
     [root addSubview:self.view0];
     [root addSubview:self.view1];
 
@@ -307,13 +353,15 @@ static ssize_t transfer(int fd, void *buf, size_t n, short event, int64_t end) {
     [root addSubview:self.status];
 
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *ev) {
+        if (ev.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) return ev;
         NSString *ch = ev.characters;
         if (ch.length == 1) {
             unichar c = [ch characterAtIndex:0];
             if (c == '\r' || c == '\n') c = '=';
             if ((c >= '0' && c <= '9') || c == '+' || c == '-' || c == '*' || c == '/' || c == '=' || c == 'c' || c == 'C') {
-                [weakSelf.client sendCmd:[NSString stringWithFormat:@"click 0 %c", (char)c]];
-                [weakSelf refreshBoth];
+                [weakSelf submit:^(RbdClient *client) {
+                    [client sendCmd:[NSString stringWithFormat:@"key %d %c", client.keyboardScreen, (char)c]];
+                }];
                 return nil;
             }
         }
@@ -325,8 +373,14 @@ static ssize_t transfer(int fd, void *buf, size_t n, short event, int64_t end) {
     [NSApp activateIgnoringOtherApps:YES];
 }
 
-- (void)applicationWillTerminate:(NSNotification *)note {
-    [self.client stop];
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender { return YES; }
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    self.closing = YES;
+    dispatch_async(self.io, ^{
+        [self.client stop];
+        dispatch_async(dispatch_get_main_queue(), ^{ [sender replyToApplicationShouldTerminate:YES]; });
+    });
+    return NSTerminateLater;
 }
 @end
 
@@ -344,12 +398,19 @@ int main(int argc, const char *argv[]) {
             return 1;
         }
         if (smoke) {
-            NSImage *i0 = [client lookScreen:0];
-            NSImage *i1 = [client lookScreen:1];
+            NSData *left = [client lookScreen:0], *right = [client lookScreen:1];
+            NSImage *i0 = left ? [[NSImage alloc] initWithData:left] : nil;
+            NSImage *i1 = right ? [[NSImage alloc] initWithData:right] : nil;
             NSString *r = [client sendCmd:@"set 1 8*6="];
+            BOOL keys = [[client sendCmd:@"key 0 4"] hasPrefix:@"key status=ok display=4"]
+                     && [[client sendCmd:@"take 1"] hasPrefix:@"take controller=human"]
+                     && [[client sendCmd:@"key 1 C"] hasPrefix:@"key status=ok display=0"]
+                     && [[client sendCmd:@"xy 1 230 230"] hasPrefix:@"xy status=ok display=7"]
+                     && [[client sendCmd:@"give 1"] hasPrefix:@"give controller=agent"]
+                     && [[client sendCmd:@"key 1 5"] hasPrefix:@"err denied:console-control"];
             NSString *w = [client sendCmd:@"windows"];
             BOOL ok = i0 && i1 && (int)i0.size.width == 640 && (int)i1.size.width == 640
-                   && [r containsString:@"display=48"] && [w containsString:@"screen=0"];
+                   && keys && [r containsString:@"display=48"] && [w containsString:@"screen=0"];
             [client stop];
             if (!ok) { fprintf(stderr, "smoke FAIL: %s\n%s\n", r.UTF8String, w.UTF8String); return 2; }
             printf("MACOS-WINDOW SMOKE OK: screen0=640x400 screen1=640x400 agent_set=48\n");

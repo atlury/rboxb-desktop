@@ -12,31 +12,87 @@
 #error unsupported desktop ABI
 #endif
 
-// Only the isolated tool launcher and the pre-exec audio child call this.
-// A descriptor check alone cannot confine executable path resolution.
+// The loader itself needs execute permission. Constrain its input files as
+// well, including dlopen dependencies. No grants on the working directory,
+// /proc as a whole, or user-controlled configuration.
+static int pin_rule(int rules,int fd,uint64_t access) {
+    struct landlock_path_beneath_attr rule={.parent_fd=fd,.allowed_access=access};
+    return syscall(SYS_landlock_add_rule,rules,LANDLOCK_RULE_PATH_BENEATH,&rule,0);
+}
+
+static int pin_path(int rules,const char *path,mode_t kind,uint64_t access,int optional) {
+    int fd=open(path,O_PATH|O_CLOEXEC);
+    if (fd<0) return optional && errno==ENOENT?0:-1;
+    struct stat st;
+    int rc=-1;
+    if (!fstat(fd,&st) && !st.st_uid && (st.st_mode&S_IFMT)==kind &&
+        (kind==S_IFCHR || !(st.st_mode&022))) rc=pin_rule(rules,fd,access);
+    close(fd);
+    return rc;
+}
+
+// Only existing playback and control nodes. Do not grant write access to
+// every file below a path, or to other classes of sound device.
+static int pin_sound(int rules,uint64_t rw) {
+    DIR *sound=opendir("/dev/snd");
+    if (!sound) return errno==ENOENT?0:-1;
+    int rc=pin_rule(rules,dirfd(sound),LANDLOCK_ACCESS_FS_READ_DIR);
+    while (!rc) {
+        errno=0;
+        struct dirent *e=readdir(sound);
+        if (!e) { if (errno) rc=-1;break; }
+        const char *n=e->d_name;
+        if (strncmp(n,"controlC",8) && (strncmp(n,"pcmC",4) || n[strlen(n)-1]!='p')) continue;
+        char path[64];
+        int len=snprintf(path,sizeof path,"/dev/snd/%s",n);
+        if (len<0 || (size_t)len>=sizeof path) { rc=-1; break; }
+        rc=pin_path(rules,path,S_IFCHR,rw,0);
+    }
+    closedir(sound);
+    return rc;
+}
+
 static int pin_execution(int first,int count) {
 #if defined(__aarch64__)
-    const char *path="/lib/ld-linux-aarch64.so.1";
+#define RBD_LIB "/lib/aarch64-linux-gnu/"
+    const char *loader="/lib/ld-linux-aarch64.so.1";
 #else
-    const char *path="/lib64/ld-linux-x86-64.so.2";
+#define RBD_LIB "/lib/x86_64-linux-gnu/"
+    const char *loader="/lib64/ld-linux-x86-64.so.2";
 #endif
+    const uint64_t read=LANDLOCK_ACCESS_FS_READ_FILE,rw=read|LANDLOCK_ACCESS_FS_WRITE_FILE;
+    const uint64_t exec=LANDLOCK_ACCESS_FS_EXECUTE,dir=LANDLOCK_ACCESS_FS_READ_DIR;
     if (prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)) return -1;
-    struct landlock_ruleset_attr set={.handled_access_fs=LANDLOCK_ACCESS_FS_EXECUTE};
-    int rules=syscall(SYS_landlock_create_ruleset,&set,sizeof set,0);
+    struct landlock_ruleset_attr set={.handled_access_fs=exec|rw|dir};
+    int rules=syscall(SYS_landlock_create_ruleset,&set,sizeof set,0),rc=-1;
     if (rules<0) return -1;
-    int loader=open(path,O_PATH|O_CLOEXEC),rc=-1;
-    struct stat st;
-    if (loader<0 || fstat(loader,&st) || st.st_uid || (st.st_mode&022) || !S_ISREG(st.st_mode)) goto out;
-    for (int i=0;i<=count;i++) {
-        struct landlock_path_beneath_attr rule={.parent_fd=i==count?loader:first+i,
-            .allowed_access=LANDLOCK_ACCESS_FS_EXECUTE};
-        if (syscall(SYS_landlock_add_rule,rules,LANDLOCK_RULE_PATH_BENEATH,&rule,0)) goto out;
+    for (int i=0;i<count;i++) if (pin_rule(rules,first+i,exec|read)) goto out;
+    if (pin_path(rules,loader,S_IFREG,exec|read,0) ||
+        pin_path(rules,RBD_LIB "libc.so.6",S_IFREG,read,0) ||
+        pin_path(rules,RBD_LIB "libm.so.6",S_IFREG,read,1) ||
+        pin_path(rules,RBD_LIB "libgcc_s.so.1",S_IFREG,read,1) ||
+        pin_path(rules,"/etc/ld.so.cache",S_IFREG,read,1) ||
+        pin_path(rules,"/dev/null",S_IFCHR,rw,0)) goto out;
+    if (count==1) {
+        static const char *const config[]={"/etc/asound.conf","/usr/share/alsa/alsa.conf",
+            "/usr/share/alsa/cards/aliases.conf","/usr/share/alsa/cards/vc4-hdmi.conf",
+            "/usr/share/alsa/pcm/hdmi.conf","/usr/share/alsa/pcm/default.conf"};
+        for (size_t i=0;i<sizeof config/sizeof *config;i++)
+            if (pin_path(rules,config[i],S_IFREG,read,1)) goto out;
+        if (pin_path(rules,RBD_LIB "libasound.so.2",S_IFREG,read,0) || pin_sound(rules,rw)) goto out;
+    } else {
+        static const char *const inputs[]={"/etc/passwd","/etc/group","/etc/nsswitch.conf",
+            "/etc/localtime","/proc/uptime","/proc/loadavg"};
+        for (size_t i=0;i<sizeof inputs/sizeof *inputs;i++)
+            if (pin_path(rules,inputs[i],S_IFREG,read,1)) goto out;
+        // forkpty opens both ptmx and the dynamically assigned slave.
+        if (pin_path(rules,"/dev/pts",S_IFDIR,rw,0)) goto out;
     }
     rc=syscall(SYS_landlock_restrict_self,rules,0);
 out:
-    if (loader>=0) close(loader);
     close(rules);
     return rc;
+#undef RBD_LIB
 }
 
 static int restrict_panel(int broker) {
@@ -75,8 +131,9 @@ static int restrict_panel(int broker) {
         STD(clock_gettime),STD(futex),STD(rt_sigreturn),STD(getpid),STD(gettid),STD(getrandom),
         STD(fstat),
         RULE(newfstatat,reading),
-        CASE(mmap,ARG(2),MASK(PROT_WRITE|PROT_EXEC),MATCH(PROT_EXEC,runtime),
-             MATCH(PROT_WRITE|PROT_EXEC,0),RET(1)),
+        CASE(mmap,ARG(2),MASK(PROT_WRITE|PROT_EXEC),MATCH(PROT_WRITE|PROT_EXEC,0),
+             BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,PROT_EXEC,1,0),RET(1),
+             ARG(3),MASK(MAP_TYPE|MAP_ANONYMOUS),MATCH(MAP_PRIVATE,runtime)),
         CASE(mprotect,ARG(2),MASK(PROT_EXEC),MATCH(PROT_EXEC,0),RET(runtime)),
         RULE(statfs,broker && (id==APP_DRIVE || id==APP_DISK)),
         RULE(sysinfo,broker && (id==APP_ACTIVITY || id==APP_DOCTOR || runtime)),RULE(pread64,broker && (id==APP_ACTIVITY || id==APP_MEDIA || term)),

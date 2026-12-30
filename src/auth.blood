@@ -61,40 +61,9 @@ fn keccak_f1600(mut st: [u64; 25]) {
 
 // Exact NIST FIPS 202 SHA3-256 (rate = 136 bytes, domain pad 0x06 .. 0x80).
 fn sha3_256(msg: [u8]) -> [u8; 32] {
-    let st: [u64; 25] = [0u64; 25]
-    let rate = 136u64
-    let pos = 0u64
-    while pos + rate <= msg.len {
-        for i: u64 in 0..17 {
-            let w = 0u64
-            for b: u64 in 0..8 {
-                w = w | (msg[pos + i * 8 + b].to_u64() << (b * 8).to_u32())
-            }
-            st[i] = st[i] ^ w
-        }
-        keccak_f1600(mut st)
-        pos += rate
-    }
-    let block: [u8; 136] = [0u8; 136]
-    let rem = msg.len - pos
-    for i: u64 in 0..rem { block[i] = msg[pos + i] }
-    block[rem] = block[rem] ^ 0x06
-    block[rate - 1] = block[rate - 1] ^ 0x80
-    for i: u64 in 0..17 {
-        let w = 0u64
-        for b: u64 in 0..8 {
-            w = w | (block[i * 8 + b].to_u64() << (b * 8).to_u32())
-        }
-        st[i] = st[i] ^ w
-    }
-    keccak_f1600(mut st)
-    let out: [u8; 32] = [0u8; 32]
-    for i: u64 in 0..4 {
-        for b: u64 in 0..8 {
-            out[i * 8 + b] = ((st[i] >> (b * 8).to_u32()) & 255).to_u8()
-        }
-    }
-    out
+    let h = std.crypto.Sha3_256.new()
+    h.update(msg)
+    h.finish()
 }
 
 fn digest_eq(a: [u8; 32], b: [u8; 32]) -> bool {
@@ -214,6 +183,7 @@ fn is_prefix(pre: [u8], path: [u8]) -> bool {
 
 fn token_root_mac(root_key: [u8; 32], subject: u64, perms: u32, screens: u32, exp: u64, pre: [u8]) -> [u8; 32] {
     let buf: [u8; 128] = [0u8; 128]
+    defer std.mem.volatile_zero(mut buf)
     buf[0] = 0x01 // domain separation: root MAC
     for i: u64 in 0..32 { buf[1 + i] = root_key[i] }
     push_u64_le_arr(mut buf, 33, subject)
@@ -227,6 +197,7 @@ fn token_root_mac(root_key: [u8; 32], subject: u64, perms: u32, screens: u32, ex
 
 fn token_chain_mac(prev: [u8; 32], c: Caveat) -> [u8; 32] {
     let buf: [u8; 128] = [0u8; 128]
+    defer std.mem.volatile_zero(mut buf)
     buf[0] = 0x02 // domain separation: caveat chain MAC
     for i: u64 in 0..32 { buf[1 + i] = prev[i] }
     push_u64_le_arr(mut buf, 33, c.perm_mask.to_u64())

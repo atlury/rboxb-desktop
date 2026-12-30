@@ -1,6 +1,6 @@
 // Optional, private socket to a separate user process. No tool or device
 // descriptors reach the renderer. Virtual sessions never receive this channel.
-#include <linux/netlink.h>
+#include "netlink.h"
 static int actions=-1,watch=-1,usb_view;
 static int64_t pending_until;
 static int64_t deadline_ms(void);
@@ -118,6 +118,23 @@ out:
     for (int i=0;i<4;i++) if (tool[i]>=0) close(tool[i]);
 }
 
+// Drain past unrelated uevents. A dropped packet, broken monitor or an
+// unbounded backlog invalidates the displayed selection as well.
+static int usb_changed(void) {
+    static const char usb[]="\0SUBSYSTEM=usb";
+    int changed=0;
+    for (int i=0;i<64;i++) {
+        char ev[4096];
+        ssize_t n=kernel_datagram(watch,ev,sizeof ev);
+        if (n>=0) {
+            if (memmem(ev,n,usb,sizeof usb)) changed=1;
+        } else if (errno==EAGAIN) return changed;
+        else if (errno==ENOBUFS) changed=1;
+        else if (errno!=EINTR) { close(watch);watch=-1;return 1; }
+    }
+    return 1;
+}
+
 int rbd_operation(const char *cmd,size_t n,uint8_t *data,size_t cap) {
     if (actions<0 || cap!=LIMIT || n>160) return -1;
     if (n==1 && *cmd=='?') return 0;
@@ -129,12 +146,15 @@ int rbd_operation(const char *cmd,size_t n,uint8_t *data,size_t cap) {
     if (n) {
         int64_t now=deadline_ms();
         if (pending_until || now<0) return -1;
+        int device=n>6 && (!memcmp(cmd,"allow ",6) || !memcmp(cmd,"block ",6));
+        // Recheck after input dispatch. The worker also compares the entire
+        // current USBGuard inventory with the one returned to this client.
+        if (device && (!usb_view || watch<0 || usb_changed())) { usb_view=0;return -1; }
         if (TEMP_FAILURE_RETRY(send(actions,cmd,n,MSG_DONTWAIT|MSG_NOSIGNAL))!=(ssize_t)n) {
             close(actions); actions=-1; usb_view=0; return -1;
         }
         pending_until=now+100000;
-        usb_view=(n==3 && !memcmp(cmd,"usb",3)) ||
-                 (usb_view && n>6 && (!memcmp(cmd,"allow ",6) || !memcmp(cmd,"block ",6)));
+        usb_view=(n==3 && !memcmp(cmd,"usb",3)) || device;
         return 0;
     }
     if (!pending_until) return -1;
@@ -154,12 +174,7 @@ static int operation_event(void) {
     int n=poll(f,3,(int)left);
     if (n<0) return errno==EINTR?0:-1;
     if (!n || f[1].revents) return 1;
+    if (f[2].revents && usb_changed()) return 2;
     if (f[0].revents) return 3;
-    if (f[2].revents) {
-        char ev[4096];
-        ssize_t bytes=recv(watch,ev,sizeof ev,MSG_DONTWAIT);
-        if (bytes<0 && errno!=EAGAIN && errno!=EINTR && errno!=ENOBUFS) { close(watch); watch=-1; }
-        if ((bytes<0 && errno==ENOBUFS) || (bytes>0 && memmem(ev,bytes,"\0SUBSYSTEM=usb",14))) return 2;
-    }
     return 0;
 }

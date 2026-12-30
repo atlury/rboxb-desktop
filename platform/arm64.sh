@@ -120,7 +120,7 @@ arm_link() (
     if [[ $name == rbd-present || $name == rbd-audio ]]; then libs=-lasound; fi
     if [[ $name == rbd-session ]]; then
         mkdir -p "$dir/objs/platform/client-abi"
-        cp "$platform"/{hdmi.c,apps.h,session.h,actions.h,policy.h,display_time.h,panel_refresh.h,metrics.h,counters.h,documents.h,input.c,panel.c,playback.c} "$dir/objs/platform/"
+        cp "$platform"/{hdmi.c,apps.h,session.h,actions.h,netlink.h,policy.h,display_time.h,panel_refresh.h,metrics.h,counters.h,documents.h,input.c,panel.c,playback.c} "$dir/objs/platform/"
         cp "$platform"/client-abi/rbd_{client,scene}.[ch] "$dir/objs/platform/client-abi/"
         script=$(cat <<'LINK'
 set -eu

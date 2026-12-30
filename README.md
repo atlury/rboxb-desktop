@@ -58,7 +58,7 @@ bash platform/build-qemu-kms.sh
 
 The VM uses Ctrl+P or F1 for the palette, Escape to dismiss it, Alt+Tab to switch windows and F12 to disconnect the second display. Keyboard input covers lowercase letters, space, backspace and tab. The live renderer sends a frame on request. The `damage` request returns `idle` for unchanged content or `rgba` followed by 640 × 400 × 4 bytes. Both headers end with a newline.
 
-Use `olo-screen --repl` only from a trusted local console. The [Unix socket adapter](platform/olo_daemon.sh) uses `--agent-repl`. Run `bash platform/olo_daemon.sh serve bin/olo-screen` and pass the printed socket path to `bash platform/olo_daemon.sh send PATH tree 1`. The private directory must belong to this user. Clients on this socket share screen 1. One request can execute at a time. Concurrent callers may receive `err busy`. Stop the adapter locally with Ctrl+C.
+Use `olo-screen --repl` only from a trusted local console. Local commands `key S BUTTON` and `xy S X Y` require human control of screen S. In the macOS window, Take Control moves keyboard input to screen 1, a successful click selects a human-controlled screen, and Give Agent returns the keyboard to screen 0. The [Unix socket adapter](platform/olo_daemon.sh) uses `--agent-repl`. Run `bash platform/olo_daemon.sh serve bin/olo-screen` and pass the printed socket path to `bash platform/olo_daemon.sh send PATH tree 1`. The private directory must belong to this user. Clients on this socket share screen 1. One request can execute at a time. Concurrent callers may receive `err busy`. Stop the adapter locally with Ctrl+C.
 
 ## Physical Pi and direct toolkit checks
 

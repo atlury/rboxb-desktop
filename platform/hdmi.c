@@ -21,6 +21,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <linux/rtnetlink.h>
+#include "netlink.h"
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 #include <drm_fourcc.h>
@@ -1114,8 +1115,9 @@ int rbd_next(uint8_t *data,size_t cap) {
         if (rc<0) return -1;
         if (f[1].revents) {
             char buf[4096];
-            ssize_t n=TEMP_FAILURE_RETRY(recv(linkfd,buf,sizeof buf,MSG_DONTWAIT));
-            if (!n || (n<0 && errno!=ENOBUFS && errno!=EAGAIN) || !connected()) return -1;
+            ssize_t n=TEMP_FAILURE_RETRY(kernel_datagram(linkfd,buf,sizeof buf));
+            if (n<0 && errno!=EAGAIN && errno!=ENOBUFS) return -1;
+            if ((n>0 || (n<0 && errno==ENOBUFS)) && !connected()) return -1;
         }
         if (f[CLIENTS+2].revents) {
             int primary=submitted!=NULL;

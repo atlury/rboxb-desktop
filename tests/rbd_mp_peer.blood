@@ -248,7 +248,8 @@ fn run_mp_daemon(cli_fd: i32, agt_fd: i32, mem_fd: i32) -> u8 needs { MpSys, std
     let ct: [u8; 1088] = [0u8; 1088]
     let cv = ct_b.view_of()
     for i: u64 in 0..1088 { ct[i] = cv[i] }
-    let ss = kem_decaps(kkp.dk, ct)
+    let ss = kem_decaps(kkp.dk, ct)?
+    defer std.mem.volatile_zero(mut ss)
     let tr_buf = std.bytes.Bytes.new()
     tr_buf.push_bytes(kkp.ek)
     tr_buf.push_bytes(ct)

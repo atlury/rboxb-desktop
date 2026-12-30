@@ -731,8 +731,11 @@ fn session_counterexample() -> u64 {
     job_result(mut job,4096)
     if job.scroll!=0 || job.last.gap_start!=4096 || !usb_refresh(job.page,job.job) { return 1581 }
     job.job.confirm=true
-    if usb_refresh(job.page,job.job) { return 1582 }
-    job.job.confirm=false;job.job.busy=true;job.job.files=true
+    if !usb_refresh(job.page,job.job) { return 1582 }
+    if !gb_insert_bytes(mut job.input,b"17") { return 1582 }
+    begin_job(mut job,11)
+    if job.job.confirm || gb_len(job.input)!=0 || job.job.index!=11 { return 1582 }
+    job.job.busy=true;job.job.files=true
     job_result(mut job,-1)
     if job.job.available || job.job.busy || job.job.files { return 1583 }
     let signed=std.bytes.Bytes.new()

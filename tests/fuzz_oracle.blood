@@ -96,10 +96,10 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
         bytes_to_32(m_b.view_of(), mut m32)
         let kp = kem_keygen(d32, z32)
         let cap = kem_encaps(kp.ek, m32)
-        let ss_dec = kem_decaps(kp.dk, cap.ct)
+        let ss_dec = try { kem_decaps(kp.dk, cap.ct)? } catch { _=>return 2 }
         let bad_ct = cap.ct
         bad_ct[0] = bad_ct[0] ^ 1
-        let ss_rej = kem_decaps(kp.dk, bad_ct)
+        let ss_rej = try { kem_decaps(kp.dk, bad_ct)? } catch { _=>return 2 }
         push_hex(mut out, kp.ek); out.push_byte(10)
         push_hex(mut out, kp.dk); out.push_byte(10)
         push_hex(mut out, cap.ct); out.push_byte(10)

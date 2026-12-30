@@ -105,11 +105,17 @@ grep -Fxq 'take screen=1 controller=human' "$work/out"
 grep -Fxq 'give screen=1 controller=agent' "$work/out"
 [[ ${clicks[5]} == *'name=C status=ok display=0 screen0_clicks=0'* ]]
 [[ $(tail -n 1 "$work/out") == 'review screen=1 result=ok ewma_budget_us='* ]]
-printf '%s\n' windows 'tree 0' 'look 0' 'take 1' 'give 1' 'xy 10 10' 'click 2 9' 'set 1 7+5=' 'set 1 C4?' windows |
+printf '%s\n' windows 'tree 0' 'look 0' 'take 1' 'give 1' 'xy 10 10' 'xy 1 230 230' 'key 1 7' 'click 2 9' 'set 1 7+5=' 'set 1 C4?' windows |
     bounded_child 10 "$olo" --agent-repl >"$work/repl"
-[[ $(grep -Fo 'err denied:agent-scope' "$work/repl" | wc -l) -eq 6 ]]
+[[ $(grep -Fo 'err denied:agent-scope' "$work/repl" | wc -l) -eq 8 ]]
 if grep -q 'win screen=0' "$work/repl"; then exit 1; fi
 for want in 'status=ok display=12' 'status=denied display=12' 'display=12 clicks=4'; do grep -Fq "$want" "$work/repl"; done
 echo 'Agent REPL OK (screen 1 only, console commands denied, invalid batch rolled back)'
+printf '%s\n' 'key 0 4' 'key 1 9' 'take 1' 'xy 1 230 230' 'key 1 2' 'click 1 9' 'give 1' 'xy 1 230 230' windows |
+    bounded_child 10 "$olo" --repl >"$work/local"
+[[ $(grep -c '^err denied:console-control$' "$work/local") -eq 2 ]]
+grep -q '^win screen=0 controller=human .* display=4 clicks=1$' "$work/local"
+grep -q '^win screen=1 controller=agent .* display=72 clicks=2$' "$work/local"
+grep -q 'status=denied:human-control display=72' "$work/local"
 expect_png agent-screen-1 640 400 "$olo" --look
 echo 'olo-screen transcript OK (20 nodes, 7+5=12, human Take Control enforced, screen0 untouched)'

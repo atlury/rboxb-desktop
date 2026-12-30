@@ -54,6 +54,7 @@ fn xof_absorb(mut st:[u64;25],rate:u64,ds:u8,msg:[u8]) {
         pos+=rate
     }
     let block=[0u8;168]
+    defer std.mem.volatile_zero(mut block)
     let rem=msg.len-pos
     for i:u64 in 0..rem { block[i]=msg[pos+i] }
     block[rem]=ds;block[rate-1]^=128
@@ -67,6 +68,7 @@ fn xof_block(mut st:[u64;25],mut out:[u8]) {
 }
 fn keccak_xof_into(rate: u64, ds: u8, msg: [u8], mut out: [u8]) {
     let st=[0u64;25]
+    defer std.mem.volatile_zero_slice(mut st)
     xof_absorb(mut st,rate,ds,msg)
     let pos=0u64
     while pos<out.len {
@@ -175,18 +177,17 @@ fn kem_intt(mut a: [u64; 256], zetas: [u64; 128]) {
     for i: u64 in 0..256 { a[i] = kem_reduce(a[i] * KEM_INV_128) }
 }
 
-fn kem_mul_ntt(f: [u64; 256], g: [u64; 256]) -> [u64; 256] {
-    let out: [u64; 256] = [0u64; 256]
+// Accumulate directly in the caller's scrubbed polynomial.
+fn kem_mul_acc(mut out: [u64; 256], f: [u64], g: [u64]) {
     for i: u64 in 0..128 {
         let a0 = f[2 * i]
         let a1 = f[2 * i + 1]
         let b0 = g[2 * i]
         let b1 = g[2 * i + 1]
         let gam = KEM_GAMMAS[i]
-        out[2 * i] = kem_reduce(a0 * b0 + kem_reduce(a1 * b1) * gam)
-        out[2 * i + 1] = kem_reduce(a0 * b1 + a1 * b0)
+        out[2 * i] = kem_sub_q(out[2 * i] + kem_reduce(a0 * b0 + kem_reduce(a1 * b1) * gam))
+        out[2 * i + 1] = kem_sub_q(out[2 * i + 1] + kem_reduce(a0 * b1 + a1 * b0))
     }
-    out
 }
 
 // FIPS 203 Algorithm 8 SamplePolyCBD_2 (from 128 PRF bytes -> coefficients in {-2,-1,0,1,2} mod Q).
@@ -265,26 +266,26 @@ fn dsa_ntt(mut a: [u64; 256], zetas: [u64; 256]) {
     }
 }
 
-fn dsa_intt(mut a: [u64; 256], zetas: [u64; 256]) {
+fn dsa_intt(mut a: [u64; 256], inv_zetas: [u64; 256]) {
     let len = 1u64
     while len <= 128 {
         let kk = 128 / len
         let start = 0u64
         while start < 256 {
-            let z_inv = zetas[kk]
+            let z_inv = inv_zetas[kk]
             kk += 1
             for off: u64 in 0..len {
                 let j = start + off
                 let t = a[j]
                 let ajl = a[j + len]
-                a[j] = (t + ajl) % DSA_Q
-                a[j + len] = (z_inv * ((t + DSA_Q - ajl) % DSA_Q)) % DSA_Q
+                a[j] = dsa_ct_sub_q(t + ajl)
+                a[j + len] = dsa_mod_q(z_inv * dsa_ct_add_q(t.to_i64() - ajl.to_i64()))
             }
             start += 2 * len
         }
         len = len * 2
     }
-    for i: u64 in 0..256 { a[i] = (a[i] * DSA_INV_256) % DSA_Q }
+    for i: u64 in 0..256 { a[i] = dsa_mod_q(a[i] * DSA_INV_256) }
 }
 
 // FIPS 204 Algorithm 35 Power2Round: returns (r1, r0_mod_q) with r1 * 2^13 + r0 == r (mod q).
@@ -331,8 +332,10 @@ fn pqc_counterexample() -> u64 {
     let kp_back = kp_ntt
     kem_intt(mut kp_back, kz)
     if !poly_eq256(kp, kp_back) { return 10 }
-    let p1 = kem_mul_ntt(kp_ntt, kq_ntt)
-    let p2 = kem_mul_ntt(kq_ntt, kp_ntt)
+    let p1 = [0u64; 256]
+    let p2 = [0u64; 256]
+    kem_mul_acc(mut p1, kp_ntt, kq_ntt)
+    kem_mul_acc(mut p2, kq_ntt, kp_ntt)
     if !poly_eq256(p1, p2) { return 11 }
     // 20..25: SamplePolyCBD_2 noise bound |coeff| <= 2 mod 3329.
     let seed = [0u8; 128]

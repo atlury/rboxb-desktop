@@ -69,7 +69,7 @@ fn kem_compress(c:u64,scale:u64)->u64 {
 }
 fn kem_msg_bit(c:u64)->u8 { kem_compress(c,2).to_u8() }
 
-fn kem_msg_decode(p: [u64; 256]) -> [u8; 32] {
+fn kem_msg_decode(p: [u64]) -> [u8; 32] {
     let m: [u8; 32] = [0u8; 32]
     for i: u64 in 0..256 {
         let c = kem_reduce(p[i])
@@ -90,16 +90,8 @@ fn kem_poly_from_seed(seed: [u8; 32], tag: u8) -> [u64; 256] {
     kem_cbd2(prf)
 }
 
-fn kem_poly_add(a: [u64; 256], b: [u64; 256]) -> [u64; 256] {
-    let out: [u64; 256] = [0u64; 256]
-    for i: u64 in 0..256 { out[i] = kem_sub_q(a[i] + b[i]) }
-    out
-}
-
-fn kem_poly_sub(a: [u64; 256], b: [u64; 256]) -> [u64; 256] {
-    let out: [u64; 256] = [0u64; 256]
-    for i: u64 in 0..256 { out[i] = kem_sub_q(a[i] + KEM_Q - b[i]) }
-    out
+fn kem_poly_add(mut a: [u64; 256], b: [u64]) {
+    for i: u64 in 0..256 { a[i] = kem_sub_q(a[i] + b[i]) }
 }
 
 // Full-width FIPS 203 ML-KEM-768 keypair & ciphertext containers (k=3, exact wire sizes).
@@ -193,14 +185,14 @@ fn kem_keygen(d32: [u8; 32], z32: [u8; 32]) -> KemKeyPair {
         defer std.mem.volatile_zero_slice(mut acc)
         for j: u64 in 0..3 {
             let aij = kem_a_hat(rho, i, j)
-            acc = kem_poly_add(acc, kem_mul_ntt(aij, s_hat[j]))
+            kem_mul_acc(mut acc, aij, s_hat[j])
         }
         let ei = kem_poly_from_seed(sigma, (3 + i).to_u8())
         defer std.mem.volatile_zero_slice(mut ei)
         kem_ntt(mut ei, zetas)
-        let ti = kem_poly_add(acc, ei)
+        kem_poly_add(mut acc, ei)
         let blk: [u8; 384] = [0u8; 384]
-        kem_encode12(ti, mut blk)
+        kem_encode12(acc, mut blk)
         for b: u64 in 0..384 { kp.ek[i * 384 + b] = blk[b] }
         let sblk: [u8; 384] = [0u8; 384]
         defer std.mem.volatile_zero(mut sblk)
@@ -250,12 +242,12 @@ fn kem_encrypt_pke(ek: [u8; 1184], t_hat: [[u64; 256]; 3], m32: [u8; 32], r32: [
         defer std.mem.volatile_zero_slice(mut u_acc)
         for j: u64 in 0..3 {
             let aji = kem_a_hat(rho, j, i)
-            u_acc = kem_poly_add(u_acc, kem_mul_ntt(aji, r_hat[j]))
+            kem_mul_acc(mut u_acc, aji, r_hat[j])
         }
         kem_intt(mut u_acc, zetas)
         let e1 = kem_poly_from_seed(r32, (3 + i).to_u8())
         defer std.mem.volatile_zero_slice(mut e1)
-        u_acc = kem_poly_add(u_acc, e1)
+        kem_poly_add(mut u_acc, e1)
         // Exact FIPS 203 §4.2.1 Compress_10: round(u * 1024 / 3329) = ((u << 11) + q) / (2 * q) (unbiased!).
         for g: u64 in 0..64 {
             let c0 = kem_compress(u_acc[4 * g], 1024)
@@ -269,14 +261,15 @@ fn kem_encrypt_pke(ek: [u8; 1184], t_hat: [[u64; 256]; 3], m32: [u8; 32], r32: [
             ct[off + 3] = (((c2 >> 4) & 63) | ((c3 & 3) << 6)).to_u8()
             ct[off + 4] = ((c3 >> 2) & 255).to_u8()
         }
-        v_acc = kem_poly_add(v_acc, kem_mul_ntt(t_hat[i], r_hat[i]))
+        kem_mul_acc(mut v_acc, t_hat[i], r_hat[i])
     }
     kem_intt(mut v_acc, zetas)
     let e2 = kem_poly_from_seed(r32, 6)
     defer std.mem.volatile_zero_slice(mut e2)
     let mu = kem_msg_encode(m32)
     defer std.mem.volatile_zero_slice(mut mu)
-    v_acc = kem_poly_add(kem_poly_add(v_acc, e2), mu)
+    kem_poly_add(mut v_acc, e2)
+    kem_poly_add(mut v_acc, mu)
     // Exact FIPS 203 §4.2.1 Compress_4: round(v * 16 / 3329) = ((v << 5) + q) / (2 * q) (unbiased!).
     for g: u64 in 0..128 {
         let c0 = kem_compress(v_acc[2 * g], 16)
@@ -302,18 +295,16 @@ fn kem_encaps(ek: [u8; 1184], m32: [u8; 32]) -> KemEncap {
 }
 
 // Exact FIPS 203 Algorithm 18 ML-KEM-768.Decaps (constant-time FO implicit rejection).
-fn kem_decaps(dk: [u8; 2400], ct: [u8; 1088]) -> [u8; 32] {
+// A malformed local key is a caller error. A ciphertext mismatch selects
+// the implicit-rejection secret without reporting a failure to the peer.
+fn kem_decaps(dk: [u8; 2400], ct: [u8; 1088]) -> [u8; 32] fails { std.os.Errno } {
     let zetas = KEM_TWIDDLES
     // FIPS 203 §7.3: verify H(ek) == dk[2336..2368].
     let ek_chk: [u8; 1184] = [0u8; 1184]
     for b: u64 in 0..1184 { ek_chk[b] = dk[1152 + b] }
     let hek_want: [u8; 32] = [0u8; 32]
     for b: u64 in 0..32 { hek_want[b] = dk[2336 + b] }
-    if !digest_eq(sha3_256(ek_chk), hek_want) {
-        let z_err: [u8; 32] = [0u8; 32]
-        for b: u64 in 0..32 { z_err[b] = dk[2368 + b] }
-        return kem_reject_j(z_err, ct)
-    }
+    if !digest_eq(sha3_256(ek_chk), hek_want) { fail std.os.Errno { code: std.os.EINVAL } }
     // Decrypt v - s^T * u.
     let s_dot_u: [u64; 256] = [0u64; 256]
     defer std.mem.volatile_zero_slice(mut s_dot_u)
@@ -323,11 +314,7 @@ fn kem_decaps(dk: [u8; 2400], ct: [u8; 1088]) -> [u8; 32] {
         for b: u64 in 0..384 { sblk[b] = dk[i * 384 + b] }
         let si: [u64; 256] = [0u64; 256]
         defer std.mem.volatile_zero_slice(mut si)
-        if !kem_decode12_checked(sblk, mut si) {
-            let z_err: [u8; 32] = [0u8; 32]
-            for b: u64 in 0..32 { z_err[b] = dk[2368 + b] }
-            return kem_reject_j(z_err, ct)
-        }
+        if !kem_decode12_checked(sblk, mut si) { fail std.os.Errno { code: std.os.EINVAL } }
         let ui: [u64; 256] = [0u64; 256]
         for g: u64 in 0..64 {
             let off = i * 320 + g * 5
@@ -346,16 +333,18 @@ fn kem_decaps(dk: [u8; 2400], ct: [u8; 1088]) -> [u8; 32] {
             ui[4 * g + 3] = (c3 * KEM_Q + 512) >> 10
         }
         kem_ntt(mut ui, zetas)
-        s_dot_u = kem_poly_add(s_dot_u, kem_mul_ntt(si, ui))
+        kem_mul_acc(mut s_dot_u, si, ui)
     }
     kem_intt(mut s_dot_u, zetas)
     let v: [u64; 256] = [0u64; 256]
+    defer std.mem.volatile_zero_slice(mut v)
     for g: u64 in 0..128 {
         let bv = ct[960 + g].to_u64()
         v[2 * g] = ((bv & 15) * KEM_Q + 8) >> 4
         v[2 * g + 1] = ((bv >> 4) * KEM_Q + 8) >> 4
     }
-    let m_prime = kem_msg_decode(kem_poly_sub(v, s_dot_u))
+    for i: u64 in 0..256 { v[i] = kem_sub_q(v[i] + KEM_Q - s_dot_u[i]) }
+    let m_prime = kem_msg_decode(v)
     defer std.mem.volatile_zero(mut m_prime)
     // Fujisaki-Okamoto re-encryption check + constant-time implicit rejection.
     let kr_p = kem_g_mh(m_prime, hek_want)
@@ -368,9 +357,9 @@ fn kem_decaps(dk: [u8; 2400], ct: [u8; 1088]) -> [u8; 32] {
     let ct_prime = [0u8; 1088]
     defer std.mem.volatile_zero(mut ct_prime)
     let t_hat = [[0u64; 256]; 3]
-    let valid = kem_read_ek(ek_chk, mut t_hat)
-    if valid { kem_encrypt_pke(ek_chk, t_hat, m_prime, r_prime, mut ct_prime) }
-    let diff = if valid { 0u8 } else { 1u8 }
+    if !kem_read_ek(ek_chk, mut t_hat) { fail std.os.Errno { code: std.os.EINVAL } }
+    kem_encrypt_pke(ek_chk, t_hat, m_prime, r_prime, mut ct_prime)
+    let diff = 0u8
     for i: u64 in 0..1088 { diff = diff | (ct[i] ^ ct_prime[i]) }
     let z: [u8; 32] = [0u8; 32]
     defer std.mem.volatile_zero(mut z)
@@ -408,6 +397,7 @@ fn rd_u32_le(bs: [u8], off: u64) -> u32 {
 
 fn wire_keystream_block(ss: [u8; 32], dir: u8, seq: u64, ctr: u64) -> [u8; 32] {
     let in_b: [u8; 50] = [0u8; 50]
+    defer std.mem.volatile_zero(mut in_b)
     in_b[0] = 0x4b; in_b[1] = dir // "K" + direction byte (0=c->s, 1=s->c)
     for i: u64 in 0..32 { in_b[2 + i] = ss[i] }
     for i: u64 in 0..8 { in_b[34 + i] = ((seq >> (i * 8).to_u32()) & 255).to_u8() }
@@ -416,11 +406,12 @@ fn wire_keystream_block(ss: [u8; 32], dir: u8, seq: u64, ctr: u64) -> [u8; 32] {
 }
 
 fn wire_mac_frame(ss: [u8; 32], dir: u8, frame_no_tag: [u8]) -> [u8; 32] {
-    let m = std.bytes.Bytes.new()
-    m.push_byte(0x4d); m.push_byte(dir) // "M" + direction byte (domain separated from CTR!)
-    m.push_bytes(ss)
-    m.push_bytes(frame_no_tag)
-    sha3_256(m.view_of())
+    let h = std.crypto.Sha3_256.new()
+    let prefix: [u8; 2] = [0x4d, dir]
+    h.update(prefix)
+    h.update(ss)
+    h.update(frame_no_tag)
+    h.finish()
 }
 
 // Seal plaintext into an authenticated "RBPQ" v1 wire frame (Encrypt-then-MAC, directional keys).
@@ -440,6 +431,7 @@ fn pqc_wire_seal(ss: [u8; 32], dir: u8, op: u8, seq: u64, plain: [u8]) -> std.by
     let ctr = 0u64
     while pos < plain.len {
         let ks = wire_keystream_block(ss, dir, seq, ctr)
+        defer std.mem.volatile_zero(mut ks)
         for j: u64 in 0..32 {
             if pos + j >= plain.len { break }
             pkt.push_byte(plain[pos + j] ^ ks[j])
@@ -472,6 +464,7 @@ fn pqc_wire_open(ss: [u8; 32], dir: u8, pkt: [u8], last_seq: u64, mut plain_out:
     let ctr = 0u64
     while pos < plen {
         let ks = wire_keystream_block(ss, dir, seq, ctr)
+        defer std.mem.volatile_zero(mut ks)
         for j: u64 in 0..32 {
             if pos + j >= plen { break }
             plain_out.push_byte(pkt[WIRE_HDR_LEN + pos + j] ^ ks[j])
@@ -492,6 +485,7 @@ struct WireKeysV2 {
 
 fn pqc_wire_derive_keys(ss: [u8; 32], transcript_h: [u8; 32], dir: u8) -> WireKeysV2 {
     let inp: [u8; 80] = [0u8; 80]
+    defer std.mem.volatile_zero(mut inp)
     let lbl: [u8; 15] = b"RBPQ-V2-KDF-DIR"
     for i: u64 in 0..15 { inp[i] = lbl[i] }
     inp[15] = dir
@@ -500,6 +494,7 @@ fn pqc_wire_derive_keys(ss: [u8; 32], transcript_h: [u8; 32], dir: u8) -> WireKe
         inp[48 + i] = transcript_h[i]
     }
     let out: [u8; 64] = [0u8; 64]
+    defer std.mem.volatile_zero(mut out)
     shake256_into(inp, mut out)
     let k = WireKeysV2 {}
     for i: u64 in 0..32 { k.k_enc[i] = out[i]; k.k_mac[i] = out[32 + i] }
@@ -508,24 +503,29 @@ fn pqc_wire_derive_keys(ss: [u8; 32], transcript_h: [u8; 32], dir: u8) -> WireKe
 
 // Domain- & length-framed KMAC-style MAC using dedicated k_mac subkey (NIST SP 800-185 style).
 fn wire_kmac_v2(k_mac: [u8; 32], frame_no_tag: [u8]) -> [u8; 32] {
-    let m = std.bytes.Bytes.new()
-    m.push_str("RBP2-KMAC")
-    push_u32_le_bytes(mut m, k_mac.len.to_u32())
-    m.push_bytes(k_mac)
-    push_u32_le_bytes(mut m, frame_no_tag.len.to_u32())
-    m.push_bytes(frame_no_tag)
-    sha3_256(m.view_of())
+    let h = std.crypto.Sha3_256.new()
+    let size = [0u8; 4]
+    h.update(b"RBP2-KMAC")
+    std.bytes.store_u32_le_slice(mut size, 0, k_mac.len.to_u32())
+    h.update(size)
+    h.update(k_mac)
+    std.bytes.store_u32_le_slice(mut size, 0, frame_no_tag.len.to_u32())
+    h.update(size)
+    h.update(frame_no_tag)
+    h.finish()
 }
 
 // Single-pass SHAKE-256 streaming keystream XOR (136B/Keccak perm instead of 32B/perm!).
 fn wire_xor_stream_v2(k_enc: [u8; 32], seq: u64, src: [u8], mut dst: std.bytes.Bytes) {
     let seed: [u8; 48] = [0u8; 48]
+    defer std.mem.volatile_zero(mut seed)
     let tag: [u8; 8] = b"RBP2-STR"
     for i: u64 in 0..8 { seed[i] = tag[i] }
     for i: u64 in 0..32 { seed[8 + i] = k_enc[i] }
     for i: u64 in 0..8 { seed[40 + i] = ((seq >> (i * 8).to_u32()) & 255).to_u8() }
     if src.len <= 256 {
         let kb: [u8; 256] = [0u8; 256]
+        defer std.mem.volatile_zero(mut kb)
         shake256_into(seed, mut kb)
         for i: u64 in 0..src.len { dst.push_byte(src[i] ^ kb[i]) }
     } else {
@@ -533,8 +533,10 @@ fn wire_xor_stream_v2(k_enc: [u8; 32], seq: u64, src: [u8], mut dst: std.bytes.B
         let pos = 0u64
         let blk = 0u64
         let bseed: [u8; 56] = [0u8; 56]
+        defer std.mem.volatile_zero(mut bseed)
         for i: u64 in 0..48 { bseed[i] = seed[i] }
         let kb: [u8; 136] = [0u8; 136]
+        defer std.mem.volatile_zero(mut kb)
         while pos < src.len {
             for i: u64 in 0..8 { bseed[48 + i] = ((blk >> (i * 8).to_u32()) & 255).to_u8() }
             shake256_into(bseed, mut kb)
@@ -626,7 +628,9 @@ fn pqc_wire_counterexample() -> u64 {
     let kp = kem_keygen(d32, z32)
     let cap = kem_encaps(kp.ek, m32)
     if !cap.ok { return 13 }
-    let rejected=kem_reject_j(z32,cap.ct)
+    let corrupt=kp.dk
+    corrupt[2336]^=1
+    if try { let _=kem_decaps(corrupt,cap.ct)?; true } catch { _=>false } { return 17 }
     for block:u64 in 0..3 {
         // Noncanonical encoding of the modulus in the first coefficient.
         let off=block*384
@@ -637,20 +641,20 @@ fn pqc_wire_counterexample() -> u64 {
         let digest=sha3_256(invalid_ek)
         for i:u64 in 0..1184 { embedded[1152+i]=invalid_ek[i] }
         for i:u64 in 0..32 { embedded[2336+i]=digest[i] }
-        if !digest_eq(kem_decaps(embedded,cap.ct),rejected) { return 15 }
+        if try { let _=kem_decaps(embedded,cap.ct)?; true } catch { _=>false } { return 15 }
         let invalid_sk=kp.dk
         invalid_sk[off]=1;invalid_sk[off+1]=(invalid_sk[off+1]&240)|13
-        if !digest_eq(kem_decaps(invalid_sk,cap.ct),rejected) { return 16 }
+        if try { let _=kem_decaps(invalid_sk,cap.ct)?; true } catch { _=>false } { return 16 }
     }
-    let ss_bob = kem_decaps(kp.dk, cap.ct)
+    let ss_bob = try { kem_decaps(kp.dk, cap.ct)? } catch { _=>return 10 }
     if !digest_eq(cap.ss, ss_bob) { return 10 }
     // Fujisaki-Okamoto implicit rejection: flipping 1 ciphertext byte yields different secret!
     let bad_ct = cap.ct
     bad_ct[0] = bad_ct[0] ^ 1
-    let ss_bad = kem_decaps(kp.dk, bad_ct)
+    let ss_bad = try { kem_decaps(kp.dk, bad_ct)? } catch { _=>return 11 }
     if digest_eq(cap.ss, ss_bad) { return 11 }
     // Implicit rejection is deterministic (no crash / oracle leak).
-    if !digest_eq(ss_bad, kem_decaps(kp.dk, bad_ct)) { return 12 }
+    if !digest_eq(ss_bad, try { kem_decaps(kp.dk, bad_ct)? } catch { _=>return 11 }) { return 12 }
 
     // 20..30: End-to-end "RBPQ" v1 Encrypt-then-MAC packet framing keyed by ML-KEM-768 ss!
     let msg: [u8; 15] = b"/proj/readme.md"

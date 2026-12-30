@@ -5,7 +5,10 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/syscall.h>
+#include <sys/socket.h>
+#include <linux/netlink.h>
 #include <stdio.h>
+#include <string.h>
 static int fail;
 static int replace(int d,const char *src,int dir,const char *dst,unsigned flags) {
     if (fail==1) { errno=EIO; return -1; }
@@ -25,12 +28,49 @@ static ssize_t partial_read(int fd,void *data,size_t n) {
     if (interrupt_read) { interrupt_read=0; errno=EINTR; return -1; }
     return read(fd,data,n>507?507:n);
 }
+// Local packet sockets provide deterministic netlink payloads and origins.
+static int fake_watch=-1;
+static ssize_t from_watch(int fd,void *p,size_t cap,int flags,struct sockaddr *src,socklen_t *len) {
+    if (fd!=fake_watch) return recvfrom(fd,p,cap,flags,src,len);
+    assert(*len==sizeof(struct sockaddr_nl));
+    ssize_t n=recv(fd,p,cap,flags);
+    if (n>0) {
+        struct sockaddr_nl nl={.nl_family=AF_NETLINK,.nl_pid=*(char *)p=='x'?12:0};
+        memcpy(src,&nl,sizeof nl);
+    }
+    return n;
+}
+#define recvfrom(...) from_watch(__VA_ARGS__)
 #define read(...) partial_read(__VA_ARGS__)
 #define write(...) partial_write(__VA_ARGS__)
 #define fsync sync_file
 #define renameat2 replace
 #include "../platform/panel.c"
+static void hotplug(void) {
+    int input[2],events[2],worker[2];
+    assert(!socketpair(AF_UNIX,SOCK_SEQPACKET,0,input) && dup2(input[0],3)==3);
+    assert(!socketpair(AF_UNIX,SOCK_SEQPACKET,0,events));
+    assert(!socketpair(AF_UNIX,SOCK_SEQPACKET,0,worker));
+    fake_watch=watch=events[0];actions=worker[0];usb_view=1;
+    static const char usb[]="a\0SUBSYSTEM=usb";
+    unsigned char data[LIMIT];
+    assert(send(input[1],"confirm",7,0)==7);
+    assert(send(events[1],"x\0SUBSYSTEM=usb",sizeof usb,0)==sizeof usb);
+    assert(operation_event()==3);
+    assert(send(events[1],"a\0SUBSYSTEM=net",sizeof usb,0)==sizeof usb);
+    assert(send(events[1],usb,sizeof usb,0)==sizeof usb);
+    assert(rbd_wait(data,sizeof data)==6 && !memcmp(data,"hotusb",6));
+    assert(operation_event()==3);
+    assert(send(events[1],usb,sizeof usb,0)==sizeof usb);
+    assert(rbd_operation("allow 1",7,data,LIMIT)<0);
+    assert(recv(worker[1],data,LIMIT,MSG_DONTWAIT)<0 && errno==EAGAIN);
+}
 int main(void) {
+    pid_t child=fork();
+    assert(child>=0);
+    if (!child) { hotplug();_exit(0); }
+    int reaped;
+    assert(waitpid(child,&reaped,0)==child && WIFEXITED(reaped) && !WEXITSTATUS(reaped));
     char root[]="/tmp/rbd-doc-XXXXXX";
     assert(mkdtemp(root) && !chdir(root) && !mkdir("notes",0700));
     // Exercise each role with well-formed requests for another service.
@@ -105,6 +145,7 @@ int main(void) {
             if (role==2) assert(dup2(d,5)==5);
             assert(!restrict_panel(role==2?3:role));
             if (role==2) {
+                assert(mmap(NULL,4096,PROT_READ|PROT_EXEC,MAP_PRIVATE|MAP_ANONYMOUS,-1,0)==MAP_FAILED && errno==EPERM);
                 void *page=mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
                 assert(page!=MAP_FAILED);
                 assert(mprotect(page,4096,PROT_READ|PROT_EXEC)<0 && errno==EPERM);

@@ -145,7 +145,7 @@ int rbd_wait(uint8_t *data,size_t cap) {
     struct { RbdWireHdr h; uint8_t data[96]; } msg;
     static int hidden,after_tick,after_refresh;
     if (!data || cap<7) return -1;
-    if (pending_until || (usb_view && watch>=0 && !hidden)) {
+    if (pending_until || (usb_view && watch>=0)) {
         int event=operation_event();
         if (event<=0) return event;
         if (event==1 || event==2) {
