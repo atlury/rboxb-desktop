@@ -1,3 +1,31 @@
+Linux x86_64 cross-build | 2026-12-31
+Desktop revision b382aff1c270b50e3001d8369129de84bc72450e
+Blood dev 903c6ac5fe7e87ba199204ebc7547fa9962ae059
+Compiler SHA-256 df2ceffe215edaaf2811e6391c5c6bb3f967f6b21e754a017c66e098b23a95bc
+Linker image sha256:aa81f573add23bb2ebeb195f8e922ae92ecf4ab1d940a8ad57ad5beabb7cf5a0
+
+The Apple silicon compiler built ten targets. The isolated Linux guest
+checked all ten help exit codes and ran the core, auth, share, PQC, wire
+and signature checks. All seven images matched the checked-in PNGs
+byte for byte on two runs each. The two-process wire exchange, three-process
+desktop and SCM_RIGHTS bridge tests passed with the Linux test peers.
+This run used cross-compilation. The full native verify-linux.sh run below
+belongs to the earlier revision.
+
+Executable              Bytes  SHA-256
+olo-screen             153872  9ce312eeeb75e79a9aca2e8ee644bc8d467f73549b338fc426d91f4677178554
+rbd-auth               100624  19e80cbe638a6cdb095e5a9ac94dffcb8b1b29a9ca701335c6d00ad101e70fa5
+rbd-core                76048  225eef537c4348940260a178383c9b2f2c3bd170e729e0110772128ef56fecae
+rbd-desk               293136  69201e709d75a90a8b08ee36f4421c27ad6ac7c8ec9106acdc7d0f2186b7107b
+rbd-mldsa              129296  40a4bd436228133c037237d403c6e682eeac71e0d27d3e880e55b8e2cc87a319
+rbd-pqc                 76048  b4a6edbedd8d98ba9a6639169e687b348af6669383f7477cf37f81d7053df086
+rbd-pqc-wire           125200  3c3104b115053c4b0f047f05d3e925015fec6da40f9c80ee09ca0e8cacb22d14
+rbd-render             129296  d2c4c75a338930e052ac41a35db757a609c556697e3af39c1e508c7d1a3ecc49
+rbd-share              108816  a28507d80d3b9d25a81c784c14e00ceb59d90bb55a27b131ab43da1c6cc6eb19
+rbd-view               223504  fdcb4f6e494ab1f74d04df6f9d27c75297c62d6ccdc6f2836a2c33cffce14cd6
+
+Earlier results
+
 Source SHA-256 6e651f63879a94ca8816f256598cf0138360fab663343813a6df89c5c9532825
 Git revision adfd81a9a2446b9038a924c3517c4eb1fefae0d4
 Blood dev 11902ea066cac203fd4bf16db17514f1760ec324

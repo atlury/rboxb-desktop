@@ -2,7 +2,7 @@ blood 0.0.28 (#07d90837, store vintage #0a10e4f8)
 Blood dev 903c6ac5fe7e87ba199204ebc7547fa9962ae059
 Compiler SHA-256 df2ceffe215edaaf2811e6391c5c6bb3f967f6b21e754a017c66e098b23a95bc
 Darwin 25.5.0 arm64
-Source SHA-256 f004166bc761522ca00284ed46e4e7826db6c31fa3f579c0c4a1819b7d9c46e3
+Source SHA-256 f03cfd32bd1d31b4c86f0f99f4c81a63b90a5c238b78fcb10754546b40d58f0c
 B5 targets: rbd-core rbd-view rbd-render olo-screen rbd-desk rbd-auth rbd-share rbd-pqc rbd-pqc-wire rbd-mldsa
 Lean proofs: 10/10 passed (-DwarningAsError=true) [Lean (version 4.37.1, arm64-apple-darwin24.6.0, commit 6be762c4573d467cf3159beda61a8e74cc269a36, Release)]
 Binary run: rboxb-desktop passed 46 finite gates for theme region layout scene font raster drawing vector wire display deskcalc vt500 query desk auth share pqc linux pma kit tile atlas hvif extras live audio comp apps2 bfs codec live24 deep kitx qryx gfxx gpos ddyn dmn aafn uiic uids brtk sbox olol entp perf
@@ -31,7 +31,7 @@ PNG desk-suite         640x400    19943B sha256:aa6856625da6a009 deterministic+v
 rbd-desk suite OK (6 apps, Tracker .MD=3, DeskCalc 1/3+1/6=1/2, VT500 green, WCAG ok, Take Control ok)
 WM + REPL FUZZ OK: ptr_routing=ok adv=11/11 prop_steps=400/400 anchor_inv=ok olo_sync=ok
 Schedule private start, replay, scope, expiry, revocation, rollback, lock, uncertain outcome and torn record OK
-ok: built buildlock.main -> /private/var/folders/3g/d4k6r2tn2r99_c32wf9qkycc0000gp/T/rbd-fixture.w8G26He5/lock
+ok: built buildlock.main -> lock
 original desktop restored
 Agent framing, PTY cleanup, trial status, compiler declarations, A53 attributes and ELF gates OK
 Private game cache reuse, version separation and directory checks OK
@@ -234,13 +234,13 @@ LETTERBOX pi_present.blood rejected check+build case 2
 LETTERBOX pi_present.blood rejected check+build case 1
 FFI main.blood rejected unauthorized extern service (missing .Ffi capability)
 Rejected 196 faulty builds (195 mutations at check+build and one FFI refusal)
-olo-screen     168903  ccf73dadfec489d9bed19509c418735f4cb663c7089e85e90bb9310883f4cefc
-rbd-auth       119093  7b427ebfe76ff0cf71373f9b3a0bfc699db3ca73481d2c5476b8ba2deaedeb74
+olo-screen     168903  c3bdd751b83d994e041ea2c1252470267dcb4b6adeb4893567157e6c62080200
+rbd-auth       119109  de19fdc66d0a6012ee375d31c7569e1e4f2be61b8b4f0205692f3d04220b6950
 rbd-core       102293  ea834d5e65ed4587859acc561feabdf6f399b94661418aed9b518acceb8e0556
 rbd-desk       301509  7558524d1ad12abca0fa454875834c18ce77936ecc898369b7d897983327a5d7
-rbd-mldsa      135734  dbc137f64185f084f36d6424cefd3473debd04857d66a8fb60616477f1ecf631
+rbd-mldsa      152278  c89d436b7be808e30d10bb64f7622223b978c59c93837611861d7738f3f38180
 rbd-pqc        102292  346d7448abee66cf7e17ba7ec982e0190e827bb6a9cc16fe8bab06bdd8b4563e
-rbd-pqc-wire   135801  04dc390ee974e99c6461540e72a5530ae89f04bcb73b053717d19e7dd10da3fd
+rbd-pqc-wire   135833  57f80f7f86c143c3e3bd7795eda6ccef5142e70f326b61250ac4627c7d582485
 rbd-render     152183  02a3c43af79badecc50f23768e0f8cfbde46e450b4f0930f5d4ddd27a352aa7f
-rbd-share      119126  517ae17a6adca1f0bbf440d0c9496ecf03ed324fc111cb6a68a7d118a733c659
+rbd-share      135654  30a9f48899cb35419c1f4a240523c4d64885278bf6c5c893d40d213f37a4d3a5
 rbd-view       234805  5d6f33d2801f0dea6da38ea855dadf48edd20851ca8c1e543dda5eb182c6f646

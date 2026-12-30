@@ -1,3 +1,40 @@
+Linux ARM64 cross-build | 2026-12-31
+Desktop revision b382aff1c270b50e3001d8369129de84bc72450e
+Blood dev 903c6ac5fe7e87ba199204ebc7547fa9962ae059
+Compiler SHA-256 df2ceffe215edaaf2811e6391c5c6bb3f967f6b21e754a017c66e098b23a95bc
+Applet revision 10391f9e7e9ff6be5a4e7b22ef06f21ee5591bc7
+Service revision 9da71b45f26832c9c3607f4907b8fa416887cf07
+Builder sha256:5dc4459b533639bcb5f97cba2645870d6dfb7a92c2ab5bf192d0e4c07e65ad49
+
+platform/arm64.sh built 16 desktop targets. The session passed 24 Blood
+tests and the ABI check. The other 15 passed the script's Cortex-A53
+QEMU checks. The four service binaries match the service build report.
+This run did not exercise a physical display or a full guest boot.
+
+Executable              Bytes  SHA-256
+olo-screen             206872  430a1468a1015cfacf0db25e7de5b84f1a8a383630af5c7e737583dabd70972d
+rbd-audio              116760  eb5dd2c4c26470593ef45b02d257ee90d417f7bb66e71977edb5b150e6401f8a
+rbd-auth               129048  7514850248468a58668b133bc0407b3e2810a983fcf2d33ce86d662755e82708
+rbd-core               104472  1751d8ab27f05e99d17e05dba34bad90be41d07177737d0a2076037f7478a9c9
+rbd-desk               350232  38d6450c8424627b6af88ddef544b7d6f501545d47f19587ac641572ea452f1f
+rbd-link               280600  fe5d4e79c988204140068739144145c542c9618d4c2bff642b65ebecd4954bd4
+rbd-mldsa              186392  936d04b30b22654bee59da4546dd2addbd0bbff43b74a2631318ea18a759d8b7
+rbd-pqc                104472  86e972d47a54be7bff1e0991a61beaf9570240ec01de6094277b4b2a926a046f
+rbd-pqc-wire           165912  cdf46e73efc0ea84e8d860c1a8520523bb8e8f93e30170d41b0fc3aec4c11761
+rbd-present            129048  ad0246da5b6bb00e74853ce12f39adbf4de8a684e0cbb939c23cce4b15f0ff5d
+rbd-present-ipc        129048  7d029281b571e99cca9dcce8a17399e83af4c7770f7124eead784d000eb3cf6a
+rbd-render             157720  4d0ac7322bc6875b1e93fe382f431da2c9d361e4a859dc2cd7da1152864baae7
+rbd-seat               153704  9fa0a0cb5360265a15c26191ed2e88edb47c05cd58397302a7e38b1942254276
+rbd-services           436328  97b7fdc5ea559e4bd090b1b789ea61d771fcd55145ff4952e5ffdfed1b337627
+rbd-session            645584  cafee6586128947f66080df4190e6b32523d7d47a2ac40b171671d55681c5180
+rbd-share              137240  97fc883550230d0fa3fb4d56ee78273451decb240b272e821496e75c25e4554c
+rbd-stream             702568  461c2eeab570193327ce4ba4de9496f85f0b065670ba968cb606dc04d3ddc334
+rbd-stream-fd          702568  9fecd49246c6a898e45f7dd0e4ec64f9c49fbf8b059311a3ef2c27a950391ea1
+rbd-time               174104  9a2cca1eff613dbc8944298be2b0c910caa4d05e4b923462dc171c51c9861abf
+rbd-view               247832  2dba4f50bd3842bc0b2ce4fd298034f3a734dd0dbfb614d5e4bb34e8d2f7ba8f
+
+Earlier results
+
 Desktop integration | 2026-12-27 | Release refresh
   Blood dev             11902ea066cac203fd4bf16db17514f1760ec324
   Desktop source SHA-256 7980a052e149da719de333ca42ac9c7c35002b108298fa1ad92e9d7852ef6a46
