@@ -185,7 +185,7 @@ model_cases() {
     mutate SHARE share.blood 'phase = if srv.inject_sync_fail { PHASE_SYNC_FAILED } else { PHASE_COMMITTED }' 'phase = PHASE_COMMITTED' 3
     mutate PQC pqc.blood 'const KEM_INV_128: u64 = 3303' 'const KEM_INV_128: u64 = 3302' 10
     mutate PQC pqc.blood 'const DSA_INV_256: u64 = 8347681' 'const DSA_INV_256: u64 = 8347680' 100
-    mutate PQC pqc.blood 'let r0_centered = if rem > half { rem.to_i64() - DSA_TWO_POW_D.to_i64() } else { rem.to_i64() }' 'let r0_centered = rem.to_i64() + 1' 120
+    mutate PQC pqc.blood 'dsa_ct_add_q(r.to_i64() - (r1 << 13).to_i64())' 'dsa_ct_add_q(r.to_i64() - (r1 << 13).to_i64() + 1)' 120
     mutate LINUX linux_abi.blood $'if SECCOMP_ALLOW_LIST[i] == syscall_nr { return SECCOMP_RET_ALLOW }\n    }\n    SECCOMP_RET_KILL_PROCESS\n}' $'if SECCOMP_ALLOW_LIST[i] == syscall_nr { return SECCOMP_RET_ALLOW }\n    }\n    SECCOMP_RET_ALLOW\n}' 10
     mutate LINUX linux_abi.blood 'st.console_evdev += 1' 'st.agent_evdev += 1' 32
     mutate PMA pma.blood 'if k <= mem { return j.to_i64() }' 'if k <= mem { return j.to_i64()+1 }' 100

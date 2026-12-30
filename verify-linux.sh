@@ -12,7 +12,7 @@ bash "$ROOT/tests/integration_packages.sh" "$work"
 (cd "$work" && COPYFILE_DISABLE=1 tar -cf - gate-session gate-stream gate-player gate-direct) |
 docker run -i --rm --network=none --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=12g \
   -e BLOOD_THREADS=2 -e BLOOD_JOBS=2 \
-  -v rbd-linux-blood:/cache:ro \
+  -v "${RBD_BLOOD_CACHE:-rbd-linux-blood}:/cache:ro" \
   -v "$ROOT:/work:ro" \
   sha256:cc082a4f361a2860c78b194f7fa186546e3d09e1988b8711f970425793a1c4ed bash -euo pipefail -c '
     [[ $(uname -m) == x86_64 ]] || { echo "Expected x86_64 Linux guest" >&2; exit 1; }

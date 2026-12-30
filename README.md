@@ -86,13 +86,13 @@ The [Qt plugin](platform/toolkits/qt.cpp) hosts one fixed-size raster button on 
 
 For qualification, put Bash 5 first on `PATH` so failed compound assertions stop the test run, including after acquiring the build lock. The build and test entry points use Bash 3.2 or newer, `sha256sum` and GNU `timeout` or `gtimeout`. The [source map](tests/COVERAGE.md) lists the commands and their Blood helpers. Keep `rboxb` and `rboxb-services` beside this checkout for integrated builds. The [source loader](platform/rboxb.sh) reads the [pinned revisions](platform/revisions.sh) from their local Git object stores.
 
-All builds require Blood dev [`11902ea0`](https://github.com/anomalyco/blood/commit/11902ea066cac203fd4bf16db17514f1760ec324). The [toolchain check](toolchain.sh) checks the compiler and all files in its standard store against pinned SHA-256 digests. The store must contain no symbolic links. On macOS it reads `~/Library/Caches/rboxb/blood-11902ea066cac203fd4bf16db17514f1760ec324`. Linux uses the matching directory under `/cache` on the read-only `rbd-linux-blood` volume.
+All builds require Blood dev [`903c6ac5`](https://github.com/anomalyco/blood/commit/903c6ac5fe7e87ba199204ebc7547fa9962ae059). The [toolchain check](toolchain.sh) checks the compiler and all files in its standard store against pinned SHA-256 digests. The store must contain no symbolic links. On macOS it reads `~/Library/Caches/rboxb/blood-903c6ac5fe7e87ba199204ebc7547fa9962ae059`. Linux uses the matching directory under `/cache` on the read-only `rbd-linux-blood` volume.
 
 The [host adapter](platform/host.sh) supplies process, descriptor, socket and binary I/O for the platform scripts. With the checked compiler on `PATH`, run `bash platform/host.sh bin/rbd-host` on the build host or `bash platform/host.sh bin/arm64/rbd-host --pi` in the [Pi build environment](platform/PI.md#build). Set `RBD_HOST` to the absolute path of the matching executable on each machine. In a source checkout the scripts use `bin/rbd-host` by default and build it if absent.
 
 ## Linux `x86_64` VM Verification (`./verify-linux.sh`)
 
-The verifier runs inside Ubuntu 24.04 Linux `6.8.0-117-generic x86_64` on the Colima `rboxv` profile. [verify-linux.sh](verify-linux.sh) selects the local Clang 18 image by SHA-256. [RESULTS-LINUX.txt](RESULTS-LINUX.txt) records the compiler and executable hashes.
+The verifier runs inside Ubuntu 24.04 Linux `6.8.0-117-generic x86_64` on the Colima `rboxv` profile. [verify-linux.sh](verify-linux.sh) selects the local Clang 18 image by SHA-256. The Linux and QEMU scripts mount the `rbd-linux-blood` volume read-only. Set `RBD_BLOOD_CACHE` to a Docker-visible absolute directory containing `blood-<revision>` to use a read-only host cache. [RESULTS-LINUX.txt](RESULTS-LINUX.txt) records the compiler and executable hashes.
 
 Both default verifiers test the direct and service-backed presenters. They also require the compiler to reject the [stream, session and player mutations](tests/negative.sh) in both check and release builds. Each case must replay the expected failure number.
 

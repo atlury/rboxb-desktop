@@ -3,17 +3,17 @@
 set -euo pipefail
 export LC_ALL=C
 unset CDPATH
-BLOOD_REV=11902ea066cac203fd4bf16db17514f1760ec324
-SOURCE_SHA=19dfd93cc3844e1ccee316def349aa5cf3523febc07ec10067c34ac0de829ab8
+BLOOD_REV=903c6ac5fe7e87ba199204ebc7547fa9962ae059
+SOURCE_SHA=d0d6caa1629dea65960e733226c4e84d4cbf058e02590c10c34f4eb743fa2056
 case $(uname -sm) in
     'Darwin arm64')
         blood_cache=$HOME/Library/Caches/rboxb
-        compiler_sha=390530da6033ccaad966ceba7b4e91098318f642119475248f27b21fdd25656f
-        store_sha=495a771b8d9c89a2d2a8b8f6693925f47288b922bacf8467a34f55b26a10349c ;;
+        compiler_sha=df2ceffe215edaaf2811e6391c5c6bb3f967f6b21e754a017c66e098b23a95bc
+        store_sha=9d4cd5b8a63e688c0135255e85d823203c153ea6bd03c33fd9167c41878c03ac ;;
     'Linux x86_64')
         blood_cache=/cache
-        compiler_sha=82bddabc4ae14bd372d4e0c111a84a18c7e43e1549831fa53937b189abdd6b93
-        store_sha=67e765b40a4aa26ce6af320f4503b788142ac7904446ce9e9d85066378fba88c ;;
+        compiler_sha=68172f00c27bc1dcdd6ad660219e6f92a481f7146df242a2f69ae32e942fc8ec
+        store_sha=db689316f96b9b8d708e85a65089c2e8147db29a5376fb423749e69c177be395 ;;
     # Source-only staging on a target with prebuilt workers needs no compiler.
     *) blood_cache= compiler_sha= store_sha= ;;
 esac

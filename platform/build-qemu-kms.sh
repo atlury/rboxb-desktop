@@ -57,7 +57,7 @@ mkdir -p "$WORK/initrd"
 cp -R "$KCACHE/mods" "$WORK/initrd/mods"
 
 docker run --rm --network=none \
-  -v rbd-linux-blood:/cache:ro \
+  -v "${RBD_BLOOD_CACHE:-rbd-linux-blood}:/cache:ro" \
   -v "$ROOT:/work:ro" \
   -v "$WORK:/out" \
   sha256:cc082a4f361a2860c78b194f7fa186546e3d09e1988b8711f970425793a1c4ed bash -euo pipefail -c '

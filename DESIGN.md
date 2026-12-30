@@ -171,7 +171,7 @@ Neither `rboxb` nor `rustbox-desktop` is modified by this repository.
 
 ## 2. Platform strategy (honest split)
 
-`rustbox-desktop` targeted Linux (`DRM/KMS`, `evdev`, `memfd`, `epoll`, `inotify`, `seccomp`, `musl`). `rboxb` currently builds and verifies natively on **macOS arm64** with Blood dev `11902ea0`.
+`rustbox-desktop` targeted Linux (`DRM/KMS`, `evdev`, `memfd`, `epoll`, `inotify`, `seccomp`, `musl`). `rboxb` currently builds and verifies natively on **macOS arm64** with Blood dev `903c6ac5`.
 
 Rather than forcing premature OS coupling:
 

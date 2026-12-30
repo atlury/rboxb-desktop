@@ -100,6 +100,7 @@ static int restrict_panel(int broker) {
              MATCH('A'<<8,media),MATCH('U'<<8,media)),
         RULE(clone,term),RULE(rt_sigaction,runtime),
         RULE(rt_sigprocmask,runtime),RULE(set_robust_list,runtime),RULE(set_tid_address,runtime),
+        RULE(rt_sigpending,runtime),RULE(rt_sigtimedwait,runtime),
         RULE(rseq,runtime),RULE(prlimit64,runtime),RULE(readlinkat,runtime),RULE(faccessat,runtime),
         CASE(close_range,ARG(0),MATCH(4,media)),
         RULE(getuid,runtime),RULE(getgid,runtime),RULE(getegid,runtime),RULE(getgroups,term),
